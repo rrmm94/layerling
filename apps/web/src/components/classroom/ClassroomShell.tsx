@@ -1,9 +1,12 @@
 "use client";
 import { useEffect, useState, type ReactNode, type FormEvent } from "react";
 import { ArrowRight, BookOpen, Box, Check, ChevronLeft, Copy, GraduationCap, KeyRound, Link as LinkIcon, LogOut, Plus, Settings2, ShieldCheck, Trash2, Users, X } from "lucide-react";
-import { setClassroomWorkspace, flushClassroomBeforeLogout } from "@/lib/classroom/client";
+import { setClassroomWorkspace, flushClassroomBeforeLogout, editorStorage } from "@/lib/classroom/client";
+import { APP_THEME_STORAGE_KEY } from "@/lib/appTheme";
 import type { Course } from "@/lib/classroom/store";
+import "./werkstatt.css";
 import "./classroom.css";
+import { SCHOOL_BRAND } from "@/lib/classroom/branding";
 import { useClassroomViewport } from "@/lib/useClassroomViewport";
 
 type Student = { id: string; courseId: string; name: string };
@@ -15,8 +18,18 @@ async function api(body: Record<string, unknown>) {
   if (!response.ok) throw new Error(data.error || "Die Anfrage ist fehlgeschlagen.");
   return data;
 }
+/** Once per account: the warm "Light" theme becomes the neutral "Silver", which matches the Werkstatt website. */
+const WERKSTATT_THEME_KEY = "layerling.werkstattTheme";
+function adoptWerkstattTheme() {
+  try {
+    const storage = editorStorage();
+    if (storage.getItem(WERKSTATT_THEME_KEY)) return;
+    if (storage.getItem(APP_THEME_STORAGE_KEY) === "light") storage.setItem(APP_THEME_STORAGE_KEY, "silver");
+    storage.setItem(WERKSTATT_THEME_KEY, "1");
+  } catch { /* Without storage the server's default theme applies. */ }
+}
 const Source = () => <a href={process.env.NEXT_PUBLIC_SOURCE_CODE_URL || "https://github.com/rrmm94/layerling"} target="_blank" rel="noreferrer">Quellcode · AGPL-3.0</a>;
-const Brand = () => <a className="school-brand" href="/"><img src="/assets/layerling/layerling-logo.svg" alt="" /><span>layerling<span className="school-brand-sub">KLASSENZIMMER</span></span></a>;
+const Brand = () => <a className="school-brand" href="/"><span className="school-brand-logo" aria-hidden="true"><Box size={21} strokeWidth={1.8} /></span><span className="school-brand-text">{SCHOOL_BRAND.title}<span className="school-brand-sub">{SCHOOL_BRAND.subtitle}</span></span></a>;
 
 export function ClassroomShell({ children }: { children: ReactNode }) {
   const [identity, setIdentity] = useState<Identity | null>(null);
@@ -29,7 +42,7 @@ export function ClassroomShell({ children }: { children: ReactNode }) {
     if (process.env.NEXT_PUBLIC_STATIC_EXPORT === "true") { setIdentity({ enabled: false }); return; }
     const student = new URLSearchParams(location.search).get("student");
     fetch(`/api/classroom${student ? `?student=${encodeURIComponent(student)}` : ""}`, { cache: "no-store" })
-      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.error); setClassroomWorkspace(data.student?.id ?? null); setIdentity(data); })
+      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.error); setClassroomWorkspace(data.student?.id ?? null); if (data.enabled) adoptWerkstattTheme(); setIdentity(data); })
       .catch(e => setError(e.message));
   }, []);
   // A cookie is shared between tabs: stop an already-open editor when another account logs in or the session expires.

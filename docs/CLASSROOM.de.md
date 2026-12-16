@@ -132,6 +132,17 @@ docker compose start layerling
 
 Danach unter „Anmeldung für Lehrkräfte“ (oder `/?admin=1`) mit dem neuen Passwort anmelden. Meldet das Skript `EEXIST … .lock`, ist der Dienst noch nicht gestoppt oder nach einem Absturz blieb eine Sperre zurück: bei gestopptem Dienst die Datei `.lock` im Volume entfernen und erneut versuchen.
 
+## Design der 3D-Druck Werkstatt
+
+Anmeldung, Kursverwaltung und die Leiste im Editor tragen das Design der Website [3d-druck.kleine-huster.de](https://3d-druck.kleine-huster.de/): Schrift Bahnschrift (unter Windows) bzw. die mitgelieferte Barlow, JetBrains Mono für Codes, Werkstatt-Orange und eine dunkle Anmeldekarte. Alles steht in eigenen Dateien, damit Updates von layerling sie nicht überschreiben:
+
+- `apps/web/src/components/classroom/werkstatt.css`: Schriften und Akzentfarbe, auch für Startseite und Editor von layerling;
+- `apps/web/src/components/classroom/classroom.css`: Anmeldung, Kursverwaltung und Leiste über dem Editor;
+- `apps/web/src/lib/classroom/branding.ts`: Name und Zusatz in der Kopfzeile, beim Bauen änderbar mit `NEXT_PUBLIC_SCHOOL_TITLE` und `NEXT_PUBLIC_SCHOOL_SUBTITLE`;
+- `apps/web/public/assets/werkstatt/fonts/`: Schriftdateien (SIL Open Font License).
+
+Die Compose-Dateien setzen `LAYERLING_DEFAULT_THEME: silver`: neutrales Grau statt des warmen Brauntons, passend zur Website. Zugänge, die bisher „Hell“ verwendeten, werden einmalig auf „Silber“ umgestellt; danach bleibt die eigene Wahl unter „Einstellungen“ erhalten.
+
 ## Entwicklung und Prüfungen
 
 Node.js 22.18+ (24 empfohlen), `npm ci`, `npm run dev`. Kursmodus einschalten mit `LAYERLING_CLASSROOM=true`, `LAYERLING_CLASSROOM_DATA_DIR=<absoluter, nicht öffentlicher Ordner>` und beim ersten Start entweder `LAYERLING_ADMIN_PASSWORD` oder `LAYERLING_ADMIN_PASSWORD_FILE` (Dateipfad). Keine echten Passwörter committen. Für lokale Entwicklung ohne HTTPS `LAYERLING_COOKIE_SECURE=false`.
