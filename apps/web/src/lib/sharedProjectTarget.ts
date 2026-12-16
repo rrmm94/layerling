@@ -35,3 +35,14 @@ export function sharedProjectSaveTarget(input: {
     : `${exportName.replace(/\.(lyl|skf)$/i, "")}.lyl`;
   return { fileName, saveBackToSource };
 }
+
+/**
+ * The address both servers list a design's picture under: its file, folder and the revision it shows. Built from the
+ * revision the server just answered with, not from a card or a working copy's binding: either can name a revision the
+ * file no longer has, which both servers answer with 404, and a save sent without the picture deleted the server's.
+ */
+export function sharedProjectThumbnailUrl(endpoint: string, design: { fileName: string; path?: string; revision: string }) {
+  const query = new URLSearchParams({ fileName: design.fileName, thumbnail: "1", v: design.revision });
+  if (design.path) query.set("path", design.path);
+  return `${endpoint}?${query.toString()}`;
+}

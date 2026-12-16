@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { toCreasedNormals } from "@/lib/creasedNormals";
 import { roundSideCount } from "@/lib/roundSideCount";
+import { MIN_SLOT_END_RATIO } from "@/lib/shapeSettingLimits";
+
+export { MIN_SLOT_END_RATIO } from "@/lib/shapeSettingLimits";
 
 export const DEFAULT_SLOT_WIDTH = 40;
 export const DEFAULT_SLOT_DEPTH = 20;
@@ -17,8 +20,10 @@ export type SlotGeometryOptions = {
 
 type Point2D = { x: number; y: number };
 
-/** The smallest small end: a tenth of the large one. */
-export const MIN_SLOT_END_RATIO = 0.1;
+
+function finiteOr(value: number | undefined, fallback: number) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
 
 export function normalizeSlotEndRatio(value: number | undefined) {
   return Number.isFinite(value) ? Math.min(1, Math.max(MIN_SLOT_END_RATIO, value as number)) : 1;
@@ -33,11 +38,14 @@ export function normalizeSlotEndRatio(value: number | undefined) {
  * 2 pi - angle. Null for the plain capsule.
  */
 export function taperedSlotOutline(width: number, depth: number, ratio: number | undefined) {
+  const safeW = Math.max(0.01, finiteOr(width, DEFAULT_SLOT_WIDTH));
+  const safeD = Math.max(0.01, finiteOr(depth, DEFAULT_SLOT_DEPTH));
   const share = normalizeSlotEndRatio(ratio);
   if (share > 1 - 1e-6) return null;
-  const alongX = width >= depth;
-  const length = Math.max(0.01, alongX ? width : depth);
-  const R = Math.max(0.005, (alongX ? depth : width) / 2);
+  const alongX = safeW >= safeD;
+  const length = Math.max(0.01, alongX ? safeW : safeD);
+  const R = Math.max(0.005, (alongX ? safeD : safeW) / 2);
+  if (length - 2 * R <= 1e-6) return null;
   let r = R * share;
   // The circles must not overlap so far that the small one sits inside: keep the centres apart.
   const centreDistance = () => length - R - r;
@@ -79,8 +87,8 @@ export function buildSlotContourPoints(
   sides?: number,
   slotEndRatio?: number,
 ): Point2D[] {
-  const safeW = Math.max(0.01, width);
-  const safeD = Math.max(0.01, depth);
+  const safeW = Math.max(0.01, finiteOr(width, DEFAULT_SLOT_WIDTH));
+  const safeD = Math.max(0.01, finiteOr(depth, DEFAULT_SLOT_DEPTH));
   const minDim = Math.min(safeW, safeD);
   const effectiveSides = roundSideCount(sides, minDim, minDim);
   const arcSteps = Math.max(4, Math.round(effectiveSides / 2));
@@ -160,9 +168,9 @@ export function createSlotGeometry({
   sides,
   slotEndRatio,
 }: SlotGeometryOptions): THREE.BufferGeometry {
-  const safeWidth = Math.max(0.01, width);
-  const safeDepth = Math.max(0.01, depth);
-  const safeHeight = Math.max(0.01, height);
+  const safeWidth = Math.max(0.01, finiteOr(width, DEFAULT_SLOT_WIDTH));
+  const safeDepth = Math.max(0.01, finiteOr(depth, DEFAULT_SLOT_DEPTH));
+  const safeHeight = Math.max(0.01, finiteOr(height, DEFAULT_SLOT_HEIGHT));
 
   const minDim = Math.min(safeWidth, safeDepth);
   const effectiveSides = roundSideCount(sides, minDim, minDim);
@@ -187,8 +195,19 @@ export function createSlotGeometry({
   const isClockwise = THREE.ShapeUtils.isClockWise(triPoints);
   const faces2D = THREE.ShapeUtils.triangulateShape(triPoints, []);
 
+  // The triangles come back turning one way whichever way the outline runs (the tapered slot
+  // along z runs clockwise), so their own turn sets the winding, not the outline's. Counter-clockwise
+  // in (x, y) looks down once y is laid along z.
+  const facesArea = faces2D.reduce((sum, [a, b, c]) => {
+    const pa = contour2D[a];
+    const pb = contour2D[b];
+    const pc = contour2D[c];
+    return sum + (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+  }, 0);
+  const facesClockwise = facesArea < 0;
+
   faces2D.forEach(([a, b, c]) => {
-    if (isClockwise) {
+    if (facesClockwise) {
       indices.push(M + a, M + b, M + c);
       indices.push(a, c, b);
     } else {

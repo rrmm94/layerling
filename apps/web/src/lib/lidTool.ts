@@ -1,12 +1,22 @@
 import type { CrossSection, ManifoldToplevel, Mat4 } from "manifold-3d";
-import { shapeToManifoldSolid, disposeManifold, type GroupBuildResult } from "@/lib/editorBooleans";
+import { paddedCutterShape, shapeToManifoldSolid, disposeManifold, restoreGroupedChildren, type GroupBuildResult, type RebuildStretchedGroup } from "@/lib/editorBooleans";
 import { getManifoldRuntime, type ManifoldSolid } from "@/lib/editorMeshCore";
 import { numberLocale, t } from "@/lib/i18n";
-import { createLocalId } from "@/lib/localIds";
+import { createLocalId, localIdBase } from "@/lib/localIds";
+import { DEFAULT_SNAP_FIT_THICKNESS } from "@/lib/snapFit";
+import { DEFAULT_LID_DRAW_CLAMP, DRAW_LATCH_EMBED, MAX_LID_DRAW_CLAMP, MIN_LID_DRAW_CLAMP, lidDrawLatchMeasures, lidDrawLatchSections } from "@/lib/lidDrawLatch";
+import { DEFAULT_LID_HOOK_LENGTH, MAX_LID_HOOK_LENGTH, MIN_LID_HOOK_LENGTH, lidHookClaspMeasures, lidHookClaspSection } from "@/lib/lidHookClasp";
+import { DEFAULT_LID_TURN_LENGTH, MAX_LID_TURN_LENGTH, MIN_LID_TURN_LENGTH, lidTurnButtonLedge, lidTurnButtonMeasures } from "@/lib/lidTurnButton";
+import { DEFAULT_LID_LATCH_GRIP, DEFAULT_LID_LATCH_WIDTH, MAX_LID_LATCHES, MAX_LID_LATCH_GRIP, MAX_LID_LATCH_WIDTH, MIN_LID_LATCH_GRIP, MIN_LID_LATCH_WIDTH, lidLatchClipProfile, lidLatchInPlaceMeasures, lidLatchInPlaceParts, lidLatchMeasures, type LidLatchMeasures } from "@/lib/lidLatch";
+import { HINGE_PIN_GRIP, HINGE_PIN_GRIP_SHARE, HINGE_TEARDROP_WALL, filamentPinGrip } from "@/lib/hingeGeometry";
 import { splitShapeFromWorldPositions } from "@/lib/modelSplit";
 import { printerPlayStart } from "@/lib/printerPlay";
-import { sceneShape } from "@/lib/shapeCatalog";
+import { DEFAULT_SHELL_STACK_HEIGHT, SHELL_STACK_FOOT_CHAMFER, SHELL_STACK_MIN_HEIGHT } from "@/lib/shellStackLimits";
+import { makeShapeFromAsset, sceneShape } from "@/lib/shapeCatalog";
 import { roundSideCount } from "@/lib/roundSideCount";
+import { tubeProfilesOf } from "@/lib/tubeProfile";
+import { screwBossSize } from "@/lib/screwBoss";
+import { screwHoleFields } from "@/lib/screwHoleSizes";
 import { canonicalizeShape, isNonSolidShape, shapeHasShapeDeform, shellRebuildEntry } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
@@ -20,10 +30,13 @@ import type { WorkplaneShape } from "@/types/layerling";
  * - screw: like a jar (Discussion #1393), for a round body: a thread on the outside of its top, grouped with it, and a
  *   cap whose rim has the matching thread inside, the gap all round (see `screwPlan`); or a standard bottle's or jar's
  *   thread (`LID_THREAD_STANDARD_SPECS`), whose cap fits that bottle, the body getting the neck's thread only if it is
- *   one (`lidNeckFit`);
+ *   one (`lidNeckFit`); with a flush base (Discussion #2148) the body is widened below the cap to the cap's width, so
+ *   the two close flush (see `flushBaseSolid`);
  * - screwIn: the other way round (Discussion #1432), for a round body with a round opening: the same thread standing in
  *   from the wall inside the opening, grouped with the body, and a plate as large as the body with a threaded plug
- *   below it that screws into it, the gap all round (see `screwInPlan`);
+ *   below it that screws into it, the gap all round (see `screwInPlan`); open through (Discussion #2519), the plug's
+ *   hole goes on through the plate, so the lid is a threaded ring: on the end of a second tube, the two screw together
+ *   end to end and stay open all the way through;
  * - bayonet: a twist lock (Discussion #1424), for a round body too: lugs standing out of the outside of its top, grouped
  *   with it, and a cap with an L-shaped slot inside its rim for each, pushed down over them and turned to lock, where a
  *   rib behind each lug makes it click (see `bayonetPlan`).
@@ -32,6 +45,11 @@ import type { WorkplaneShape } from "@/types/layerling";
  *   underside, so it goes in over that wall; its end then fills the cut, flush with that wall's outside, and its top is
  *   flush with the rim (see `slidePlan`). With a frame, the lid sits lower, the walls keep their full height round it,
  *   and it slides in through a slot in that wall instead (Discussion #1443).
+ * - slideOver: a roof that slides on over the outside of a box (asked in the drucktipps3d.de forum, for a box on a
+ *   bicycle's rack): a plate as large as the body and a wall more all round, with a skirt down the outside of the two
+ *   walls it slides along and of the wall it slides in from, and at the foot of each side skirt a tongue that runs in a
+ *   groove in the outside of that wall. It cannot lift off, and rain runs off it: no groove or cut lies open at the top
+ *   (see `slideOverPlan`).
  * A screw or bayonet cap can have a tether (asked in the Layerling User Group on Facebook), so it stays with the body
  * when it is off, as a drinks bottle's cap does: two open rings joined by a strap, printed flat beside the cap, one
  * turning round the cap under a collar, the other round the body below the cap on a bead (see `tetherPlan`).
@@ -40,10 +58,24 @@ import type { WorkplaneShape } from "@/types/layerling";
  * With magnets, the lid holds by four round magnets in the corners: a pocket for each in the body's rim and one facing
  * it in the lid's plate. A wall too thin for a pocket gets a post in that corner, from the bottom up to the rim, which
  * the lid's lip then goes round.
+ * With screws in the corners (Discussion #1938), the lid is screwed down instead: the same four places and posts, each
+ * with a hole from the rim down for a heat-set insert or for a screw driven straight into the plastic, and a hole through
+ * the lid's plate above it, countersunk for the screw's head or plain (see `cornerScrewPlan`).
+ * With `twoCorners` (Discussion #2329), the magnets or screws go only into the two corners on the side the lid opens at:
+ * opposite the hinge, or the front without one. Screws there go with a hinge outside the back wall, which holds the lid's
+ * other side.
  * With click bumps (#1234), small round bumps on the lip's outer face (a cap: its rim's inner face) snap into dimples cut
  * into the body's wall at the same places; how far they reach into it is a setting (#1220): less for a small box or a
  * stiff lip, more for a firmer click. A handle (#1230) is a pull tab on the plate's front edge, or a finger notch in
- * the body's front wall below the lid's edge: the front, or the side opposite the hinge.
+ * the body's front wall below the lid's edge: the front, or the side opposite the hinge. Without a hinge, `notches`
+ * (Discussion #2378) gives a tight lid two finger notches, at the front and the back, or four, one on every side.
+ * With latches (`latches`), clips like those on a camera battery box hold the lid down on the side it opens at (the front,
+ * or the side opposite the hinge), and on the back too without a hinge (`latchBack`), and on the left and right sides
+ * too without a hinge (`latchSides`, Discussion #2401): the body gets a pin between two
+ * cheeks just below its rim, the lid a pin between two cheeks hanging from a nose at its plate's edge, and a clip snaps
+ * over both (see `lidLatch.ts`). The clips lie beside the lid, on their side, as they print; with `latchInPlace`
+ * (Discussion #2047) each clip is printed on its pin on the lid instead, closed as on the box with room to turn, its
+ * socket on that pin a closed ring.
  * With a hinge, the lid swings open about an axis along a straight side of the body (the back, or the side picked), flush
  * with the lid's top, behind that side (outside) or in its wall (flush, see `LidHingeStyle`); or, as a pivot lid, it lies
  * in the opening and turns on two pins through the side walls. Outside and flush: knuckles
@@ -56,11 +88,14 @@ import type { WorkplaneShape } from "@/types/layerling";
  * cut to the body's outline, closes the hole flush with the outside, so the pin is hidden and cannot slide out. On a box
  * with rounded corners a flush hinge's end knuckles run on into the corners, with end plugs or without, and the pin's
  * hole ends in the corners' round faces.
+ * An opening that goes right through the body (Discussion #1988: a round box with a tube standing in its middle, open
+ * at both ends) is no room to close: with `leaveOpenings` the lid's plate has the same opening over it, and the lip goes
+ * round the tube rather than into it (see `throughOpenings`).
  * The lid comes out as a body of its own beside the one it closes, turned over with its plate on the plate, ready to
  * print. Everything is worked out with Manifold, in a frame where z is up (the scene's y).
  */
 
-export type LidType = "plug" | "cap" | "both" | "flat" | "screw" | "screwIn" | "bayonet" | "slide";
+export type LidType = "plug" | "cap" | "both" | "flat" | "screw" | "screwIn" | "bayonet" | "slide" | "slideOver";
 
 /**
  * The side of the body a hinge goes along, or a slide-in lid slides in through, as seen in the starting view (the back
@@ -80,28 +115,36 @@ export type LidHingeStyle = "outside" | "flush" | "pivot";
  * as thick as the plate; `notch` a finger recess in the body's outer wall just below the lid's edge.
  */
 export type LidHandle = "none" | "tab" | "notch";
+/** How many finger notches: one at the front, two at the front and the back, or four, one on every side. */
+export type LidNotchCount = 1 | 2 | 4;
 /** How the top rim of a screw or bayonet cap ends: square, rounded or chamfered (Discussion #1426). */
 export type LidTopEdge = "square" | "round" | "chamfer";
 
 /**
  * The kind of lid; the plate's thickness, the gap per side, how deep the lip or rim reaches down and how thick its wall
  * is, in mm. With `magnets`, pockets for four round magnets of that diameter and height, with `magnetGap` of play per
- * side (a little to press them in, more to glue them). With `hinge`, a hinge along the `hingeSide` (the back unless
+ * side (a little to press them in, more to glue them). With `cornerScrews`, four screws of `cornerScrewSize` instead,
+ * into heat-set inserts or straight into the plastic (`cornerScrewFastener`), their heads countersunk in the lid or lying
+ * on it (`cornerScrewHead`). With `hinge`, a hinge along the `hingeSide` (the back unless
  * another is picked) for a pin of `hingePin` mm, `hingeGap` between its knuckles, `hingeKnuckles` of them (0: as many as
  * suit its length), and the pin printed apart with `hingePrintPin`. `hingePinPlay` is the pin's play per side in the
  * lid's holes, where it turns; in the body's it sits tight (hingePinGrip). With `hingeTeardrop` (the default) the pin's
  * holes have a point on top as each part is printed, so they do not droop. With `hingeEndPlugs`, a flush hinge's pin hole
  * ends in a square pocket at each end, for a plug that closes it flush with the body's outside; the pin is shorter by them.
+ * With `hingeSnap` (Discussion #1969), an outside hinge's pin is printed on the body's knuckles and the lid's knuckles are
+ * open clips that snap onto it, as on the hinge shape's snap style: the lid comes off and goes back on without a pin.
  * With `clickBumps`, bumps on the lip or rim and dimples for them in the body, so the lid clicks into place, each reaching
  * `clickBumpHeight` into the body's wall past the gap; `handle` a pull tab or a finger notch.
  * A screw lid's thread climbs `threadPitch` mm a turn and goes `threadTurns` times round: that is how far its cap's rim
- * reaches down. The gap is then the thread's room per side, measured across the radius as a nut's clearance is (on the
+ * reaches down. With a `threadOffset` above 0 the own thread starts that many mm lower (Discussion #1594): the wall stands
+ * plain above it, and the cap's rim reaches down the offset further, as far as the thread's end. The gap is then the
+ * thread's room per side, measured across the radius as a nut's clearance is (on the
  * 45 degree flanks that leaves about 0.7 of it), and the wall what the cap's rim keeps outside the thread. With a
  * `threadStandard` other than `own`, the thread is that standard's and pitch and turns do not count; the gap is then the
  * room all round the thread, square to its faces as well, and the body gets the thread only if its top is that
- * standard's neck (`lidNeckFit`): otherwise the cap is made alone.
- * lid takes the same thread, on a plug that reaches as far down into the opening; its wall is the plug's, inside its
- * thread, SCREW_MIN_WALL at least.
+ * standard's neck (`lidNeckFit`): otherwise the cap is made alone. A standard's thread has its place on its neck, so
+ * `threadOffset` does not count with it. The screw-in lid takes the same thread, on a plug that reaches as far down
+ * into the opening, the offset included; its wall is the plug's, inside its thread, SCREW_MIN_WALL at least.
  * A bayonet lid has `bayonetLugs` lugs round the body's top, and its cap's rim reaches `bayonetDepth` down. The gap is the
  * room per side across the radius, round the lugs and along the body's wall; `bayonetAxialGap` is the room along the
  * axis between the lugs' undersides and the ledge of the cap under them, how far the locked cap lifts before it holds;
@@ -114,11 +157,21 @@ export type LidTopEdge = "square" | "round" | "chamfer";
  * above a slot the lid passes through, rather than being cut down (Discussion #1443).
  * `bayonetTurn` is how far the cap turns to lock, in degrees: 0 leaves it to the lugs (the function `bayonetTurn`), a
  * turn set by hand is held to what fits round the body (`bayonetPlan`).
+ * With `flushBase`, a screw lid's body is widened below the cap to the cap's width (Discussion #2148): a ring from the
+ * body's foot up to the gap under the cap's rim, grouped with the body as its thread is, so cap and body close flush.
+ * With `openThrough`, a screw-in lid's plug is a ring whose hole goes on through the plate (Discussion #2519): a threaded
+ * ring rather than a lid, for tubes that screw together end to end. It needs a plug wide enough to be hollow.
  * With `tether`, a screw or bayonet cap comes with a tether that keeps it on the body (see `tetherPlan`).
  * With `flipTop`, a screw or bayonet cap's plate has a round opening `flipTopOpening` mm across, closed by a flap printed
  * in it, the gap round it, and joined to the plate by a thin strip that bends as a hinge.
+ * `latches` is how many latches go on the side the lid opens at, 0 for none, spread evenly along its straight stretch;
+ * with `latchBack` as many on the side opposite it, without a hinge. `latchSides` is how many go on each of the left and
+ * right sides, without a hinge, 0 for none (Discussion #2401). `latchWidth` is the clip's width, `latchGrip` how
+ * much narrower its sockets open than the pins.
  * `topEdge` rounds or chamfers the outer top rim of a screw or bayonet cap by `topEdgeSize` mm, at most the plate's
  * thickness (Discussion #1426): the cap is one mesh with its thread, far too many triangles for the edge tool afterwards.
+ * With `leaveOpenings` (the default), an opening that goes right through the body stays open in the lid as well
+ * (Discussion #1988), as long as the body has another opening for the lid to close.
  */
 export type LidOptions = {
   type: LidType;
@@ -130,6 +183,12 @@ export type LidOptions = {
   magnetDiameter: number;
   magnetHeight: number;
   magnetGap: number;
+  cornerScrews: boolean;
+  cornerScrewSize: LidCornerScrewSize;
+  cornerScrewFastener: LidCornerScrewFastener;
+  cornerScrewHead: LidCornerScrewHead;
+  /** Magnets or screws only in the two corners on the side the lid opens at (Discussion #2329). */
+  twoCorners: boolean;
   hinge: boolean;
   hingePin: number;
   hingeGap: number;
@@ -140,12 +199,22 @@ export type LidOptions = {
   hingeTeardrop: boolean;
   hingeStyle: LidHingeStyle;
   hingeEndPlugs: boolean;
+  /** A flush hinge: the wall it sits in is thickened inwards to the knuckles' depth, floor to rim (Discussion #2310). */
+  hingeWallFill: boolean;
+  /** An outside hinge: the pin grows out of the body's knuckles and the lid's knuckles snap onto it (Discussion #1969). */
+  hingeSnap: boolean;
   clickBumps: boolean;
   clickBumpHeight: number;
   handle: LidHandle;
+  /** How many finger notches a lid without a hinge gets (Discussion #2378): front; front and back; or every side. */
+  notches: LidNotchCount;
   threadPitch: number;
   threadTurns: number;
+  threadOffset: number;
   threadStandard: LidThreadStandard;
+  flushBase: boolean;
+  /** A screw-in lid's plug hollow right through its plate (Discussion #2519): a threaded ring, open all the way through. */
+  openThrough: boolean;
   bayonetLugs: number;
   bayonetDepth: number;
   bayonetAxialGap: number;
@@ -158,15 +227,166 @@ export type LidOptions = {
   topEdgeSize: number;
   slideSide: LidHingeSide;
   slideFrame: number;
+  latches: number;
+  latchBack: boolean;
+  latchSides: number;
+  latchWidth: number;
+  latchGrip: number;
+  /**
+   * Whether the clips are printed in place on the lid's pins (Discussion #2047) rather than beside the lid: each clip
+   * stands on the lid as it closes, its socket round the lid's pin a closed ring with room to turn, so it cannot come
+   * off. Only for clips on a lid that prints turned over (not a stacking top, which prints upright).
+   */
+  latchInPlace: boolean;
+  /**
+   * The latches' kind (Discussion #1587): `clip`, the camera-battery-box clips; `slider`, a slide latch as on a tool case:
+   * a rail on the body's wall below the rim, a slider in it in front of a nose hanging from the lid's plate, its tongue
+   * slid sideways into a pocket in the nose to hold the lid down, and slid back to let it go; `bolt`, a barrel bolt as on
+   * a door, printed in place in a tube along the body's wall below the rim, slid sideways by its knob into a keeper
+   * hanging from the lid, the knob tipped forward into a notch at either end to keep it there; `snap`, a snap-fit hook
+   * as in the shape library (Discussion #2047), printed with the lid: it hangs from a nose at the plate's edge in front
+   * of the wall and its barb clicks under a catch on the body's wall below the rim. A tab at its foot pulls it off again;
+   * `draw`, a draw latch (over-centre toggle latch) as on a tool case, printed in place on the box (see lidDrawLatch.ts):
+   * a lever on a pin between two cheeks below the rim, and a link from it whose hook goes over a pin at the lid's edge;
+   * pushed down past dead centre, the lever pulls the lid down and stays shut; `turn`, a turn button as on a cupboard
+   * door (see lidTurnButton.ts): a bar on a pin on a ledge just below the rim, printed in place, turned a quarter turn
+   * over the lid's edge to hold it and back to let it go, a small detent keeping it where it is; `hook`, a hook clasp as on
+   * an old jewellery box (Discussion #2348, see lidHookClasp.ts): a flat hook on a pin on a boss below the rim, printed in
+   * place, swung up so the slot near its top goes round a stud on a nose hanging from the lid's edge, and to the left to
+   * let it go.
+   */
+  latchStyle: LidLatchStyle;
+  /** For turn buttons: the bar's length from end to end, in mm. */
+  turnLength: number;
+  /** For hook clasps: from the hook's pin up to the lid's stud, in mm. */
+  hookLength: number;
+  /** For draw latches: how much the link gives when the lever is shut, in mm, which pulls the lid down; `latchWidth` wide. */
+  drawClamp: number;
+  /** For snap hooks: how far the barb reaches under the catch, in mm; the hooks are `latchWidth` wide. */
+  snapUndercut: number;
+  /** The bolt's diameter, its play per side in the tube and how far it goes into the keeper, in mm (it slides 2 mm more). */
+  boltDiameter: number;
+  boltPlay: number;
+  boltTravel: number;
+  /** The slider's width along the wall and its play per side in the rail, in mm. */
+  sliderWidth: number;
+  sliderPlay: number;
+  /** A text cut into the slider's front over an arrow pointing the way it opens, "OPEN" to begin with; empty for none. */
+  latchLabel: string;
+  stackTop: boolean;
+  leaveOpenings: boolean;
+  /**
+   * Where each compartment's label is cut into the lid: `outside` into the plate's top, `inside` into its underside over
+   * the compartment; `none` for no labels. Cut in, never raised: the lid lies flat as it prints and stacks as before.
+   */
+  labelSide: LidLabelSide;
+  /** The labels, one for each compartment in `lidRooms` order (rows from the back, each from the left); empty for none. */
+  labels: string[];
+  /**
+   * Whether Make lid moves the box, the new lid and their loose parts together into the middle of the plate the box
+   * stands on (Discussion #2308), so a lid laid beside a box near the plate's edge does not reach past it. Only where
+   * the lid is made the first time: one made again lies where the old one lay.
+   */
+  centreOnPlate: boolean;
+  /**
+   * Whether the lid is split into several lids over the dividers of a box with compartments (asked in the drucktipps3d.de
+   * forum): `none` one lid over the whole opening, `each` one lid for each compartment of the row, `custom` as many lids
+   * as `splitCounts` has numbers, each over that many compartments of the row. The row runs along the side with the
+   * hinge (left to right with the hinge at the back or the front, or without one; from the back to the front with it on
+   * the left or the right); see `splitLidForStandingSolid`.
+   */
+  split: LidSplit;
+  /** With `split` `custom`: how many compartments of the row each lid goes over, in the row's order, e.g. [2, 1]. */
+  splitCounts: number[];
 };
 
-export const LID_TYPES: readonly LidType[] = ["plug", "cap", "both", "flat", "screw", "screwIn", "bayonet", "slide"];
+/** How a lid is split over the compartments of a box (see `LidOptions.split`). */
+export type LidSplit = "none" | "each" | "custom";
+export const LID_SPLITS: readonly LidSplit[] = ["none", "each", "custom"];
+/** How thick the seam is that closes a split lid's piece along its cut, in mm (`splitLidForStandingSolid`). */
+const SPLIT_SEAM = 0.05;
+
+/** The most lids one lid is split into, and so the most numbers in `splitCounts`. */
+export const MAX_LID_SPLIT_LIDS = 32;
+/**
+ * The room between two lids split over a divider, in mm: twice the gap per side, and at least this much, so the plates
+ * neither touch nor print as one. Each lid rests on its half of the divider, less half of this.
+ */
+export const MIN_LID_SPLIT_GAP = 0.4;
+
+/** The screws in the corners (Discussion #1938): metric sizes there are heat-set inserts for. */
+export const LID_CORNER_SCREW_SIZES = ["M2", "M2.5", "M3", "M4", "M5"] as const;
+export type LidCornerScrewSize = (typeof LID_CORNER_SCREW_SIZES)[number];
+/** What a corner screw holds in: a heat-set insert melted into the post, or the post's plastic itself. */
+export type LidCornerScrewFastener = "insert" | "selfTapping";
+export const LID_CORNER_SCREW_FASTENERS: readonly LidCornerScrewFastener[] = ["insert", "selfTapping"];
+/** The hole in the lid: countersunk at 90 degrees so the head lies flush, or plain for a head that lies on the lid. */
+export type LidCornerScrewHead = "countersunk" | "flat";
+export const LID_CORNER_SCREW_HEADS: readonly LidCornerScrewHead[] = ["countersunk", "flat"];
+
+export type LidLabelSide = "none" | "outside" | "inside";
+export const LID_LABEL_SIDES: readonly LidLabelSide[] = ["none", "outside", "inside"];
+export const MAX_LID_LABELS = 64;
+export const MAX_LID_LABEL_LENGTH = 24;
+/** How deep a label is cut into the plate, in mm, and how much of the plate it leaves at least. */
+export const LID_LABEL_DEPTH = 0.6;
+const LID_LABEL_KEEP = 0.4;
+/** How far a label stays from the edge of its compartment, in mm. */
+const LID_LABEL_MARGIN = 1.5;
+/** A compartment smaller than this, in mm², is none: a sliver between two walls. */
+const MIN_LID_ROOM_AREA = 4;
+export type LidLatchStyle = "clip" | "slider" | "bolt" | "snap" | "draw" | "turn" | "hook";
+export const LID_LATCH_STYLES: readonly LidLatchStyle[] = ["clip", "slider", "bolt", "snap", "draw", "turn", "hook"];
+/** How far a snap hook's barb reaches under its catch, in mm (Discussion #2047): more holds firmer and bends the arm more. */
+export const DEFAULT_LID_SNAP_UNDERCUT = 1;
+export const MIN_LID_SNAP_UNDERCUT = 0.4;
+export const MAX_LID_SNAP_UNDERCUT = 2.5;
+export const MIN_LID_BOLT_DIAMETER = 5;
+export const MAX_LID_BOLT_DIAMETER = 10;
+export const MIN_LID_BOLT_PLAY = 0.15;
+export const MAX_LID_BOLT_PLAY = 0.5;
+/** Wall left between the tip of a bolt latch's teardrop bore and the outside of its tube or keeper (Discussion #2438). */
+export const LID_BOLT_TEAR_WALL = 1.2;
+
+/** The outside radius of a bolt latch's tube: the bore (bolt and play) and 1.6 mm of wall round it. */
+export function lidBoltTubeRadius(boltDiameter: number, boltPlay: number) {
+  return boltDiameter / 2 + boltPlay + 1.6;
+}
+
+/**
+ * The tip of a teardrop round a bore of `radius`: its 45 degree roof meets `radius` times the square root of 2 from the
+ * axis. Where that comes nearer than LID_BOLT_TEAR_WALL to the outside, the tip is cut off flat, `halfWidth` either side
+ * of the middle - a short flat roof bridges, and the wall stays whole (#2438). The outside is a flat face `outer` from
+ * the axis, or with `round` a cylinder of radius `outer` about it: then the flat roof's corners keep the wall too.
+ */
+export function lidBoltTearTip(radius: number, outer: number, round = false) {
+  const full = radius * Math.SQRT2;
+  const inner = outer - LID_BOLT_TEAR_WALL;
+  if (full <= inner) return { height: full, halfWidth: 0 };
+  // Round outside: the corner (full - height, height) lies on the circle of radius `inner` - but never below the bore's
+  // own top, which would hang round there; for the largest bolts that leaves the corners down to 1.15 mm.
+  const height = round ? Math.max(radius, (full + Math.sqrt(Math.max(0, 2 * inner * inner - full * full))) / 2) : inner;
+  return { height, halfWidth: full - height };
+}
+export const MIN_LID_BOLT_TRAVEL = 3;
+export const MAX_LID_BOLT_TRAVEL = 8;
+export const MIN_LID_SLIDER_WIDTH = 16;
+export const MAX_LID_SLIDER_WIDTH = 40;
+export const MIN_LID_SLIDER_PLAY = 0.15;
+export const MAX_LID_SLIDER_PLAY = 0.5;
+export const MAX_LID_LATCH_LABEL = 12;
+
+export const LID_TYPES: readonly LidType[] = ["plug", "cap", "both", "flat", "screw", "screwIn", "bayonet", "slide", "slideOver"];
 export const LID_DEFAULTS: LidOptions = {
   type: "plug", thickness: 2, gap: 0.2, depth: 4, wall: 1.6, magnets: false, magnetDiameter: 6, magnetHeight: 2, magnetGap: 0.1,
-  hinge: false, hingePin: 1.75, hingeGap: 0.3, hingePinPlay: 0.2, hingeKnuckles: 0, hingePrintPin: false, hingeSide: "back", hingeTeardrop: true, hingeStyle: "outside", hingeEndPlugs: false,
-  clickBumps: false, clickBumpHeight: 0.4, handle: "none", threadPitch: 3, threadTurns: 2, threadStandard: "own",
+  cornerScrews: false, cornerScrewSize: "M3", cornerScrewFastener: "insert", cornerScrewHead: "countersunk", twoCorners: false,
+  hinge: false, hingePin: 1.75, hingeGap: 0.3, hingePinPlay: 0.2, hingeKnuckles: 0, hingePrintPin: false, hingeSide: "back", hingeTeardrop: true, hingeStyle: "outside", hingeEndPlugs: false, hingeWallFill: false, hingeSnap: false,
+  clickBumps: false, clickBumpHeight: 0.4, handle: "none", notches: 1, threadPitch: 3, threadTurns: 2, threadOffset: 0, threadStandard: "own", flushBase: false, openThrough: false,
   bayonetLugs: 3, bayonetDepth: 8, bayonetAxialGap: 0.3, bayonetDetent: 0.3, bayonetTurn: 0, tether: false,
   flipTop: false, flipTopOpening: 8, topEdge: "square", topEdgeSize: 1, slideSide: "front", slideFrame: 0,
+  latches: 0, latchBack: false, latchSides: 0, latchWidth: DEFAULT_LID_LATCH_WIDTH, latchGrip: DEFAULT_LID_LATCH_GRIP, latchInPlace: false,
+  latchStyle: "clip", turnLength: DEFAULT_LID_TURN_LENGTH, hookLength: DEFAULT_LID_HOOK_LENGTH, drawClamp: DEFAULT_LID_DRAW_CLAMP, snapUndercut: DEFAULT_LID_SNAP_UNDERCUT, boltDiameter: 6, boltPlay: 0.3, boltTravel: 4, sliderWidth: 22, sliderPlay: 0.3, latchLabel: "OPEN", stackTop: false, leaveOpenings: true,
+  labelSide: "none", labels: [], centreOnPlate: true, split: "none", splitCounts: [],
 };
 /**
  * What a lid starts from with this printer's play (printerPlay.ts): the gap per side and the hinge pin's play take it,
@@ -176,6 +396,27 @@ export function lidDefaults(play: number | null): LidOptions {
   const gap = printerPlayStart("lid.gap", play);
   const hingePinPlay = printerPlayStart("lid.hingePinPlay", play);
   return normalizeLidOptions({ ...LID_DEFAULTS, ...(gap === null ? {} : { gap }), ...(hingePinPlay === null ? {} : { hingePinPlay }) });
+}
+/**
+ * The last choice of "Move box and lid to the middle of the plate" (Discussion #2308), remembered in this browser so
+ * that a box whose user switched it off is not moved with the next lid either. It is on until it is switched off.
+ */
+export const LID_CENTRE_STORAGE_KEY = "layerling.lidCentreOnPlate";
+
+export function readLidCentreOnPlate(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(LID_CENTRE_STORAGE_KEY) !== "off";
+  } catch {
+    return LID_DEFAULTS.centreOnPlate;
+  }
+}
+
+export function storeLidCentreOnPlate(on: boolean) {
+  try {
+    globalThis.localStorage?.setItem(LID_CENTRE_STORAGE_KEY, on ? "on" : "off");
+  } catch {
+    // Not remembered: the next lid starts from the built-in choice again.
+  }
 }
 export const LID_FITS = [0.1, 0.2, 0.3] as const;
 export const MIN_LID_THICKNESS = 0.4;
@@ -202,8 +443,16 @@ const MAGNET_WALL = 1.2;
 const MAGNET_SIDES = 48;
 /** How far a pocket reaches beyond the face it opens in, so the cut leaves no sheet of no thickness. */
 const MAGNET_OVERCUT = 1;
-/** The lid types a hinge goes with: a rim round the outside would hit the back wall as the lid swings open. */
-export const LID_HINGE_TYPES: readonly LidType[] = ["plug", "flat"];
+/** How much straight hole the lid's plate keeps below a countersink, in mm: about two layers. */
+const CORNER_SCREW_SEAT = 0.4;
+/** How much of the lid's plate is kept round a screw's head, out to the plate's edge, in mm. */
+const CORNER_SCREW_HEAD_EDGE = 0.8;
+/**
+ * The lid types a hinge goes with. A plug's or flat lid's axis is flush with its top; a cap's lies below its rim
+ * (Discussion #1220), so the rim swings up and away from the body instead of into it. A lip and a rim together would
+ * still hit the back wall from inside as the lid swings open.
+ */
+export const LID_HINGE_TYPES: readonly LidType[] = ["plug", "flat", "cap"];
 export const LID_HINGE_SIDES: readonly LidHingeSide[] = ["back", "right", "front", "left"];
 export const LID_HINGE_STYLES: readonly LidHingeStyle[] = ["outside", "flush", "pivot"];
 /** How wide the ledge is that holds a pivot lid up inside the opening, in mm; its underside steps back at 45 degrees. */
@@ -216,7 +465,19 @@ const PIVOT_MIN_WALL = 0.8;
  * The turn about the up axis, in degrees, that brings each side to the back, where the hinge is worked out: the frame's
  * +y is the scene's -z (the back), +x the scene's +x (the right).
  */
+/** How far a flush hinge's filling of its wall reaches into the wall round it, in mm. */
+const WALL_FILL_OVERLAP = 0.05;
+/**
+ * How far a hinged cap is turned open, in degrees, while the body's top is cut out of its rim (Discussion #1220): by then
+ * its front has risen by seven tenths of its distance from the axis, clear of the body for any rim less deep than that.
+ */
+const CAP_HINGE_SWEEP = 45;
 const HINGE_SIDE_TURN: Record<LidHingeSide, number> = { back: 0, right: 90, front: 180, left: -90 };
+/**
+ * Seen from above in the frame where z is up, the way to the side opposite a hinge on each side: the back is +y and the
+ * right +x. Without a hinge the lid opens at the front, opposite the back.
+ */
+const OPEN_SIDE_DIRECTION: Record<LidHingeSide, Point> = { back: [0, -1], right: [-1, 0], front: [0, 1], left: [1, 0] };
 export const MIN_HINGE_PIN = 1;
 export const MAX_HINGE_PIN = 8;
 export const MIN_HINGE_GAP = 0.1;
@@ -229,12 +490,11 @@ export const MAX_HINGE_KNUCKLES = 15;
 export const MIN_HINGE_PIN_PLAY = 0.05;
 export const MAX_HINGE_PIN_PLAY = 0.5;
 /**
- * How much larger than a piece of filament as the pin the body's holes are, per side, in mm, whatever the play: the pin
- * sits tight in the body's part of the hinge and only the lid turns on it, so the filament does not slide out (#1220). A
- * printed hole comes out a little smaller than drawn, so this presses filament in. The same as the least play, so the
- * body's knuckles keep at least HINGE_KNUCKLE_WALL round their hole.
+ * HINGE_PIN_GRIP, the least that the body's holes are larger than a piece of filament as the pin, per side, in mm, and
+ * HINGE_PIN_GRIP_SHARE, the share of the pin's play they usually get (#1220), live with the hinge shape, which holds a
+ * piece of filament the same way (#2405): see `filamentPinGrip`.
  */
-export const HINGE_PIN_GRIP = 0.05;
+export { HINGE_PIN_GRIP, HINGE_PIN_GRIP_SHARE };
 /**
  * How much larger than the pin the body's holes are, per side, in mm, when the pin is printed apart: a printed pin comes
  * out at its full diameter and the holes a little smaller than drawn, so at HINGE_PIN_GRIP it hardly ever went in (a
@@ -249,10 +509,33 @@ export const HINGE_PRINTED_PIN_GRIP = 0.15;
 const HINGE_KNUCKLE_WALL = 1.6;
 /** A knuckle is at least this wide along the axis, in mm. */
 const MIN_KNUCKLE_WIDTH = 3;
+/** A stacking top's flare is built up in steps this high and as wide, in mm: 45 degrees, finer than a layer. */
+const STACK_TOP_STEP = 0.1;
+/** The rim a stacking top's tray keeps round it at least where the tray takes a box's whole bottom, in mm. */
+const STACK_TRAY_MIN_RIM = 0.8;
+/**
+ * A lip or a rim along a wall that leans (issue #1868) is cut to the body every this many mm of its reach, at most
+ * LEAN_MAX_STEPS times; a wall that leans less than LEAN_MIN mm over that reach counts as upright.
+ */
+const LEAN_STEP = 0.25;
+const LEAN_MAX_STEPS = 48;
+const LEAN_MIN = 0.02;
+/** How far a leaning wall goes sideways for each mm of height at most (some 76 degrees from upright): beyond it, it is a ledge. */
+const LEAN_MAX_SLOPE = 4;
+/** A rib's footprint under this many mm² is no rib: a grain the kernel's rounding leaves. */
+const MIN_HANGING_RIB_AREA = 0.05;
 /** How far the hinge stays from the ends of the straight back side, in mm (its corners may be rounded). */
 const HINGE_END_MARGIN = 0.5;
 /** How much of a knuckle a teardrop hole leaves above its point, in mm: a point that would reach closer is cut flat. */
-const TEARDROP_WALL = 0.8;
+const TEARDROP_WALL = HINGE_TEARDROP_WALL;
+/**
+ * A snap-in hinge (Discussion #1969): how much narrower the opening of the lid's clips is than the pin, in mm, as on the
+ * hinge shape's snap style (DEFAULT_HINGE_SNAP_GRIP); how much wider their 45 degree lead-in is each side where it
+ * meets the knuckle's round; and the narrowest opening, however small the pin.
+ */
+const HINGE_SNAP_GRIP = 0.3;
+const HINGE_SNAP_LEAD_IN = 0.5;
+const HINGE_SNAP_MIN_OPENING = 0.4;
 /** How much of a printed pin's diameter is taken off underneath, so it lies on a flat and does not roll. */
 const PIN_FLAT = 0.1;
 /** How far a body's knuckles reach into a straight wall, in mm; on a round one, as far again as the wall falls away. */
@@ -269,9 +552,19 @@ const END_PLUG_DEPTH = 4;
 const MIN_END_PLUG_DEPTH = 2;
 const END_PLUG_KEEP = 1.5;
 export const LID_HANDLES: readonly LidHandle[] = ["none", "tab", "notch"];
+export const LID_NOTCH_COUNTS: readonly LidNotchCount[] = [1, 2, 4];
 export const LID_TOP_EDGES: readonly LidTopEdge[] = ["square", "round", "chamfer"];
 /** A click bump's radius, in mm: a piece of a ball standing out of the lip's or the rim's face. */
 const BUMP_RADIUS = 1.5;
+/** A snap hook's play beside and above its catch, its shortest arm, and the strain its root may take as it bends (PLA breaks above about 2 %). */
+const SNAP_HOOK_PLAY = 0.2;
+const SNAP_HOOK_MIN_ARM = 8;
+const SNAP_HOOK_STRAIN = 0.015;
+
+/** How long a snap hook's arm is, in mm, from the nose to the barb: long enough that the undercut strains its root by SNAP_HOOK_STRAIN at most. */
+export function lidSnapHookArm(undercut: number) {
+  return Math.max(SNAP_HOOK_MIN_ARM, Math.ceil(Math.sqrt((1.5 * DEFAULT_SNAP_FIT_THICKNESS * undercut) / SNAP_HOOK_STRAIN) * 2) / 2);
+}
 /**
  * How far a click bump may reach into the body's wall, past the gap, in mm: how firmly it holds (`clickBumpHeight`, 0.4 to
  * begin with). The walls of a small box and a stiff lip give way less, so there a bump reaching as far snaps in hard (#1220).
@@ -288,6 +581,8 @@ const BUMP_MIN_SIDE = 12;
 const BUMP_TWO_FROM = 80;
 /** How many bumps go round a lip or rim without straight sides (a round pot). */
 const BUMP_ROUND_COUNT = 4;
+/** How far from the end of a straight side a bump moved off a finger notch stays, in mm: short of where the corner starts to turn. */
+const BUMP_SIDE_KEEP = 3;
 /** How far inside the lip or rim a bump's cut-off back lies, in mm, so it does not lie in the lip's or rim's own face. */
 const FACE_HAIR = 0.05;
 /** How many sides a bump's and a dimple's ball has round. */
@@ -303,6 +598,12 @@ const NOTCH_RADIUS = 5;
 const NOTCH_WIDTH = 16;
 /** How much of the wall a finger notch always leaves, in mm. */
 const NOTCH_SKIN = 0.8;
+/**
+ * How much wall two finger notches next to each other leave between them at least, in mm (Discussion #2378): on a small
+ * body, four notches of NOTCH_WIDTH would run into one cut, or a groove all the way round, so they are made narrower
+ * until this much is left, down to twice NOTCH_RADIUS; closer than that they are refused.
+ */
+const NOTCH_APART = 1;
 /** A finger notch shallower than this on average is no notch, in mm. */
 const MIN_NOTCH_DEPTH = 0.4;
 /**
@@ -314,6 +615,12 @@ export const MAX_LID_THREAD_PITCH = 8;
 /** How many times a screw lid's thread goes round; two to begin with, enough for a cap that stays on. */
 export const MIN_LID_THREAD_TURNS = 1;
 export const MAX_LID_THREAD_TURNS = 8;
+/**
+ * How far below the rim a screw lid's own thread may start, in mm (Discussion #1594): 0 to begin with, the thread
+ * beginning at the top as it always has. A plain piece of the wall stands above it and the cap's rim is that much longer.
+ */
+export const MIN_LID_THREAD_OFFSET = 0;
+export const MAX_LID_THREAD_OFFSET = 20;
 /** The deepest a screw lid's thread gets, in mm, however coarse its pitch: the vase's screw lid's limit too. */
 const MAX_THREAD_DEPTH = 1.5;
 /**
@@ -331,6 +638,12 @@ const SCREW_ROOT_INSET = 0.1;
 const SCREW_TOP_INSET = 0.2;
 /** How much of the body a screw lid's thread leaves below it, in mm. */
 const SCREW_FLOOR = 0.4;
+/** A flush base lower than this, in mm, is none: the cap's rim reaches down to the body's foot (Discussion #2148). */
+const FLUSH_BASE_MIN_HEIGHT = 0.2;
+/** How far what is left out of a flush base's ring reaches beyond the ring's top and underside, in mm. */
+const FLUSH_BASE_OVERCUT = 1;
+/** A flush base of less than this, in mm³, is none: the body is as wide as the cap already. */
+const FLUSH_BASE_MIN_VOLUME = 1;
 /** A screw lid's thread and cap are drawn round with a point every so many millimetres, at least 96 and at most 512. */
 const SCREW_STEP = 0.5;
 /** How many rows of points a pitch of the thread has, up the wall: as many as the vase's screw lid. */
@@ -646,6 +959,12 @@ const FLIP_GROOVE = 0.8;
 const FLIP_GROOVE_AT = 0.4;
 /** How much of the flap the groove leaves at its ends, in mm. */
 const FLIP_GROOVE_SKIN = 0.4;
+/**
+ * How far a corner may move, in mm, as `lidForStandingSolid` tidies the lid's slivers away: far less than anything
+ * printed, enough for triangles whose corners lie a few millionths of a millimetre off a line.
+ */
+const LID_SLIVER_TOLERANCE = 1e-6;
+
 /** How far inside the body's opening everything cut through the plate stays, in mm, so the cap still rests on the rim. */
 const FLIP_RIM_MARGIN = 0.5;
 /** How far the lid lies from a pin printed apart, in mm. */
@@ -654,6 +973,10 @@ const PIN_SPACING = 5;
 const LID_SPACING = 10;
 /** An opening smaller than this, in mm², is no opening: the body is closed at the top. */
 const MIN_OPENING_AREA = 1;
+/** For a rim open at a side (`rimOpenAtSide`): the most of its convex hull it covers. */
+const OPEN_SIDE_SHARE = 0.7;
+/** And how thick its walls are at most: twice this share of the smaller side of that hull. */
+const OPEN_SIDE_WALL_SHARE = 0.2;
 
 function finiteNumber(value: unknown) {
   if (value === undefined || value === null || value === "") return null;
@@ -690,6 +1013,17 @@ export function normalizeLidOptions(value?: Partial<Record<keyof LidOptions, unk
   if (magnetHeight !== null) result.magnetHeight = clamp(magnetHeight, MIN_MAGNET_HEIGHT, MAX_MAGNET_HEIGHT);
   const magnetGap = finiteNumber(value?.magnetGap);
   if (magnetGap !== null) result.magnetGap = clamp(magnetGap, 0, MAX_MAGNET_GAP);
+  if (value?.cornerScrews === true || value?.cornerScrews === "true") result.cornerScrews = true;
+  // In any case, and "m3" as well as "M3".
+  const cornerScrewSize = typeof value?.cornerScrewSize === "string" ? value.cornerScrewSize.trim().toUpperCase() : "";
+  const screwSize = LID_CORNER_SCREW_SIZES.find((option) => option === cornerScrewSize);
+  if (screwSize) result.cornerScrewSize = screwSize;
+  const cornerScrewFastener = typeof value?.cornerScrewFastener === "string" ? value.cornerScrewFastener.trim().toLowerCase() : "";
+  const screwFastener = LID_CORNER_SCREW_FASTENERS.find((option) => option.toLowerCase() === cornerScrewFastener);
+  if (screwFastener) result.cornerScrewFastener = screwFastener;
+  const cornerScrewHead = typeof value?.cornerScrewHead === "string" ? value.cornerScrewHead.trim().toLowerCase() : "";
+  const screwHead = LID_CORNER_SCREW_HEADS.find((option) => option === cornerScrewHead);
+  if (screwHead) result.cornerScrewHead = screwHead;
   if (value?.hinge === true || value?.hinge === "true") result.hinge = true;
   const hingePin = finiteNumber(value?.hingePin);
   if (hingePin !== null) result.hingePin = clamp(hingePin, MIN_HINGE_PIN, MAX_HINGE_PIN);
@@ -710,15 +1044,22 @@ export function normalizeLidOptions(value?: Partial<Record<keyof LidOptions, unk
   const hingeStyle = typeof value?.hingeStyle === "string" ? value.hingeStyle.trim().toLowerCase() : "";
   if ((LID_HINGE_STYLES as readonly string[]).includes(hingeStyle)) result.hingeStyle = hingeStyle as LidHingeStyle;
   if (value?.hingeEndPlugs === true || value?.hingeEndPlugs === "true") result.hingeEndPlugs = true;
+  if (value?.hingeWallFill === true || value?.hingeWallFill === "true") result.hingeWallFill = true;
+  if (value?.hingeSnap === true || value?.hingeSnap === "true") result.hingeSnap = true;
+  if (value?.twoCorners === true || value?.twoCorners === "true") result.twoCorners = true;
   if (value?.clickBumps === true || value?.clickBumps === "true") result.clickBumps = true;
   const clickBumpHeight = finiteNumber(value?.clickBumpHeight);
   if (clickBumpHeight !== null) result.clickBumpHeight = clamp(clickBumpHeight, MIN_CLICK_BUMP_HEIGHT, MAX_CLICK_BUMP_HEIGHT);
   const handle = typeof value?.handle === "string" ? value.handle.trim().toLowerCase() : "";
   if ((LID_HANDLES as readonly string[]).includes(handle)) result.handle = handle as LidHandle;
+  const notches = finiteNumber(value?.notches);
+  if (notches !== null && (LID_NOTCH_COUNTS as readonly number[]).includes(notches)) result.notches = notches as LidNotchCount;
   const threadPitch = finiteNumber(value?.threadPitch);
   if (threadPitch !== null) result.threadPitch = clamp(threadPitch, MIN_LID_THREAD_PITCH, MAX_LID_THREAD_PITCH);
   const threadTurns = finiteNumber(value?.threadTurns);
   if (threadTurns !== null) result.threadTurns = clamp(threadTurns, MIN_LID_THREAD_TURNS, MAX_LID_THREAD_TURNS);
+  const threadOffset = finiteNumber(value?.threadOffset);
+  if (threadOffset !== null) result.threadOffset = clamp(threadOffset, MIN_LID_THREAD_OFFSET, MAX_LID_THREAD_OFFSET);
   // Written as the standard is ("PCO 1881", "GL45", "mason-70") or as the list has it.
   const threadStandard = typeof value?.threadStandard === "string" ? value.threadStandard.toLowerCase().replace(/[\s_-]+/g, "") : "";
   if ((LID_THREAD_STANDARDS as readonly string[]).includes(threadStandard)) result.threadStandard = threadStandard as LidThreadStandard;
@@ -734,6 +1075,9 @@ export function normalizeLidOptions(value?: Partial<Record<keyof LidOptions, unk
   if ((LID_HINGE_SIDES as readonly string[]).includes(slideSide)) result.slideSide = slideSide as LidHingeSide;
   const slideFrame = finiteNumber(value?.slideFrame);
   if (slideFrame !== null) result.slideFrame = clamp(slideFrame, 0, MAX_SLIDE_FRAME);
+  if (value?.stackTop === true || value?.stackTop === "true") result.stackTop = true;
+  if (value?.leaveOpenings === false || value?.leaveOpenings === "false") result.leaveOpenings = false;
+  else if (value?.leaveOpenings === true || value?.leaveOpenings === "true") result.leaveOpenings = true;
   // Whole degrees; 0 leaves the turn to the lugs, and one set by hand is MIN_BAYONET_TURN at least.
   const turn = finiteNumber(value?.bayonetTurn);
   if (turn !== null) {
@@ -741,6 +1085,10 @@ export function normalizeLidOptions(value?: Partial<Record<keyof LidOptions, unk
     result.bayonetTurn = whole === 0 ? 0 : Math.max(MIN_BAYONET_TURN, whole);
   }
   if (value?.tether === true || value?.tether === "true") result.tether = true;
+  if (value?.flushBase === true || value?.flushBase === "true") result.flushBase = true;
+  else if (value?.flushBase === false || value?.flushBase === "false") result.flushBase = false;
+  if (value?.openThrough === true || value?.openThrough === "true") result.openThrough = true;
+  else if (value?.openThrough === false || value?.openThrough === "false") result.openThrough = false;
   if (value?.flipTop === true || value?.flipTop === "true") result.flipTop = true;
   const flipTopOpening = finiteNumber(value?.flipTopOpening);
   if (flipTopOpening !== null) result.flipTopOpening = clamp(flipTopOpening, MIN_FLIP_TOP_OPENING, MAX_FLIP_TOP_OPENING);
@@ -748,7 +1096,63 @@ export function normalizeLidOptions(value?: Partial<Record<keyof LidOptions, unk
   if ((LID_TOP_EDGES as readonly string[]).includes(topEdge)) result.topEdge = topEdge as LidTopEdge;
   const topEdgeSize = finiteNumber(value?.topEdgeSize);
   if (topEdgeSize !== null) result.topEdgeSize = clamp(topEdgeSize, MIN_LID_TOP_EDGE, MAX_LID_TOP_EDGE);
+  const latches = finiteNumber(value?.latches);
+  if (latches !== null) result.latches = Math.round(clamp(latches, 0, MAX_LID_LATCHES));
+  if (value?.latchBack === true || value?.latchBack === "true") result.latchBack = true;
+  const latchSides = finiteNumber(value?.latchSides);
+  if (latchSides !== null) result.latchSides = Math.round(clamp(latchSides, 0, MAX_LID_LATCHES));
+  const latchWidth = finiteNumber(value?.latchWidth);
+  if (latchWidth !== null) result.latchWidth = clamp(latchWidth, MIN_LID_LATCH_WIDTH, MAX_LID_LATCH_WIDTH);
+  const latchGrip = finiteNumber(value?.latchGrip);
+  if (latchGrip !== null) result.latchGrip = clamp(latchGrip, MIN_LID_LATCH_GRIP, MAX_LID_LATCH_GRIP);
+  if (value?.latchInPlace === true || value?.latchInPlace === "true") result.latchInPlace = true;
+  if (value?.centreOnPlate === false || value?.centreOnPlate === "false") result.centreOnPlate = false;
+  else if (value?.centreOnPlate === true || value?.centreOnPlate === "true") result.centreOnPlate = true;
+  const latchStyle = typeof value?.latchStyle === "string" ? value.latchStyle.trim() : "";
+  if ((LID_LATCH_STYLES as readonly string[]).includes(latchStyle)) result.latchStyle = latchStyle as LidLatchStyle;
+  const turnLength = finiteNumber(value?.turnLength);
+  if (turnLength !== null) result.turnLength = clamp(turnLength, MIN_LID_TURN_LENGTH, MAX_LID_TURN_LENGTH);
+  const hookLength = finiteNumber(value?.hookLength);
+  if (hookLength !== null) result.hookLength = clamp(hookLength, MIN_LID_HOOK_LENGTH, MAX_LID_HOOK_LENGTH);
+  const drawClamp = finiteNumber(value?.drawClamp);
+  if (drawClamp !== null) result.drawClamp = clamp(drawClamp, MIN_LID_DRAW_CLAMP, MAX_LID_DRAW_CLAMP);
+  const snapUndercut = finiteNumber(value?.snapUndercut);
+  if (snapUndercut !== null) result.snapUndercut = clamp(snapUndercut, MIN_LID_SNAP_UNDERCUT, MAX_LID_SNAP_UNDERCUT);
+  const boltDiameter = finiteNumber(value?.boltDiameter);
+  if (boltDiameter !== null) result.boltDiameter = clamp(boltDiameter, MIN_LID_BOLT_DIAMETER, MAX_LID_BOLT_DIAMETER);
+  const boltPlay = finiteNumber(value?.boltPlay);
+  if (boltPlay !== null) result.boltPlay = clamp(boltPlay, MIN_LID_BOLT_PLAY, MAX_LID_BOLT_PLAY);
+  const boltTravel = finiteNumber(value?.boltTravel);
+  if (boltTravel !== null) result.boltTravel = clamp(boltTravel, MIN_LID_BOLT_TRAVEL, MAX_LID_BOLT_TRAVEL);
+  const sliderWidth = finiteNumber(value?.sliderWidth);
+  if (sliderWidth !== null) result.sliderWidth = clamp(sliderWidth, MIN_LID_SLIDER_WIDTH, MAX_LID_SLIDER_WIDTH);
+  const sliderPlay = finiteNumber(value?.sliderPlay);
+  if (sliderPlay !== null) result.sliderPlay = clamp(sliderPlay, MIN_LID_SLIDER_PLAY, MAX_LID_SLIDER_PLAY);
+  if (typeof value?.latchLabel === "string") result.latchLabel = value.latchLabel.replace(/\s+/g, " ").trim().slice(0, MAX_LID_LATCH_LABEL).trim();
+  const labelSide = typeof value?.labelSide === "string" ? value.labelSide.trim().toLowerCase() : "";
+  if ((LID_LABEL_SIDES as readonly string[]).includes(labelSide)) result.labelSide = labelSide as LidLabelSide;
+  // Never the defaults' own list: one for each compartment, the empty ones at the end left out.
+  const labels = (Array.isArray(value?.labels) ? value.labels : result.labels).slice(0, MAX_LID_LABELS)
+    .map((label) => (typeof label === "string" || typeof label === "number" ? String(label).replace(/\s+/g, " ").trim().slice(0, MAX_LID_LABEL_LENGTH).trim() : ""));
+  while (labels.length && !labels[labels.length - 1]) labels.pop();
+  result.labels = labels;
+  const split = typeof value?.split === "string" ? value.split.trim().toLowerCase() : "";
+  if ((LID_SPLITS as readonly string[]).includes(split)) result.split = split as LidSplit;
+  // Whole numbers of at least one compartment, given as a list or written as "2, 1"; anything else is left out.
+  const counts = Array.isArray(value?.splitCounts) ? value.splitCounts : typeof value?.splitCounts === "string" ? value.splitCounts.split(/[\s,;+]+/) : result.splitCounts;
+  result.splitCounts = counts
+    .map((count) => (typeof count === "number" || typeof count === "string" ? finiteNumber(count) : null))
+    .filter((count): count is number => count !== null && count >= 1)
+    .map((count) => Math.round(Math.min(count, MAX_LID_LABELS)))
+    .slice(0, MAX_LID_SPLIT_LIDS);
+  // A cap's hinge sits below its rim, outside (Discussion #1220): the other styles do not go with a cap.
+  result.hingeStyle = lidHingeStyle(result);
   return result;
+}
+
+/** Whether labels for the compartments go with this kind of lid: one with a plate over the opening that is pushed or laid on. */
+export function lidLabelsFit(options: Pick<LidOptions, "type">) {
+  return options.type === "plug" || options.type === "cap" || options.type === "both" || options.type === "flat";
 }
 
 /**
@@ -757,6 +1161,22 @@ export function normalizeLidOptions(value?: Partial<Record<keyof LidOptions, unk
  */
 export function lidTakesExtras(options: Pick<LidOptions, "type">) {
   return options.type !== "screw" && options.type !== "screwIn" && options.type !== "bayonet";
+}
+
+/**
+ * Whether a flush base goes with this kind of lid (Discussion #2148): a screw lid's cap is wider than the body by its
+ * thread, the gap and its wall, and the body can be widened below it to match.
+ */
+export function lidFlushBaseFits(options: Pick<LidOptions, "type">) {
+  return options.type === "screw";
+}
+
+/**
+ * Whether a lid can be open through (Discussion #2519): a screw-in lid's plug is a ring, and its hole can go on through
+ * the plate, so the lid is a threaded ring for joining tubes end to end.
+ */
+export function lidOpenThroughFits(options: Pick<LidOptions, "type">) {
+  return options.type === "screwIn";
 }
 
 /** Whether a tether goes with this kind of lid: it keeps a cap that is turned off the body, a screw or a bayonet cap. */
@@ -770,13 +1190,85 @@ export function lidTetherFits(options: Pick<LidOptions, "type">) {
  * goes only with the kinds in LID_HINGE_TYPES; click bumps and a handle do go with a slide-in lid.
  */
 export function lidTakesMagnets(options: Pick<LidOptions, "type">) {
-  return lidTakesExtras(options) && options.type !== "slide";
+  return lidTakesExtras(options) && !lidSlides(options);
+}
+
+/** Whether the lid slides on rather than going on from above: slid in between the walls, or over them from outside. */
+export function lidSlides(options: Pick<LidOptions, "type">) {
+  return options.type === "slide" || options.type === "slideOver";
 }
 
 
-/** Whether the top rim can be rounded or chamfered: a screw or bayonet cap, round as it is (Discussion #1426). */
-export function lidTopEdgeFits(options: Pick<LidOptions, "type">) {
-  return options.type === "screw" || options.type === "bayonet";
+/**
+ * Whether latches go with this kind of lid: those whose plate is as large as the body, so its edge lies over the body's
+ * wall and the two pins line up: a plug lid and a flat one, as a hinge.
+ */
+export function lidLatchesFit(options: Pick<LidOptions, "type">) {
+  return options.type === "plug" || options.type === "flat";
+}
+
+/**
+ * Where the latches go along the front (least y) of an outline seen from above, and how far out the front is there.
+ * `margin` keeps them that far from both ends of the straight stretch, so latches on two sides that meet at a corner do
+ * not run into each other there (Discussion #2401).
+ */
+export function lidLatchPlaces(polygons: readonly (readonly Point[])[], count: number, span: number, margin = 0): { front: number; places: number[] } | null {
+  const points = polygons.flat();
+  if (!points.length || count < 1) return null;
+  const front = Math.min(...points.map(([, y]) => y));
+  // The straight stretch of the front, where the wall runs along x; the latches are spread evenly along it.
+  const near = points.filter(([, y]) => y <= front + 0.05).map(([x]) => x);
+  const from = Math.min(...near) + margin;
+  const to = Math.max(...near) - margin;
+  if (!(to > from)) return null;
+  if ((to - from) / count < span + 1) return null;
+  const places = Array.from({ length: count }, (_, index) => from + ((to - from) * (index + 0.5)) / count);
+  // Each latch stands on the straight wall, its cheeks too.
+  for (const middle of places) {
+    for (const x of [middle - span / 2, middle, middle + span / 2]) {
+      const y = frontAt(polygons, x);
+      if (y === null || Math.abs(y - front) > 0.05) return null;
+    }
+  }
+  return { front, places };
+}
+
+/**
+ * The sides of the body the latches go on, each as the turn that brings it to the front (least y) and how many latches
+ * it takes: the side the lid opens at; without a hinge also the back with `latchBack`, and the left and right sides with
+ * `latchSides`, each with that many of their own (Discussion #2401). A hinge keeps its side and the ones beside it free.
+ */
+export function lidLatchSides(options: Pick<LidOptions, "latches" | "latchBack" | "latchSides" | "hinge">, frontTurn: number): { turn: number; count: number }[] {
+  const sides = [{ turn: frontTurn, count: options.latches }];
+  if (options.hinge || options.latches < 1) return sides;
+  if (options.latchBack) sides.push({ turn: frontTurn + 180, count: options.latches });
+  if (options.latchSides > 0) sides.push({ turn: frontTurn + 90, count: options.latchSides }, { turn: frontTurn + 270, count: options.latchSides });
+  return sides;
+}
+
+/**
+ * How far from the ends of each side's straight stretch the latches keep: with latches on the left and right sides too,
+ * half a latch's span, so two latches either side of a corner stay clear of each other; otherwise nothing, as before.
+ */
+export function lidLatchMargin(sides: readonly { turn: number }[], span: number) {
+  const turns = new Set(sides.map(({ turn }) => ((turn % 360) + 360) % 360));
+  return sides.some(({ turn }) => turns.has((((turn + 90) % 360) + 360) % 360)) ? span / 2 : 0;
+}
+
+/**
+ * How far a slider latch's dovetail slot sits below the middle of its 9 mm rail: none up to a play of 0.3 mm, then as much as
+ * keeps 0.3 mm of the rail over the slot's deepest, widest point (the rail's slope below leaves far more there).
+ */
+export function sliderSlotDrop(play: number) {
+  return Math.max(0, 2 * play - 0.6);
+}
+
+/**
+ * Whether the top rim can be rounded or chamfered: a screw or bayonet cap, round as it is (Discussion #1426), but not with a
+ * tether, whose collar stands on that rim and builds it square again, nor on a stacking top, whose tray rim stands there.
+ */
+export function lidTopEdgeFits(options: Pick<LidOptions, "type"> & { tether?: boolean; stackTop?: boolean }) {
+  return (options.type === "screw" || options.type === "bayonet") && !options.tether && !options.stackTop;
 }
 
 /** How far a cap's top rim is rounded or chamfered: the size asked for, at most the plate's thickness so the rim stays whole. */
@@ -807,6 +1299,92 @@ function capWithTopEdge(runtime: ManifoldToplevel, cap: ManifoldSolid, centre: P
   const profile = keep(created, new runtime.CrossSection([points], "NonZero"));
   const ring = keep(created, keep(created, profile.revolve(sides)).translate([centre[0], centre[1], 0]));
   return keep(created, cap.subtract(ring));
+}
+
+/**
+ * Where a latch's pin sits on a lid with a stacking top, which prints upright: high enough over the lid's flare that its
+ * cheeks, round the pin `reach` out from the face, grow out of the face above the flare at 45 degrees. Never lower than
+ * on a lid without one.
+ */
+export function stackLatchPin(measures: Pick<LidLatchMeasures, "reach" | "cheekRadius" | "rim">, top: number, flareHeight: number, thickness: number) {
+  return Math.max(top + thickness - measures.rim, top + flareHeight + measures.reach + measures.cheekRadius * Math.SQRT2 + 0.05);
+}
+
+/** Turned over about the x axis: y and z change sign, nothing is mirrored. */
+const TURNED_OVER: Mat4 = [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1];
+
+/** The cross-section of a clip printed in place on the lid, its socket on the lid's pin closed (see `lidLatchInPlaceParts`), in the clip's frame. */
+function latchInPlaceSection(runtime: ManifoldToplevel, parts: ReturnType<typeof lidLatchInPlaceParts>, created: { delete?: () => void }[]) {
+  const rect = ({ v, n }: { v: [number, number]; n: [number, number] }) =>
+    keep(created, keep(created, runtime.CrossSection.square([v[1] - v[0], n[1] - n[0]])).translate([v[0], n[0]]));
+  // As many sides round the ring as the profile's arcs have, a side every 7.5 degrees.
+  const circle = (radius: number) =>
+    keep(created, keep(created, runtime.CrossSection.circle(radius, 48)).translate(parts.ring.centre));
+  const clip = keep(created, new runtime.CrossSection([parts.profile], "NonZero"));
+  const closed = keep(created, keep(created, clip.add(circle(parts.ring.outside))).subtract(circle(parts.ring.hole)));
+  return keep(created, keep(created, closed.add(rect(parts.foot))).subtract(rect(parts.clear)));
+}
+
+/** The kinds of lid a stacking top goes with: all but the screw-in lid and the slide-in lid, so far. */
+export const LID_STACK_TOP_TYPES: readonly LidType[] = ["plug", "flat", "cap", "both", "screw", "bayonet"];
+export function lidStackTopFits(options: Pick<LidOptions, "type">) {
+  return LID_STACK_TOP_TYPES.includes(options.type);
+}
+
+/** The kinds of lid that can be split over a box's compartments: those with a plate laid or pushed on, not a stacking top. */
+export const LID_SPLIT_TYPES: readonly LidType[] = ["plug", "cap", "both", "flat"];
+export function lidSplitFits(options: Pick<LidOptions, "type" | "stackTop">) {
+  return LID_SPLIT_TYPES.includes(options.type) && !options.stackTop;
+}
+
+/**
+ * Whether split lids are cut along x, the row of compartments running from the left to the right: with the hinge at the
+ * back or the front, and without a hinge. With it on the left or the right, the row runs from the back to the front, so
+ * every lid has its share of that side for its own hinge.
+ */
+export function lidSplitAlongX(options: Pick<LidOptions, "hinge" | "hingeSide">) {
+  return !options.hinge || options.hingeSide === "back" || options.hingeSide === "front";
+}
+
+/**
+ * The columns of compartments a split lid is cut between, in the order its lids are counted: the stretch each column
+ * takes along the row, from its first compartment's start to its last one's end. `rooms` are the compartments seen from
+ * above (`lidRooms`, x to the right and y to the back; the scene's z to the front does as well, `back` says which way
+ * the back is: +1 for y, -1 for z), `alongX` the row's direction (`lidSplitAlongX`). Compartments whose stretches overlap
+ * are one column, as the rows of a grid of 3 by 3 are three columns; the row runs from the left to the right, or from
+ * the back to the front. A box without dividers across the row has one column; one without compartments none.
+ */
+export function lidSplitColumns(rooms: readonly { points: readonly (readonly [number, number])[] }[], alongX: boolean, back: 1 | -1 = 1): [number, number][] {
+  const axis = alongX ? 0 : 1;
+  const stretches = rooms
+    .filter((room) => room.points.length >= 3)
+    .map((room): [number, number] => {
+      const values = room.points.map((point) => point[axis]);
+      return [Math.min(...values), Math.max(...values)];
+    })
+    .sort((a, b) => a[0] - b[0]);
+  const columns: [number, number][] = [];
+  for (const stretch of stretches) {
+    const last = columns[columns.length - 1];
+    // Overlapping by more than a hair: the same column (rounding leaves neighbours a few millionths apart).
+    if (last && stretch[0] < last[1] - LID_SPLIT_TOUCH) last[1] = Math.max(last[1], stretch[1]);
+    else columns.push([stretch[0], stretch[1]]);
+  }
+  // From the back to the front: the larger y first, or the smaller z.
+  return !alongX && back === 1 ? columns.reverse() : columns;
+}
+
+/** How far two compartments' stretches along the row may overlap and still be two columns, in mm. */
+const LID_SPLIT_TOUCH = 0.01;
+
+/**
+ * The lids' compartment counts: one for each column with `each`, `splitCounts` with `custom`, and one lid over them all
+ * with `none`.
+ */
+export function lidSplitCounts(options: Pick<LidOptions, "split" | "splitCounts">, columns: number): number[] {
+  if (options.split === "each") return Array.from({ length: columns }, () => 1);
+  if (options.split === "custom") return [...options.splitCounts];
+  return [columns];
 }
 
 /**
@@ -899,7 +1477,17 @@ function standsUpright(shape: WorkplaneShape) {
 
 /** A round primitive the editor resizes exactly: not turned over on its side, not tapered, twisted or sloped. */
 function neckFitPrimitive(shape: WorkplaneShape) {
-  return NECK_FIT_KINDS.includes(shape.kind) && !shape.importedMesh && !shape.groupedShapes?.length && standsUpright(shape) && !shapeHasShapeDeform(shape);
+  return NECK_FIT_KINDS.includes(shape.kind) && !shape.importedMesh && !shape.groupedShapes?.length && standsUpright(shape) && !shapeHasShapeDeform(shape) && roundTube(shape);
+}
+
+/**
+ * A tube or ring is round across only with the round profile outside and a round bore or none (#2556 gave the straight
+ * tube square, hexagonal and octagonal profiles); a washer is no neck. Other kinds pass.
+ */
+function roundTube(shape: WorkplaneShape) {
+  if (shape.kind !== "tube" && shape.kind !== "ring") return true;
+  const { profile, innerProfile } = tubeProfilesOf(shape);
+  return !shape.washer && profile === "round" && (innerProfile === "round" || innerProfile === "none");
 }
 
 /**
@@ -930,7 +1518,7 @@ export function lidNeckFitPatch(shape: WorkplaneShape, standard: Exclude<LidThre
  * its thread.
  */
 export function lidClickBumpsFit(options: Pick<LidOptions, "type" | "hinge" | "hingeStyle">) {
-  return options.type !== "flat" && lidTakesExtras(options) && !(options.hinge && LID_HINGE_TYPES.includes(options.type) && options.hingeStyle === "pivot");
+  return options.type !== "flat" && lidTakesExtras(options) && !(options.hinge && LID_HINGE_TYPES.includes(options.type) && lidHingeStyle(options) === "pivot");
 }
 
 /**
@@ -938,7 +1526,15 @@ export function lidClickBumpsFit(options: Pick<LidOptions, "type" | "hinge" | "h
  * and a screw lid is turned, not lifted.
  */
 export function lidHandleFits(options: Pick<LidOptions, "type" | "hinge" | "hingeStyle">) {
-  return lidTakesExtras(options) && !(options.hinge && LID_HINGE_TYPES.includes(options.type) && options.hingeStyle === "pivot");
+  return lidTakesExtras(options) && !(options.hinge && LID_HINGE_TYPES.includes(options.type) && lidHingeStyle(options) === "pivot");
+}
+
+/**
+ * The hinge style a lid really gets: a cap's hinge is always outside, below its rim (Discussion #1220), as a cap has no
+ * room in the body's wall for a flush hinge and no plate in the opening to turn on pins.
+ */
+export function lidHingeStyle(options: Pick<LidOptions, "type" | "hingeStyle">): LidHingeStyle {
+  return options.type === "cap" ? "outside" : options.hingeStyle;
 }
 
 /**
@@ -950,12 +1546,12 @@ export function hingeKnuckleRadius(options: Pick<LidOptions, "hingePin"> & Parti
 }
 
 /**
- * How much larger than the pin the body's holes are, per side, in mm: HINGE_PIN_GRIP for a piece of filament,
- * HINGE_PRINTED_PIN_GRIP for a pin printed apart. Never more than the pin's play, so the body's holes are never looser
- * than the lid's and its knuckles keep at least HINGE_KNUCKLE_WALL round them.
+ * How much larger than the pin the body's holes are, per side, in mm: for a piece of filament HINGE_PIN_GRIP_SHARE of
+ * the pin's play, at least HINGE_PIN_GRIP; HINGE_PRINTED_PIN_GRIP for a pin printed apart. Never more than the pin's
+ * play, so the body's holes are never looser than the lid's and its knuckles keep at least HINGE_KNUCKLE_WALL round them.
  */
 export function hingePinGrip(options: Pick<LidOptions, "hingePinPlay"> & Partial<Pick<LidOptions, "hingePrintPin">>) {
-  return options.hingePrintPin ? Math.min(HINGE_PRINTED_PIN_GRIP, options.hingePinPlay) : HINGE_PIN_GRIP;
+  return options.hingePrintPin ? Math.min(HINGE_PRINTED_PIN_GRIP, options.hingePinPlay) : filamentPinGrip(options.hingePinPlay);
 }
 
 /**
@@ -1011,20 +1607,25 @@ export function hingePlan(polygons: readonly (readonly Point[])[], options: LidO
     return width(count) < MIN_KNUCKLE_WIDTH ? null : { count, width: width(count), start: range[0] + margin, end: range[1] - margin };
   };
   const straight = knuckles(longest);
-  const cap = straight ? null : outlineCapAtBack(polygons, back, radius);
-  const fit = straight ?? knuckles(cap);
+  const roundBack = straight ? null : outlineCapAtBack(polygons, back, radius);
+  const fit = straight ?? knuckles(roundBack);
   if (!fit) return { error: { code: "hingeNoBack" } };
   const { count, start, end } = fit;
   const curved = !straight;
   const reach = curved ? radius + HINGE_WALL_REACH : HINGE_WALL_REACH;
   // Flush with the lid's top: outside, behind the back side by the gap; flush, inside it, flush with its outer face.
   const flush = options.hingeStyle === "flush";
-  const axisY = flush ? back - radius : back + radius + gap;
-  const axisZ = top + options.thickness - radius;
+  // A cap's hinge (Discussion #1220) lies behind its rim and below it, the body's knuckles a gap under the rim's edge:
+  // every part of the cap is then above the axis and swings up and back as it opens, away from the body, where a hinge
+  // flush with its top would push the rim's back into the body's back wall.
+  const cap = options.type === "cap";
+  const out = cap ? options.gap + options.wall : 0;
+  const axisY = flush ? back - radius : back + out + radius + gap;
+  const axisZ = cap ? top - options.depth - gap - radius : top + options.thickness - radius;
   // A 45 degree slope from the wall to the bottom of the knuckle: outside, from the back face; flush, from the wall's
   // inner face, where a knuckle reaches into the opening past a wall thinner than it.
   const inner = innerBack ?? back - 2 * radius;
-  const low = flush ? axisZ - radius * Math.SQRT2 + (axisY - inner) : axisZ - (radius + gap) - radius * Math.SQRT2;
+  const low = flush ? axisZ - radius * Math.SQRT2 + (axisY - inner) : axisZ - (axisY - back) - radius * Math.SQRT2;
   if (low < bottom + 0.4) return { error: { code: "hingeTooLow" } };
   const w = fit.width;
   const segments = Array.from({ length: count }, (_, index): [number, number] => [start + index * (w + gap), start + index * (w + gap) + w]);
@@ -1210,8 +1811,8 @@ function straightened(polygon: readonly Point[], tolerance = 0.02): Point[] {
  * the pot. An outline without straight sides gets BUMP_ROUND_COUNT evenly round its largest contour, the first at its front
  * (the least y, in the middle across).
  */
-export function clickBumpPlaces(polygons: readonly (readonly Point[])[]): { point: Point; outward: Point }[] {
-  const places: { point: Point; outward: Point }[] = [];
+export function clickBumpPlaces(polygons: readonly (readonly Point[])[]): { point: Point; outward: Point; along: Point; reach: number }[] {
+  const places: { point: Point; outward: Point; along: Point; reach: number }[] = [];
   const sharp = (20 * Math.PI) / 180;
   const turn = (from: number, to: number) => Math.abs(Math.atan2(Math.sin(to - from), Math.cos(to - from)));
   const edgesOf = (points: readonly Point[]) => points.map((from, index) => {
@@ -1227,7 +1828,8 @@ export function clickBumpPlaces(polygons: readonly (readonly Point[])[]): { poin
       const ends = (other: (typeof edges)[number]) => turn(other.angle, edge.angle) >= sharp || other.length <= edge.length / 3;
       if (edge.length < BUMP_MIN_SIDE || !ends(edges[(index - 1 + edges.length) % edges.length]) || !ends(edges[(index + 1) % edges.length])) return;
       for (const along of edge.length > BUMP_TWO_FROM ? [0.25, 0.75] : [0.5]) {
-        places.push({ point: [edge.from[0] + along * (edge.to[0] - edge.from[0]), edge.from[1] + along * (edge.to[1] - edge.from[1])], outward: outwardOf(edge.angle) });
+        // `along` runs on in the outline's direction, `reach` is how far the side goes on that way (for moving a bump).
+        places.push({ point: [edge.from[0] + along * (edge.to[0] - edge.from[0]), edge.from[1] + along * (edge.to[1] - edge.from[1])], outward: outwardOf(edge.angle), along: [Math.cos(edge.angle), Math.sin(edge.angle)], reach: (1 - along) * edge.length });
       }
     });
   }
@@ -1258,7 +1860,7 @@ export function clickBumpPlaces(polygons: readonly (readonly Point[])[]): { poin
     for (const [index, edge] of edges.entries()) {
       if (distance <= edge.length || index === edges.length - 1) {
         const along = edge.length > 1e-9 ? Math.min(1, distance / edge.length) : 0;
-        places.push({ point: [edge.from[0] + along * (edge.to[0] - edge.from[0]), edge.from[1] + along * (edge.to[1] - edge.from[1])], outward: outwardOf(edge.angle) });
+        places.push({ point: [edge.from[0] + along * (edge.to[0] - edge.from[0]), edge.from[1] + along * (edge.to[1] - edge.from[1])], outward: outwardOf(edge.angle), along: [Math.cos(edge.angle), Math.sin(edge.angle)], reach: 0 });
         break;
       }
       distance -= edge.length;
@@ -1315,16 +1917,18 @@ function pullTabArea(runtime: ManifoldToplevel, plate: CrossSection, created: { 
  * A finger notch in the body's outer wall at its front (least y): seen from the front, a half round of NOTCH_RADIUS drawn
  * out to NOTCH_WIDTH (less where the front is narrow), hanging from `edge`, the lid's lowest edge on the outside; cut in
  * along y as deep as the wall allows less NOTCH_SKIN, and NOTCH_RADIUS at most. `over` takes a millimetre above the edge
- * too, where the edge is the body's top, so the cut leaves no sheet of no thickness there. Its footprint from above comes
- * with it, and how deep it is on average. An error when the front is too narrow or the wall too thin for one.
+ * too, where the edge is the body's top, so the cut leaves no sheet of no thickness there. `widest` caps its width below
+ * NOTCH_WIDTH, so that several notches on a small body keep apart (Discussion #2378). Its footprint from above comes
+ * with it, the part of that in the wall, its width and how deep it is on average. An error when the front is too narrow
+ * or the wall too thin for one.
  */
-function fingerNotch(runtime: ManifoldToplevel, outline: CrossSection, opening: CrossSection | null, edge: number, over: boolean, created: { delete?: () => void }[]):
-  | { solid: ManifoldSolid; area: CrossSection; depth: number }
+function fingerNotch(runtime: ManifoldToplevel, outline: CrossSection, opening: CrossSection | null, edge: number, over: boolean, widest: number, created: { delete?: () => void }[]):
+  | { solid: ManifoldSolid; area: CrossSection; inWall: CrossSection; width: number; depth: number }
   | { error: LidError } {
   const polygons = outline.toPolygons() as Point[][];
   if (!polygons.length) return { error: { code: "handleSideShort" } };
   const { front, middle, width } = frontOf(polygons);
-  const notchWidth = Math.min(NOTCH_WIDTH, width - 4);
+  const notchWidth = Math.min(NOTCH_WIDTH, widest, width - 4);
   if (notchWidth < 2 * NOTCH_RADIUS) return { error: { code: "handleSideShort" } };
   const left = middle - notchWidth / 2;
   // From above: from a millimetre in front of the wall in to NOTCH_RADIUS behind its front, less what lies within
@@ -1334,7 +1938,8 @@ function fingerNotch(runtime: ManifoldToplevel, outline: CrossSection, opening: 
   const pieces = clear.decompose().map((piece) => keep(created, piece)).filter((piece) => piece.bounds().min[1] < front - 0.5);
   if (!pieces.length) return { error: { code: "handleNotchNoRoom" } };
   const area = pieces.length === 1 ? pieces[0] : keep(created, runtime.CrossSection.union(pieces));
-  const depth = keep(created, area.intersect(outline)).area() / notchWidth;
+  const inWall = keep(created, area.intersect(outline));
+  const depth = inWall.area() / notchWidth;
   if (depth < MIN_NOTCH_DEPTH) return { error: { code: "handleNotchNoRoom" } };
   // From the front (x across, then the height): the half round drawn out, below the edge.
   const round = (x: number) => keep(created, keep(created, runtime.CrossSection.circle(NOTCH_RADIUS, 48)).translate([x, edge]));
@@ -1347,7 +1952,26 @@ function fingerNotch(runtime: ManifoldToplevel, outline: CrossSection, opening: 
   const along = NOTCH_RADIUS + 2;
   const cutter = keep(created, keep(created, keep(created, profile.extrude(along)).rotate([90, 0, 0])).translate([0, front + NOTCH_RADIUS + 0.5, 0]));
   const footprint = keep(created, keep(created, area.extrude(NOTCH_RADIUS + 4)).translate([0, 0, edge - NOTCH_RADIUS - 1]));
-  return { solid: keep(created, cutter.intersect(footprint)), area, depth };
+  return { solid: keep(created, cutter.intersect(footprint)), area, inWall, width: notchWidth, depth };
+}
+
+/**
+ * Whether any two of the finger notches' parts in the wall, seen from above, come closer than NOTCH_APART (Discussion
+ * #2378): each grown by half of it all round, any two that overlap.
+ */
+function notchesTouch(walls: readonly CrossSection[], created: { delete?: () => void }[]) {
+  if (walls.length < 2) return false;
+  const grown = walls.map((wall) => keep(created, wall.offset(NOTCH_APART / 2, "Round", 2, 48)));
+  return grown.some((wall, index) => grown.slice(index + 1).some((other) => keep(created, wall.intersect(other)).area() > 1e-6));
+}
+
+/**
+ * The turns about z, in degrees, that bring each side with a finger notch to the front (Discussion #2378): the front
+ * alone; the front and the back; or all four sides. A lid on a hinge opens only on the side opposite it, so it keeps one.
+ */
+export function notchTurns(options: Pick<LidOptions, "notches" | "hinge">): number[] {
+  if (options.hinge || options.notches === 1) return [0];
+  return options.notches === 2 ? [0, 180] : [0, 90, 180, 270];
 }
 
 /** How deep a magnet's pocket is, in the body and in the lid, in mm. */
@@ -1360,10 +1984,42 @@ export function lidThicknessForMagnets(options: Pick<LidOptions, "magnetHeight">
   return Math.ceil((magnetPocketDepth(options) + MAGNET_SKIN) * 10 - 1e-6) / 10;
 }
 
+/**
+ * The screws in the corners as the lid makes them, in mm (Discussion #1938). In the body: a hole `hole` wide and `depth`
+ * deep from the rim down, with `wall` round it at least - for a heat-set insert the hole its sheet gives, a millimetre
+ * deeper than the insert so the plastic it pushes aside has room; for a screw driven into the plastic a pilot hole of
+ * 0.8 times the screw, 2.5 screws deep, as the screw boss has them (screwBoss.ts). In the lid: a clearance hole `shaft`
+ * wide (ISO 273, medium) under a head `head` wide, countersunk at 90 degrees `sink` deep (ISO 15065; 0 for a plain hole).
+ */
+export type LidCornerScrews = { hole: number; depth: number; wall: number; shaft: number; head: number; sink: number };
+
+export function cornerScrewPlan(options: Pick<LidOptions, "cornerScrewSize" | "cornerScrewFastener" | "cornerScrewHead">): LidCornerScrews {
+  const tenth = (value: number) => Math.round(value * 10) / 10;
+  const fields = screwHoleFields("countersink", options.cornerScrewSize, 0);
+  const shaft = fields.screwHoleShaft;
+  const head = fields.width;
+  const sink = options.cornerScrewHead === "countersunk" ? (head - shaft) / 2 : 0;
+  if (options.cornerScrewFastener === "insert") {
+    const insert = screwBossSize("insert", options.cornerScrewSize);
+    return { hole: insert.hole, depth: tenth(insert.length + 1), wall: insert.minWall, shaft, head, sink };
+  }
+  const diameter = Number(options.cornerScrewSize.slice(1));
+  return { hole: tenth(0.8 * diameter), depth: tenth(2.5 * diameter), wall: tenth(0.6 * diameter), shaft, head, sink };
+}
+
+/** The thinnest plate that holds a corner screw's head: its countersink with some straight hole below (to a tenth, up). */
+export function lidThicknessForCornerScrews(options: Pick<LidOptions, "cornerScrewSize" | "cornerScrewFastener" | "cornerScrewHead">) {
+  const { sink } = cornerScrewPlan(options);
+  return sink > 0 ? Math.ceil((sink + CORNER_SCREW_SEAT) * 10 - 1e-6) / 10 : MIN_LID_THICKNESS;
+}
+
 export type LidError =
-  | { code: "notClosed" | "notOpen" | "tooSmall" | "tooShallow" | "empty" | "magnetsNoRoom" | "hingeLidType" | "hingeNoBack" | "hingeTooLow" | "hingeStyleStraight" | "hingeStyleMagnets" | "pivotNoSides" }
-  | { code: "endPlugsFlush" | "endPlugsShort" }
-  | { code: "clickBumpsNoLip" | "clickBumpsNoRoom" | "handlePivot" | "handleSideShort" | "handleNotchNoRoom" }
+  | { code: "cornerScrewsNoRoom" | "cornerScrewsMagnets" | "cornerScrewsHinge" }
+  | { code: "cornerScrewsThinLid"; thickness: number }
+  | { code: "notClosed" | "notOpen" | "sideOpen" | "rimNotLevel" | "tooSmall" | "tooShallow" | "empty" | "magnetsNoRoom" | "hingeLidType" | "hingeNoBack" | "hingeTooLow" | "hingeStyleStraight" | "hingeStyleMagnets" | "pivotNoSides" }
+  | { code: "endPlugsFlush" | "endPlugsShort" | "hingeSnapOutside" }
+  | { code: "stackTopType" | "stackTopExtras" }
+  | { code: "clickBumpsNoLip" | "clickBumpsNoRoom" | "handlePivot" | "handleSideShort" | "handleNotchNoRoom" | "handleNotchesTouch" }
   | { code: "screwExtras" | "screwNotRound" | "screwThinWall" }
   | { code: "screwTooLow" | "screwRimRound"; height: number }
   | { code: "screwGapDeep" | "screwStandardGapDeep"; gap: number }
@@ -1381,13 +2037,21 @@ export type LidError =
   | { code: "slideThinLid"; thickness: number }
   | { code: "slideShallow" | "slideFrameShallow"; depth: number }
   | { code: "slideThinFrame"; frame: number }
+  | { code: "slideSlopeSteep"; most: number }
   | { code: "tetherType" | "tetherThinWall" }
+  | { code: "flushBaseType" | "flushBaseTether" }
+  | { code: "openThroughType" }
+  | { code: "openThroughSolid"; diameter: number }
   | { code: "tetherNoNeck"; length: number }
   | { code: "tetherCapShort"; depth: number }
   | { code: "flipTopType" | "flipTopNoRoom" }
   | { code: "flipTopThin"; thickness: number }
   | { code: "flipTopTooLarge"; opening: number }
   | { code: "magnetsThinLid"; thickness: number }
+  | { code: "latchLidType" | "latchHandle" | "latchSideShort" | "sliderStackTop" }
+  | { code: "latchBodyLow"; height: number }
+  | { code: "splitType" | "splitHingeStyle" | "splitSides" }
+  | { code: "splitCounts"; columns: number; given: number }
   | { code: "kernel"; message?: string };
 
 /** The scene (y up) turned so that y points along z, Manifold's up; a turn about x, so nothing is mirrored. */
@@ -1505,8 +2169,10 @@ function snugTurn(points: readonly Point[]) {
  * smallest rectangle round it, and the magnet moves in from it at 45 degrees to that rectangle's sides, so in a box,
  * turned or not, it keeps the same distance to both sides and in a round pot it sits on a diagonal. Each comes with the
  * corner it was found from and the rectangle's turn. Null when four do not fit `apart` from one another.
+ * Given `towards`, a direction as seen from above, only the two corners farthest that way are kept (Discussion #2329):
+ * the two on the side the lid opens at, and only those two need to fit apart.
  */
-export function magnetPlaces(polygons: readonly (readonly Point[])[], reach: number, apart: number): { centre: Point; corner: Point; turn: number }[] | null {
+export function magnetPlaces(polygons: readonly (readonly Point[])[], reach: number, apart: number, towards?: Point): { centre: Point; corner: Point; turn: number }[] | null {
   const points = polygons.flat();
   if (points.length < 3) return null;
   // Worked out with the rectangle square to the axes, then turned back.
@@ -1522,7 +2188,14 @@ export function magnetPlaces(polygons: readonly (readonly Point[])[], reach: num
   const max: Point = [Math.max(...xs), Math.max(...ys)];
   const furthest = Math.hypot(max[0] - min[0], max[1] - min[1]) / 2;
   const places: { centre: Point; corner: Point; turn: number }[] = [];
-  for (const [cornerX, cornerY, signX, signY] of [[min[0], min[1], 1, 1], [max[0], min[1], -1, 1], [max[0], max[1], -1, -1], [min[0], max[1], 1, -1]] as const) {
+  const middle = back([(min[0] + max[0]) / 2, (min[1] + max[1]) / 2]);
+  const ahead = (point: Point) => (towards ? (point[0] - middle[0]) * towards[0] + (point[1] - middle[1]) * towards[1] : 0);
+  // The two corners kept, by how far the rectangle's corners lie that way, before a magnet is looked for in them.
+  const kept = towards
+    ? new Set(([[min[0], min[1]], [max[0], min[1]], [max[0], max[1]], [min[0], max[1]]] as Point[]).map((point, index) => ({ index, ahead: ahead(back(point)) })).sort((a, b) => b.ahead - a.ahead || a.index - b.index).slice(0, 2).map(({ index }) => index))
+    : null;
+  for (const [index, [cornerX, cornerY, signX, signY]] of ([[min[0], min[1], 1, 1], [max[0], min[1], -1, 1], [max[0], max[1], -1, -1], [min[0], max[1], 1, -1]] as const).entries()) {
+    if (kept && !kept.has(index)) continue;
     const corner = nearestOnOutline(squared, [cornerX, cornerY]).point;
     let found: Point | null = null;
     for (let step = 0; step * 0.05 <= furthest + reach; step += 1) {
@@ -1585,7 +2258,8 @@ export type ScrewPlan = {
   reach: number;
   /**
    * Where the thread on the body starts and ends. The own thread's start is the height the cap's rim reaches down to
-   * when screwed on, its end just below the rim; a standard's lies where the standard has it on its neck.
+   * when screwed on, its end just below the rim, or `threadOffset` further down (Discussion #1594); a standard's lies
+   * where the standard has it on its neck.
    */
   from: number;
   to: number;
@@ -1628,8 +2302,9 @@ export type ScrewPlan = {
  * a box, an oval or a pot that tapers there is refused. The thread is added to the outside of the wall, not cut into it,
  * so the wall keeps its strength and a thin one takes a thread too; it reaches SCREW_REACH into the wall (half the wall at
  * most), which must be SCREW_MIN_WALL thick where it is thinnest: from the farthest point of an opening to the nearest of
- * the outline. Below the thread, SCREW_FLOOR of the body stays. The gap may be at most half the thread's depth, so the
- * threads still overlap by as much as they keep apart. With a standard's thread, see `standardScrewPlan`.
+ * the outline. Below the thread, SCREW_FLOOR of the body stays. With a `threadOffset` the thread and the cap's rim both
+ * reach that much further down (Discussion #1594): the body must be round that far, and have that much more height.
+ * The gap may be at most half the thread's depth, so the threads still overlap by as much as they keep apart. With a standard's thread, see `standardScrewPlan`.
  * A rim rounded or chamfered, outside, inside or both, is no circle as large as the wall below it (Discussion #1426): a
  * vessel revolved from a stroke with round ends has one. Then the thread goes on the straight wall below the rounding,
  * as it would below a square rim there (`roundWall`), and the cap reaches over the rounding, its plate on the top.
@@ -1638,14 +2313,16 @@ export function screwPlan(sliceAt: LidSlicer, options: LidOptions, top: number, 
   if (options.threadStandard !== "own") return standardScrewPlan(sliceAt, options, options.threadStandard, top, bottom, rim);
   const thread = lidThread(options);
   if (options.gap > thread.depth / 2 + 1e-9) return { error: { code: "screwGapDeep", gap: Math.floor((thread.depth / 2) * 100 + 1e-6) / 100 } };
-  const height = Math.round(thread.height * 10) / 10;
-  if (top - thread.height < bottom + SCREW_FLOOR) return { error: { code: "screwTooLow", height } };
-  const found = roundWall(sliceAt, top, rim, thread.height, bottom + SCREW_FLOOR, SCREW_MIN_WALL);
+  // How far the cap's rim reaches down from the top of the wall: the plain piece above the thread and the thread.
+  const reach = options.threadOffset + thread.height;
+  const height = Math.round(reach * 10) / 10;
+  if (top - reach < bottom + SCREW_FLOOR) return { error: { code: "screwTooLow", height } };
+  const found = roundWall(sliceAt, top, rim, reach, bottom + SCREW_FLOOR, SCREW_MIN_WALL);
   if ("error" in found) return { error: found.error === "notRound" ? { code: "screwNotRound" } : found.error === "thinWall" ? { code: "screwThinWall" } : { code: "screwRimRound", height } };
   const { centre, radius, inner, wall } = found.body;
   return {
-    centre, radius, inner, reach: Math.min(SCREW_REACH, wall / 2), from: found.wallTop - thread.height, to: found.wallTop - SCREW_TOP_INSET, wallTop: found.wallTop,
-    pitch: thread.pitch, turns: options.threadTurns, depth: thread.depth, crest: thread.crest, slope: 1, base: radius, mouth: found.wallTop - thread.height, clear: radius + options.gap, widen: 0,
+    centre, radius, inner, reach: Math.min(SCREW_REACH, wall / 2), from: found.wallTop - reach, to: found.wallTop - options.threadOffset - SCREW_TOP_INSET, wallTop: found.wallTop,
+    pitch: thread.pitch, turns: options.threadTurns, depth: thread.depth, crest: thread.crest, slope: 1, base: radius, mouth: found.wallTop - reach, clear: radius + options.gap, widen: 0,
     capRadius: radius + options.gap + thread.depth + options.wall, standard: "own", neck: null,
   };
 }
@@ -1739,8 +2416,9 @@ export type ScrewInPlan = {
   openingFar: number;
   /** How far the thread in the body reaches into its wall, from `openingFar`. */
   reach: number;
-  /** Where the thread starts: the height the plug's end reaches down to when screwed in. */
+  /** Where the thread starts and ends: the height the plug's end reaches down to when screwed in, and just below where the thread stops, `threadOffset` under the rim. */
   from: number;
+  to: number;
   pitch: number;
   depth: number;
   crest: number;
@@ -1761,13 +2439,14 @@ export type ScrewInPlan = {
  * SCREW_FLOOR below the plug's end, so the plug stays clear of a floor, and be wide enough for a plug SCREW_IN_MIN_PLUG
  * across at its thread's root. The plug is a ring with the lid's wall inside its thread's root, SCREW_MIN_WALL at least,
  * where the hole that leaves is SCREW_IN_MIN_HOLE across or more, and solid where it is not. The gap may be at most half
- * the thread's depth, as for a screw lid.
+ * the thread's depth, as for a screw lid. Open through (Discussion #2519), the plug must be a ring: an error naming the
+ * opening that takes one where it would be solid.
  */
 export function screwInPlan(sliceAt: LidSlicer, options: LidOptions, top: number, bottom: number, rim: number): ScrewInPlan | { error: LidError } {
   const thread = lidThread(options);
   if (options.gap > thread.depth / 2 + 1e-9) return { error: { code: "screwGapDeep", gap: Math.floor((thread.depth / 2) * 100 + 1e-6) / 100 } };
-  const from = top - thread.height;
-  const height = Math.round(thread.height * 10) / 10;
+  const from = top - options.threadOffset - thread.height;
+  const height = Math.round((options.threadOffset + thread.height) * 10) / 10;
   if (from < bottom + SCREW_FLOOR) return { error: { code: "screwTooLow", height } };
   const body = roundBody(sliceAt, rim, from + 0.05);
   if (!body) return { error: { code: "screwInNotRound" } };
@@ -1776,14 +2455,22 @@ export function screwInPlan(sliceAt: LidSlicer, options: LidOptions, top: number
   if (!body.hole) return { error: { code: "screwInNotRound" } };
   if (body.wall < SCREW_MIN_WALL - 1e-9) return { error: { code: "screwThinWall" } };
   const opening = body.hole.inner;
+  // A round opening is a many-sided one, and the plug fits inside its flats: the width a message names is the opening's
+  // across its corners, as it is set, so a tube made that wide is taken. Never more than SCREW_ROUND wider on each side: a
+  // small opening off the middle has far apart radii that are not its corners.
+  const across = body.hole.inner > 0 ? body.hole.radius / body.hole.inner : Infinity;
+  const named = (diameter: number) => Math.ceil(Math.min(diameter * across, diameter + 2 * SCREW_ROUND) * 10 - 1e-6) / 10;
   const plugRadius = opening - options.gap;
   const root = plugRadius - thread.depth;
   if (2 * root < SCREW_IN_MIN_PLUG - 1e-9) {
-    return { error: { code: "screwInSmallOpening", diameter: Math.ceil((SCREW_IN_MIN_PLUG + 2 * (options.gap + thread.depth)) * 10 - 1e-6) / 10 } };
+    return { error: { code: "screwInSmallOpening", diameter: named(SCREW_IN_MIN_PLUG + 2 * (options.gap + thread.depth)) } };
   }
   const hole = root - Math.max(options.wall, SCREW_MIN_WALL);
+  if (options.openThrough && 2 * hole < SCREW_IN_MIN_HOLE - 1e-9) {
+    return { error: { code: "openThroughSolid", diameter: named(SCREW_IN_MIN_HOLE + 2 * (Math.max(options.wall, SCREW_MIN_WALL) + options.gap + thread.depth)) } };
+  }
   return {
-    centre: body.centre, radius: body.radius, opening, openingFar: body.hole.radius, reach: Math.min(SCREW_REACH, body.wall / 2), from,
+    centre: body.centre, radius: body.radius, opening, openingFar: body.hole.radius, reach: Math.min(SCREW_REACH, body.wall / 2), from, to: top - options.threadOffset - SCREW_TOP_INSET,
     pitch: thread.pitch, depth: thread.depth, crest: thread.crest, plugRadius, holeRadius: 2 * hole >= SCREW_IN_MIN_HOLE - 1e-9 ? hole : 0,
   };
 }
@@ -2233,6 +2920,71 @@ export function slideWall(outline: readonly (readonly Point[])[], hull: readonly
   return Number.isFinite(least) ? least : 0;
 }
 
+/** A compartment of a box seen from above: its outline, a point well inside it, and how wide and deep it is through that point. */
+export type LidRoom = { points: Point[]; centre: Point; width: number; depth: number };
+
+/** Where the line through `at` along x (or along y, `upright`) lies inside `polygon`: the stretch round `at`, else the longest. */
+function chordThrough(polygon: readonly Point[], at: Point, upright: boolean): [number, number] | null {
+  const [along, across] = upright ? [1, 0] : [0, 1];
+  const level = at[across];
+  const cuts: number[] = [];
+  polygon.forEach((start, index) => {
+    const end = polygon[(index + 1) % polygon.length];
+    if ((start[across] > level) === (end[across] > level)) return;
+    cuts.push(start[along] + ((level - start[across]) / (end[across] - start[across])) * (end[along] - start[along]));
+  });
+  cuts.sort((a, b) => a - b);
+  let best: [number, number] | null = null;
+  for (let index = 0; index + 1 < cuts.length; index += 2) {
+    const stretch: [number, number] = [cuts[index], cuts[index + 1]];
+    if (stretch[0] <= at[along] && at[along] <= stretch[1]) return stretch;
+    if (!best || stretch[1] - stretch[0] > best[1] - best[0]) best = stretch;
+  }
+  return best;
+}
+
+/**
+ * The compartments of a box from its opening seen from above (the opening's polygons as `lidForSolid` cuts them, y to
+ * the back): every outline that is no hole in another, slivers left out. In the order they are numbered and labelled:
+ * rows from the back to the front, each row from the left to the right; two compartments are in one row when their
+ * middles lie closer front to back than half the shallowest compartment is deep. A box without dividers has one.
+ */
+export function lidRooms(polygons: readonly (readonly Point[])[]): LidRoom[] {
+  const rooms: LidRoom[] = [];
+  for (const polygon of polygons) {
+    const area = signedArea(polygon as [number, number][]);
+    if (area < MIN_LID_ROOM_AREA) continue;
+    let cx = 0;
+    let cy = 0;
+    polygon.forEach((start, index) => {
+      const end = polygon[(index + 1) % polygon.length];
+      const cross = start[0] * end[1] - end[0] * start[1];
+      cx += (start[0] + end[0]) * cross;
+      cy += (start[1] + end[1]) * cross;
+    });
+    let centre: Point = [cx / (6 * area), cy / (6 * area)];
+    // An L or a wedge may have its middle outside or near an edge: the middle of the stretch through it, both ways.
+    const across = chordThrough(polygon, centre, false);
+    if (!across) continue;
+    centre = [(across[0] + across[1]) / 2, centre[1]];
+    const upright = chordThrough(polygon, centre, true);
+    if (!upright) continue;
+    centre = [centre[0], (upright[0] + upright[1]) / 2];
+    const wide = chordThrough(polygon, centre, false) ?? across;
+    rooms.push({ points: polygon.map(([x, y]): Point => [x, y]), centre, width: wide[1] - wide[0], depth: upright[1] - upright[0] });
+  }
+  if (!rooms.length) return rooms;
+  const same = Math.min(...rooms.map((room) => room.depth)) / 2;
+  const fromBack = [...rooms].sort((a, b) => b.centre[1] - a.centre[1]);
+  const rows: LidRoom[][] = [];
+  for (const room of fromBack) {
+    const row = rows[rows.length - 1];
+    if (row && row[0].centre[1] - room.centre[1] < same) row.push(room);
+    else rows.push([room]);
+  }
+  return rows.flatMap((row) => row.sort((a, b) => a.centre[0] - b.centre[0]));
+}
+
 /**
  * How far a box stands turned on the plate about the up axis, in degrees from -45 to 45 (Discussion #1443): the turn of
  * the smallest rectangle round its opening seen from above, which lies along a box's straight walls, rounded corners or
@@ -2406,7 +3158,8 @@ function rowsFrom(low: number, high: number, step: number) {
  * - The thread on the body is a ring reaching `reach` into the wall, to be grouped with it. Its crest stands the depth
  *   out from the body's outer face; its flanks run at 45 degrees on down to its root, a hair inside that face, so no face
  *   of it lies on the body's. At both ends it is cut back at 45 degrees from the root, so it begins and ends gently and
- *   prints upright without support; at the top it stays SCREW_TOP_INSET below the rim, inside the wall: below where a
+ *   prints upright without support; at the top it stays SCREW_TOP_INSET below the rim, inside the wall (`threadOffset`
+ *   further down, the wall plain above it, and the cap's rim as much longer): below where a
  *   rounded rim's rounding begins (`wallTop`), so it stands on the straight wall.
  * - The cap is the plate on the rim and a rim reaching down to where the thread starts, its inside the body's thread
  *   moved the gap further out all round, so the two never meet, its outside the wall further out. Its mouth widens at 45
@@ -2440,6 +3193,32 @@ function screwSolids(runtime: ManifoldToplevel, plan: ScrewPlan, options: LidOpt
 }
 
 /**
+ * A flush base for a screw lid's body (Discussion #2148): the ring that widens the body below the cap to the cap's
+ * width, in the frame where z is up, to be grouped with the body as the thread is. `body` is the body there. The ring
+ * reaches from the body's foot at `bottom` up to the gap below the cap's mouth, so the screwed-on cap's rim comes down to
+ * the gap above its shoulder while its plate lies on the body's rim, and out to the cap's rim (`capRadius`).
+ * Inside, it follows the body: what the body's hull below the shoulder takes up is left out of it, drawn in towards the
+ * axis by as much as the thread reaches into the wall, so the ring and the wall share that much and become one. A foot
+ * rounded or chamfered, or a body that narrows towards its foot, is filled up to the ring's own straight face; where the
+ * body is as wide as the cap or wider, nothing is added. Null when there is nothing to add at all.
+ */
+function flushBaseSolid(runtime: ManifoldToplevel, body: ManifoldSolid, plan: ScrewPlan, options: LidOptions, bottom: number, created: { delete?: () => void }[]): ManifoldSolid | null {
+  const shoulder = plan.mouth - options.gap;
+  if (shoulder - bottom < FLUSH_BASE_MIN_HEIGHT) return null;
+  const sides = Math.min(512, Math.max(96, 4 * Math.ceil((2 * Math.PI * plan.capRadius) / SCREW_STEP / 4)));
+  const [x, y] = plan.centre;
+  const ring = keep(created, keep(created, runtime.Manifold.cylinder(shoulder - bottom, plan.capRadius, plan.capRadius, sides)).translate([x, y, bottom]));
+  // The body up to a little above the shoulder, where it is the round wall the thread stands on, so that what is left
+  // out of the ring passes through the ring's top; it is moved down as well, to pass through its underside.
+  const lower = keep(created, body.trimByPlane([0, 0, -1], -(shoulder + FLUSH_BASE_OVERCUT)));
+  const draw = (plan.inner - plan.reach) / plan.inner;
+  const drawn = keep(created, keep(created, keep(created, keep(created, lower.hull()).translate([-x, -y, 0])).scale([draw, draw, 1])).translate([x, y, 0]));
+  const core = keep(created, runtime.Manifold.hull([drawn, keep(created, drawn.translate([0, 0, -FLUSH_BASE_OVERCUT]))]));
+  const base = keep(created, ring.subtract(core));
+  return base.volume() > FLUSH_BASE_MIN_VOLUME ? base : null;
+}
+
+/**
  * A solid that winds round the up axis through `centre` as a thread does, rising `pitch` a turn anticlockwise seen from
  * above, a crest's middle at `top` on the x axis: between `inner` from the axis and `outer(s)`, where s is how far along
  * the axis a point lies from the middle of the nearest crest, -pitch/2 to pitch/2. Its rows of points wind with it, one
@@ -2470,7 +3249,10 @@ function windingMesh(runtime: ManifoldToplevel, centre: Point, sides: number, pi
   }
   const at = (sheet: 0 | 1, side: number, row: number) => (sheet * count + row) * sides + side;
   const triangles: number[] = [];
-  const outerEdges = new Set<string>();
+  // An edge is the number from * corners + to, in the order the edges come (Antigravity, 04.12.2026: a fine thread
+  // made some 740,000 texts here, each split again).
+  const cornerCount = 2 * count * sides;
+  const outerEdges = new Set<number>();
   const quad = (a: number, b: number, c: number, d: number) => triangles.push(a, b, c, a, c, d);
   for (let row = 0; row + 1 < count; row += 1) {
     for (let side = 0; side < sides; side += 1) {
@@ -2480,7 +3262,7 @@ function windingMesh(runtime: ManifoldToplevel, centre: Point, sides: number, pi
       const corners4 = [[side, row], last ? [0, row + perPitch] : [side + 1, row], last ? [0, row + 1 + perPitch] : [side + 1, row + 1], [side, row + 1]];
       const [a, b, c, d] = corners4.map(([s, r]) => at(0, s, r));
       quad(a, b, c, d);
-      [[a, b], [b, c], [c, a], [a, c], [c, d], [d, a]].forEach(([from, to]) => outerEdges.add(`${from},${to}`));
+      [[a, b], [b, c], [c, a], [a, c], [c, d], [d, a]].forEach(([from, to]) => outerEdges.add(from * cornerCount + to));
       const [ia, ib, ic, id] = corners4.map(([s, r]) => at(1, s, r));
       quad(ia, id, ic, ib);
     }
@@ -2488,8 +3270,8 @@ function windingMesh(runtime: ManifoldToplevel, centre: Point, sides: number, pi
   // The edges of the outer sheet that no other triangle of it shares are its two winding ends: a wall joins each to the
   // inner sheet's.
   for (const edge of outerEdges) {
-    const [from, to] = edge.split(",").map(Number);
-    if (outerEdges.has(`${to},${from}`)) continue;
+    const from = Math.floor(edge / cornerCount), to = edge - from * cornerCount;
+    if (outerEdges.has(to * cornerCount + from)) continue;
     quad(from, from + count * sides, to + count * sides, to);
   }
   const mesh = new runtime.Mesh({ numProp: 3, vertProperties: new Float32Array(positions), triVerts: new Uint32Array(triangles) });
@@ -2558,7 +3340,7 @@ function standardScrewSolids(runtime: ManifoldToplevel, plan: ScrewPlan, options
  *   body. Its crest stands the depth in from the opening's face; its flanks run at 45 degrees on out to its root, a hair
  *   inside the wall, so no face of it lies on the opening's. At both ends it is cut back at 45 degrees towards the root,
  *   so it begins and ends gently and the body prints upright without support, the thread's undersides sloping at 45
- *   degrees; at the top it stays SCREW_TOP_INSET below the rim.
+ *   degrees; at the top it stays SCREW_TOP_INSET below the rim, `threadOffset` further down if that is set.
  * - The lid is a plate as large as the body, lying on the rim, and a plug below it down to where the thread starts, its
  *   outside the body's thread moved the gap further in all round, so the two never meet: a nut's bolt. Its end narrows
  *   at 45 degrees to clear the thread's crest, so it finds the thread. It is a ring with a hole up to the plate, or
@@ -2576,7 +3358,7 @@ function screwInSolids(runtime: ManifoldToplevel, plan: ScrewInPlan, options: Li
     return plan.depth - Math.max(0, along - plan.crest / 2);
   };
   const root = plan.openingFar + SCREW_ROOT_INSET;
-  const to = top - SCREW_TOP_INSET;
+  const to = plan.to;
   const thread = roundMesh(runtime, plan.centre, sides, { rows: [plan.from, to], radius: () => plan.openingFar + plan.reach }, {
     rows: rowsFrom(plan.from, to, step),
     radius: (angle, z) => Math.min(root, Math.max(plan.opening - crestHeight(angle, z), root - (z - plan.from), root - (to - z))),
@@ -2588,7 +3370,11 @@ function screwInSolids(runtime: ManifoldToplevel, plan: ScrewInPlan, options: Li
     radius: (angle, z) => plan.plugRadius - Math.max(0, crestHeight(angle, z), plan.depth - (z - plan.from)),
   }, plan.holeRadius > 0 ? { rows: [plan.from, into], radius: () => plan.holeRadius } : null, created);
   const plate = keep(created, keep(created, runtime.Manifold.cylinder(options.thickness, plan.radius, plan.radius, sides)).translate([plan.centre[0], plan.centre[1], top]));
-  return { thread, lid: keep(created, plate.add(plug)) };
+  const lid = keep(created, plate.add(plug));
+  if (!options.openThrough || plan.holeRadius <= 0) return { thread, lid };
+  // Open through (Discussion #2519): the plug's hole goes on through the plate, so the lid is a threaded ring.
+  const hole = keep(created, keep(created, runtime.Manifold.cylinder(options.thickness + 2, plan.holeRadius, plan.holeRadius, sides)).translate([plan.centre[0], plan.centre[1], top - 1]));
+  return { thread, lid: keep(created, lid.subtract(hole)) };
 }
 
 /**
@@ -2765,6 +3551,154 @@ function slideSolids(runtime: ManifoldToplevel, plan: SlidePlan, options: LidOpt
 }
 
 /**
+ * A lid that slides over a box (`slideOver`): how far its skirts reach below the rim besides the groove at least, in mm,
+ * so the wall keeps a band above the groove for the click bump to ride on and the skirt holds the tongue firmly.
+ */
+export const SLIDE_OVER_ABOVE = 3;
+/** How far behind the box's front face its click bumps sit, past their own radius, in mm: they click in at the end of the way. */
+const SLIDE_OVER_BUMP_IN = 1.5;
+/** A slide-over lid's click bump is a piece of a ball of this radius at least, in mm, so it fits the band above the groove. */
+const SLIDE_OVER_BUMP_RADIUS = 1;
+
+/**
+ * A lid that slides over the outside of a box (`slideOver`), worked out as `slidePlan` is, with the wall it slides in
+ * from at the front (the least y; `sliceAt` gives the body turned so). The lid is a roof over the whole box, the gap above
+ * the rim, with a skirt the gap outside the left and right walls and the front one. The skirts reach `depth` below the
+ * rim, or as far as the groove needs (SLIDE_OVER_ABOVE above it) if that is more. At the foot of each side skirt a tongue
+ * points in, into a groove in the outside of its wall that runs its whole length, open at both ends. Seen across the wall
+ * the groove has a level floor, a short upright end in the wall and a top that slopes up at 45 degrees to the wall's
+ * outer face, so the box prints upright without support; the tongue is the same, the gap smaller all round, so the lid
+ * prints on its roof. The lid goes on from the front, its back end first, and stops when its front skirt meets the front
+ * wall. Nothing of it reaches over the back wall, which it passes on its way.
+ * The body must be a box seen from above: its outline fills BOX_OUTLINE_SHARE of the rectangle round it at least, and
+ * stands upright from the rim down to below the grooves' floor. A groove goes SLIDE_MAX_GROOVE into the thinner of the
+ * left and right walls at most, leaving SLIDE_WALL_KEEP of it; a tongue that would reach less than SLIDE_MIN_HOLD past
+ * the gap refuses the body for its walls. The plan's `lidTop` is the roof's top, `underside` the roof's underside and
+ * `floor` the grooves' floor; `outline` is the rectangle round the outline, `opening` the opening's convex hull.
+ */
+export function slideOverPlan(sliceAt: LidSlicer, options: LidOptions, top: number, rim: number, bottom: number): SlidePlan | { error: LidError } {
+  const atRim = sliceAt(rim);
+  const points = atRim.opening.flat();
+  if (points.length < 3) return { error: { code: "notOpen" } };
+  const opening = convexHull(points);
+  const gap = options.gap;
+  const tenthUp = (value: number) => Math.ceil(value * 10 - 1e-6) / 10;
+  const [left, front, right, back] = boundsOf(atRim.outline);
+  const rectangle = (right - left) * (back - front);
+  const area = atRim.outline.reduce((sum, polygon) => sum + signedArea(polygon as [number, number][]), 0);
+  if (!(rectangle > 0) || area < BOX_OUTLINE_SHARE * rectangle) return { error: { code: "slideNotBox" } };
+  const [openLeft, , openRight] = boundsOf([opening]);
+  const wall = Math.min(openLeft - left, right - openRight);
+  if (!(wall > 1e-6)) return { error: { code: "slideNotBox" } };
+  if (wall - SLIDE_WALL_KEEP - gap < SLIDE_MIN_HOLD - SLIDE_MESH_SLACK) return { error: { code: "slideThinWall", wall: tenthUp(gap + SLIDE_MIN_HOLD + SLIDE_WALL_KEEP) } };
+  const depth = Math.min(SLIDE_MAX_GROOVE, wall - SLIDE_WALL_KEEP);
+  // The groove's height at the wall's outer face, and the band above it.
+  const groove = SLIDE_EDGE + gap * Math.SQRT2 + depth;
+  const reach = Math.max(options.depth, tenthUp(groove + SLIDE_OVER_ABOVE));
+  const floor = top - reach;
+  if (floor - SLIDE_BELOW <= bottom) return { error: { code: "tooShallow" } };
+  const low = sliceAt(floor - SLIDE_BELOW);
+  if (!low.outline.length || boundsOf(low.outline).some((value, index) => Math.abs(value - [left, front, right, back][index]) > SLIDE_UPRIGHT)) return { error: { code: "slideNotBox" } };
+  const outline: Point[] = [[left, front], [right, front], [right, back], [left, back]];
+  return { outline: [outline], opening, wall, depth, lidTop: top + gap + options.thickness, frame: 0, underside: top + gap, floor };
+}
+
+/**
+ * The two parts of a lid that slides over a box (`slideOverPlan`), in the frame where z is up, turned as it works them
+ * out (the wall the lid slides in from at the front, the least y): the lid where it sits closed, and the cut for the body.
+ * - The lid: the roof, `options.wall` wider than the box and the gap all round but at the back, where it ends flush with
+ *   the back wall; skirts that wall thick down the left, right and front, their inner faces the gap from the walls; at
+ *   the foot of the left and right skirts a tongue the length of the lid, its underside level with the skirts' foot, an
+ *   upright tip SLIDE_EDGE tall, and its top sloping up at 45 degrees to the skirt.
+ * - The cut: a groove in the outside of the left wall and of the right one, along their whole length, the tongue's shape
+ *   the gap larger: a level floor, an upright end `plan.depth` into the wall and a top sloping up at 45 degrees to the
+ *   wall's outer face.
+ * - With click bumps, one bump on the inner face of each side skirt near its front, in the middle of the band of wall
+ *   above the groove, and a dimple for it in the wall: on the last millimetres of its way the skirt bends out as the bump
+ *   rides on the wall, and it clicks in, so the lid does not slide out by itself on a bumpy road.
+ * - With a finger notch, SLIDE_GRIP_GROOVES grooves across the roof near its front; with a pull tab, the tab on its front,
+ *   as thick as the roof.
+ */
+function slideOverSolids(runtime: ManifoldToplevel, plan: SlidePlan, options: LidOptions, top: number, created: { delete?: () => void }[]):
+  | { lid: ManifoldSolid; cuts: ManifoldSolid; bumps: number }
+  | { error: LidError } {
+  const gap = options.gap;
+  const skirt = options.wall;
+  const { floor, depth, underside, lidTop } = plan;
+  const [left, front, right, back] = boundsOf(plan.outline);
+  const cube = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) =>
+    keep(created, keep(created, runtime.Manifold.cube([x1 - x0, y1 - y0, z1 - z0])).translate([x0, y0, z0]));
+  // A profile across the right wall (x out from its outer face at 0, z up) drawn along y from `y0` to `y1`, moved to
+  // that face, and its mirror at the left wall's.
+  const alongWalls = (profile: [number, number][], y0: number, y1: number) => {
+    const section = keep(created, new runtime.CrossSection([profile], "Positive"));
+    // Extruded along its own z, then turned a quarter about x: z runs along -y and y becomes z.
+    const drawn = keep(created, keep(created, keep(created, section.extrude(y1 - y0)).rotate([90, 0, 0])).translate([0, y1, 0]));
+    const mirrored = keep(created, drawn.mirror([1, 0, 0]));
+    return { right: keep(created, drawn.translate([right, 0, 0])), left: keep(created, mirrored.translate([left, 0, 0])) };
+  };
+  const tip = SLIDE_EDGE;
+  const slant = gap * Math.SQRT2;
+  const grooveProfile: [number, number][] = [[-depth, floor], [1, floor], [1, floor + tip + slant + depth + 1], [-depth, floor + tip + slant]];
+  const foot = floor + gap;
+  const tongueProfile: [number, number][] = [[gap - depth, foot], [gap + FACE_HAIR, foot], [gap + FACE_HAIR, floor + tip + depth + gap + FACE_HAIR], [gap - depth, foot + tip]];
+  const grooves = alongWalls(grooveProfile, front - 1, back + 1);
+  const tongues = alongWalls(tongueProfile, front - gap, back);
+  const cutParts = [grooves.right, grooves.left];
+  const outer = gap + skirt;
+  const lidParts = [
+    cube(left - outer, front - outer, underside, right + outer, back, lidTop),
+    cube(right + gap, front - outer, foot, right + outer, back, underside + FACE_HAIR),
+    cube(left - outer, front - outer, foot, left - gap, back, underside + FACE_HAIR),
+    cube(left - outer, front - outer, foot, right + outer, front - gap, underside + FACE_HAIR),
+    tongues.right,
+    tongues.left,
+  ];
+  let bumps = 0;
+  if (options.clickBumps) {
+    const height = options.clickBumpHeight;
+    const radius = Math.max(SLIDE_OVER_BUMP_RADIUS, gap + height);
+    const grooveTop = floor + tip + slant + depth;
+    const z = (grooveTop + top) / 2;
+    const y = front + SLIDE_OVER_BUMP_IN + radius;
+    for (const side of [1, -1] as const) {
+      // The ball's middle outside the skirt's inner face, so that the gap and the bump's height of it stand in from it.
+      const face = side > 0 ? right + gap : left - gap;
+      const middle = face + side * (radius - gap - height);
+      const ball = keep(created, keep(created, runtime.Manifold.sphere(radius, BUMP_SIDES)).translate([middle, y, z]));
+      const inside = side > 0 ? cube(face - 2 * radius - 1, y - radius - 1, z - radius - 1, face + FACE_HAIR, y + radius + 1, z + radius + 1) : cube(face - FACE_HAIR, y - radius - 1, z - radius - 1, face + 2 * radius + 1, y + radius + 1, z + radius + 1);
+      lidParts.push(keep(created, ball.intersect(inside)));
+      // The dimple: the same ball the gap larger, in the wall.
+      cutParts.push(keep(created, keep(created, runtime.Manifold.sphere(radius + gap, BUMP_SIDES)).translate([middle, y, z])));
+    }
+    bumps = 2;
+  }
+  let lid = keep(created, runtime.Manifold.union(lidParts));
+  const cuts = keep(created, runtime.Manifold.union(cutParts));
+  const middle = (left + right) / 2;
+  if (options.handle === "notch") {
+    const width = Math.min(SLIDE_GRIP_WIDTH, right - left + 2 * outer - 4);
+    const grip = Math.min(SLIDE_GRIP_DEPTH, options.thickness / 3);
+    const pitch = 2 * grip + 1;
+    const first = front - outer + SLIDE_GRIP_START;
+    if (width < MIN_SLIDE_GRIP_WIDTH || first + SLIDE_GRIP_GROOVES * pitch > back - SLIDE_GRIP_START) return { error: { code: "handleSideShort" } };
+    const grooves = Array.from({ length: SLIDE_GRIP_GROOVES }, (_, index) => {
+      const y = first + grip + index * pitch;
+      const points: [number, number][] = [[y - grip - 1, lidTop + 1], [y, lidTop - grip], [y + grip + 1, lidTop + 1]];
+      const profile = keep(created, new runtime.CrossSection([points.map(([py, pz]): [number, number] => [-pz, py])], "NonZero"));
+      return keep(created, keep(created, keep(created, profile.extrude(width)).rotate([0, 90, 0])).translate([middle - width / 2, 0, 0]));
+    });
+    lid = keep(created, lid.subtract(keep(created, runtime.Manifold.union(grooves))));
+  } else if (options.handle === "tab") {
+    const roof = keep(created, keep(created, runtime.CrossSection.square([right - left + 2 * outer, back - front + outer])).translate([left - outer, front - outer]));
+    const tab = pullTabArea(runtime, roof, created);
+    if ("error" in tab) return { error: tab.error };
+    lid = keep(created, lid.add(keep(created, keep(created, tab.area.extrude(lidTop - underside)).translate([0, 0, underside]))));
+  }
+  return { lid, cuts, bumps };
+}
+
+/**
  * The pieces of a tether, in the frame where z is up: the bead for the body (to be grouped with it) and the collar and
  * bead for the cap (to be joined to it), each a profile turned about the axis as a bayonet's cap is, as they sit with the
  * cap closed; and the tether itself as it is printed, lying flat with its lowest face at 0: the cap's ring, the strap
@@ -2904,8 +3838,10 @@ export type LidHandleResult = { style: Exclude<LidHandle, "none">; notch: Manifo
  * thread, and whether the plug is a ring (`hollow`); a cap never is.
  * `rimRounding` is how far down a rounded or chamfered rim reaches, 0 for a square one: the thread sits that much lower, on the
  * straight wall, and the cap reaches that much further down (Discussion #1426).
+ * With `flushBase`, the thread comes with the ring that widens the body below the cap to the cap's width, one solid
+ * (Discussion #2148). A screw-in lid open through (Discussion #2519) has `openThrough`, how wide its hole is across.
  */
-export type LidScrew = { thread: ManifoldSolid | null; pitch: number; turns: number; depth: number; diameter: number; standard: LidThreadStandard; capOnly: LidCapOnly | null; inside: boolean; hollow: boolean; rimRounding: number };
+export type LidScrew = { thread: ManifoldSolid | null; pitch: number; turns: number; depth: number; diameter: number; standard: LidThreadStandard; capOnly: LidCapOnly | null; inside: boolean; hollow: boolean; rimRounding: number; flushBase?: boolean; openThrough?: number };
 
 /**
  * A bayonet lid's: the lugs for the body (one solid, to be grouped with it, in the scene's frame), how many, how far the
@@ -2920,7 +3856,7 @@ export type LidBayonet = { lugs: ManifoldSolid; count: number; turn: number; hei
  * of those is, in mm, and how many click bumps the lid has (one, or none); how far below the rim the lid's top sits, 0 without a
  * frame.
  */
-export type LidSlide = { cuts: ManifoldSolid; side: LidHingeSide; depth: number; wall: number; bumps: number; frame: number };
+export type LidSlide = { cuts: ManifoldSolid; side: LidHingeSide; depth: number; wall: number; bumps: number; frame: number; slope?: number };
 
 /**
  * With a tether: the tether itself, lying flat beside the cap, and the bead for the body, standing where it goes (to be
@@ -2935,9 +3871,61 @@ export type LidTether = { part: ManifoldSolid; bead: ManifoldSolid; strap: numbe
  */
 export type LidFlipTop = { opening: number; flap: number; hingeWidth: number; hingeLength: number; hingeThickness: number };
 
-export type LidResult = { lid: ManifoldSolid; magnets?: LidMagnets; hinge?: LidHinge; clickBumps?: LidClickBumps; handle?: LidHandleResult; screw?: LidScrew; bayonet?: LidBayonet; slide?: LidSlide; tether?: LidTether; flipTop?: LidFlipTop } | { error: LidError };
+/** With latches, the body's cheeks and pins (grouped with it, as a hinge's knuckles are), the clips beside the lid, and how many. */
+/**
+ * With latches, the body's cheeks and pins (or rails), the clips (or sliders) beside the lid, and how many; for sliders
+ * `style` "slider", how far they slide, and where each slider's label goes (its middle on the slider's face, which lies on
+ * the plate, in the scene's frame; its width and letter height).
+ */
+export type LidLatch = {
+  /** The loose parts printed beside the lid (or the bolts in their tubes); none for snap hooks, which are part of the lid. */
+  body: ManifoldSolid; clips?: ManifoldSolid; count: number; width: number; pin: number; style?: LidLatchStyle; travel?: number;
+  /** For draw latches: how much the link gives when shut, mm. */
+  clamp?: number;
+  /** For snap hooks: the arm's free length in mm, from the nose to the barb. */
+  arm?: number;
+  /** For clips: printed in place on the lid's pins (`latchInPlace`) rather than beside the lid. */
+  inPlace?: boolean;
+  /** For sliders: where each label is cut into its slider as it lies, its room, and how far the slider lies turned about the up axis, in degrees (a box standing turned). */
+  labels?: { point: [number, number, number]; width: number; height: number; turn?: number }[];
+  /** For bolts: each label's right end on the body's wall and the wall's outward direction, in the scene's frame. */
+  boltLabels?: { point: [number, number, number]; normal: [number, number, number]; height: number }[];
+};
+
+/**
+ * `openings` is how many openings that go right through the body the lid leaves open (`throughOpenings`); the exact lid
+ * closes them, so the mesh lid stays then.
+ * `leaning` says that the lip or the rim follows a wall that leans (`leaningWalls` in `lidForSolid`): the exact lid, which
+ * is upright, must not take this one's place.
+ */
+/**
+ * A compartment's label on the lid as it lies beside the body: which compartment (`lidRooms` order) and its text, the
+ * middle of the label on the lid's face (scene frame), how wide and how high (front to back) the room for it is, how
+ * deep it is cut, and whether that face looks up as the lid lies (`up`) or lies on the plate, where the text is cut
+ * mirrored front to back so it reads right once the lid is turned over. `turn`: how far the lid lies turned about the up
+ * axis, in degrees (a box standing turned).
+ */
+export type LidLabel = { index: number; text: string; point: [number, number, number]; width: number; height: number; depth: number; up: boolean; turn?: number };
+
+export type LidResult = { lid: ManifoldSolid; lids?: number; labels?: LidLabel[]; rooms?: [number, number][]; leaning?: boolean; openings?: number; magnets?: LidMagnets; cornerScrews?: LidCornerScrews; hinge?: LidHinge; latch?: LidLatch; clickBumps?: LidClickBumps; handle?: LidHandleResult; screw?: LidScrew; bayonet?: LidBayonet; slide?: LidSlide; tether?: LidTether; flipTop?: LidFlipTop } | { error: LidError };
 
 /** Where a lid cuts the body to find its top: just below the rim, so a rim that is a hair uneven still counts as the top. */
+/**
+ * The openings that go right through `up` (z up), top to bottom (Discussion #1988): the bore of a tube standing in a
+ * round box, a slot through a tray's floor. Seen from above, they are the holes in the body's shadow, where there is no
+ * material at any height; `open` is what is open at the rim, and only what of it goes through counts. Null where
+ * nothing does, or where nothing else would be left for the lid to close: a pipe without a floor gets a plug as before.
+ */
+function throughOpenings(runtime: ManifoldToplevel, up: ManifoldSolid, open: CrossSection, created: { delete?: () => void }[]): { area: CrossSection; count: number } | null {
+  const shadow = keep(created, up.project());
+  const through = keep(created, keep(created, filled(runtime, shadow, created).subtract(shadow)).intersect(open));
+  const pieces = through.decompose().map((piece) => keep(created, piece)).filter((piece) => piece.area() >= MIN_OPENING_AREA);
+  if (!pieces.length) return null;
+  const area = pieces.length === 1 ? pieces[0] : keep(created, runtime.CrossSection.union(pieces));
+  if (keep(created, open.subtract(area)).area() < MIN_OPENING_AREA) return null;
+  return { area, count: pieces.length };
+}
+
 function lidRimHeight(top: number, height: number) {
   return top - Math.min(0.3, height * 0.02);
 }
@@ -2962,13 +3950,526 @@ export function lidTopRound(runtime: ManifoldToplevel, body: ManifoldSolid): { o
 }
 
 /**
+ * The lid split over the dividers of a box with compartments (asked in the drucktipps3d.de forum: three compartments,
+ * three lids, each with its hinge in its middle), or the one lid of `lidForStandingSolid` where it is not split. The
+ * compartments of the row (`lidSplitColumns`) go to the lids as `lidSplitCounts` says, and the box is cut into a piece for
+ * each lid in the middle of the divider between two of them, `MIN_LID_SPLIT_GAP` (or twice the gap) apart. Each piece
+ * gets its own lid as a box of its own would: its plate over its share of the box, resting on its half of each divider,
+ * its lip in its compartments, its hinge along its share of the side, its magnets, latches and handle. What goes onto
+ * the body - knuckles, pockets and posts, latches, dimples - is put together; the lids and what prints loose beside them
+ * lie in a row beside the box, as one lid with several parts. The knuckles of all the hinges are in one line, so one pin
+ * goes through them all: a pin printed apart is one, as long as the row of hinges.
+ * Only for a lid laid or pushed on (`lidSplitFits`) whose hinge, if any, is behind the side (a flush hinge's or a pivot
+ * lid's pin goes in from an end of the side, which a piece in the middle has not), and without latches or finger notches
+ * on the sides a lid is cut along: those would sit in a divider.
+ */
+function splitLidForStandingSolid(runtime: ManifoldToplevel, body: ManifoldSolid, given: LidOptions): LidResult {
+  const options = normalizeLidOptions(given);
+  if (options.split === "none") return lidForStandingSolid(runtime, body, given);
+  if (!lidSplitFits(options)) return { error: { code: "splitType" } };
+  if (options.hinge && options.hingeStyle !== "outside") return { error: { code: "splitHingeStyle" } };
+  const alongX = lidSplitAlongX(options);
+  // Without a hinge the lids are cut from the left to the right: latches on the left and right sides, and finger notches
+  // on every side, would go into a divider.
+  if (!options.hinge && (options.latchSides > 0 || (options.handle === "notch" && options.notches === 4))) return { error: { code: "splitSides" } };
+  const created: { delete?: () => void }[] = [];
+  const results: Exclude<LidResult, { error: LidError }>[] = [];
+  try {
+    const up = keep(created, body.transform(SCENE_TO_UP));
+    const box = up.boundingBox();
+    const top = box.max[2];
+    const rim = lidRimHeight(top, top - box.min[2]);
+    const section = keep(created, up.slice(rim));
+    const outline = filled(runtime, section, created);
+    const opening = keep(created, outline.subtract(section));
+    // No opening: the one lid says why (or makes a flat one).
+    if (opening.area() < MIN_OPENING_AREA) return lidForStandingSolid(runtime, body, given);
+    const rooms = lidRooms(opening.toPolygons() as Point[][]);
+    const columns = lidSplitColumns(rooms, alongX);
+    const counts = lidSplitCounts(options, columns.length);
+    const given_ = counts.reduce((sum, count) => sum + count, 0);
+    if (given_ !== columns.length) return { error: { code: "splitCounts", columns: columns.length, given: given_ } };
+    if (counts.length < 2) return lidForStandingSolid(runtime, body, { ...options, split: "none" });
+    // Where each piece starts and ends along the row: in the middle of the divider between two lids, half the room
+    // between the lids to each side; the outer ends past the box.
+    const axis = alongX ? 0 : 1;
+    const room = Math.max(MIN_LID_SPLIT_GAP, 2 * options.gap);
+    const far = Math.max(box.max[0] - box.min[0], box.max[1] - box.min[1]) + 10;
+    const ends: [number, number][] = [];
+    let first = 0;
+    counts.forEach((count, index) => {
+      const last = first + count - 1;
+      const before = index === 0 ? null : (columns[first - 1][1] + columns[first][0]) / 2;
+      const after = index === counts.length - 1 ? null : (columns[last][1] + columns[last + 1][0]) / 2;
+      // Columns run from the left to the right, or from the back (the larger y) to the front.
+      const low = alongX ? before : after;
+      const high = alongX ? after : before;
+      ends.push([low === null ? box.min[axis] - far : low + room / 2, high === null ? box.max[axis] + far : high - room / 2]);
+      first = last + 1;
+    });
+    // The labels go to the piece whose compartment they name, numbered there as that piece's own lid numbers them.
+    const labelled = options.labelSide !== "none" && options.labels.some(Boolean) && lidLabelsFit(options);
+    const outlineBounds = outline.bounds();
+    const outlineMiddle: Point = [(outlineBounds.min[0] + outlineBounds.max[0]) / 2, (outlineBounds.min[1] + outlineBounds.max[1]) / 2];
+    const owners: number[][] = [];
+    for (const [low, high] of ends) {
+      const min: [number, number, number] = [box.min[0] - 1, box.min[1] - 1, box.min[2] - 1];
+      const max: [number, number, number] = [box.max[0] + 1, box.max[1] + 1, box.max[2] + 1];
+      min[axis] = Math.max(min[axis], low);
+      max[axis] = Math.min(max[axis], high);
+      const cutter = keep(created, keep(created, runtime.Manifold.cube([max[0] - min[0], max[1] - min[1], max[2] - min[2]])).translate(min));
+      let cut = keep(created, up.intersect(cutter));
+      // At a cut the piece's rim is closed by its half of the divider. A box put together from parts that only touch
+      // (a divider set against a wall, turned on the plate) can leave a hairline between them, which would leave the
+      // piece's rim open there and the piece without an opening: a seam of SPLIT_SEAM along the cut, within the box's
+      // outline and from just under the rim up, closes it. It lies in the divider, so it changes nothing else.
+      for (const [at, inward] of [[low, 1], [high, -1]] as const) {
+        if (at < box.min[axis] || at > box.max[axis]) continue;
+        const from = inward > 0 ? at : at - SPLIT_SEAM;
+        const across = alongX ? [box.min[1] - 1, box.max[1] + 1] : [box.min[0] - 1, box.max[0] + 1];
+        const strip = alongX
+          ? keep(created, keep(created, runtime.CrossSection.square([SPLIT_SEAM, across[1] - across[0]])).translate([from, across[0]]))
+          : keep(created, keep(created, runtime.CrossSection.square([across[1] - across[0], SPLIT_SEAM])).translate([across[0], from]));
+        const seam = keep(created, keep(created, keep(created, strip.intersect(outline)).extrude(top - rim + 1)).translate([0, 0, rim - 1]));
+        cut = keep(created, cut.add(seam));
+      }
+      const piece = keep(created, cut.transform(UP_TO_SCENE));
+      // The piece's compartments in its own lid's order, each with the box's compartment it is part of.
+      let owner: number[] = [];
+      let labels: string[] = [];
+      if (labelled) {
+        const strip = keep(created, keep(created, runtime.CrossSection.square([max[0] - min[0], max[1] - min[1]])).translate([min[0], min[1]]));
+        const own = lidRooms(keep(created, opening.intersect(strip)).toPolygons() as Point[][]);
+        owner = own.map((part) => rooms.findIndex((whole) => insideOutline([part.points], whole.centre) || insideOutline([whole.points], part.centre)));
+        labels = owner.map((index) => (index >= 0 ? options.labels[index] ?? "" : ""));
+      }
+      owners.push(owner);
+      const result = lidForStandingSolid(runtime, piece, { ...options, split: "none", splitCounts: [], labels, labelSide: labelled ? options.labelSide : "none" });
+      if ("error" in result) return result;
+      results.push(result);
+    }
+    return splitLidsJoined(runtime, body, results, owners, alongX, labelled ? rooms.map((part): [number, number] => [part.centre[0] - outlineMiddle[0], -(part.centre[1] - outlineMiddle[1])]) : []);
+  } finally {
+    // What the pieces' lids handed back is joined into new solids: none of it is handed on.
+    results.forEach((result) => lidResultSolids(result).forEach((solid) => solid.delete?.()));
+    Array.from(new Set(created)).forEach((value) => value.delete?.());
+  }
+}
+
+/** Every solid a lid's result hands back, to be let go of once it has been joined into others. */
+function lidResultSolids(result: Exclude<LidResult, { error: LidError }>): ManifoldSolid[] {
+  return [
+    result.lid, result.magnets?.posts, result.hinge?.knuckles, result.hinge?.pin, result.hinge?.cuts, result.hinge?.plugs,
+    result.latch?.body, result.latch?.clips, result.clickBumps?.dimples, result.handle?.notch, result.screw?.thread,
+    result.bayonet?.lugs, result.slide?.cuts, result.tether?.part, result.tether?.bead,
+  ].filter((solid): solid is ManifoldSolid => Boolean(solid));
+}
+
+/**
+ * The lids of the pieces of a split box (`splitLidForStandingSolid`) as one lid's result: what goes onto the body put
+ * together where it is, and the lids with what prints loose beside each (a pin, clips or sliders, clips printed on the
+ * lid) laid in a row beside the box, LID_SPACING apart: from the left to the right beyond its right side, or, cut from
+ * the back to the front, one behind the other along its right side, the row's middle at the box's. The pins printed
+ * apart become one, as long as the row of hinges, lying in front of everything else. `owners` gives for each piece's
+ * compartments the box's compartment (its labels' numbers), `rooms` the box's compartments' middles for a labelled lid.
+ * Nothing handed in is handed back: the caller lets go of the pieces' results.
+ */
+function splitLidsJoined(runtime: ManifoldToplevel, body: ManifoldSolid, results: readonly Exclude<LidResult, { error: LidError }>[], owners: readonly number[][], alongX: boolean, rooms: [number, number][]): LidResult {
+  const created: { delete?: () => void }[] = [];
+  const handed = new Set<unknown>();
+  const joined = (solids: readonly (ManifoldSolid | null | undefined)[]): ManifoldSolid | null => {
+    const list = solids.filter((solid): solid is ManifoldSolid => Boolean(solid));
+    if (!list.length) return null;
+    return list.length === 1 ? list[0].translate([0, 0, 0]) : runtime.Manifold.union(list);
+  };
+  const hand = (solid: ManifoldSolid | null) => {
+    if (solid) handed.add(solid);
+    return solid;
+  };
+  try {
+    const bodyBox = body.boundingBox();
+    // In the scene: x to the right, z to the front. The lids' row runs along x, or along z one behind the other.
+    const movable = (result: Exclude<LidResult, { error: LidError }>) => {
+      const style = result.latch?.style;
+      // Clips and sliders lie beside the lid (or on it, printed in place); bolts, bars, levers and hooks are on the box.
+      const clipsLoose = Boolean(result.latch?.clips) && (style === undefined || style === "clip" || style === "slider");
+      return [result.lid, ...(clipsLoose ? [result.latch!.clips!] : [])];
+    };
+    const spans = results.map((result) => {
+      const boxes = movable(result).map((solid) => solid.boundingBox());
+      const axis = alongX ? 0 : 2;
+      return [Math.min(...boxes.map((part) => part.min[axis])), Math.max(...boxes.map((part) => part.max[axis]))] as [number, number];
+    });
+    const total = spans.reduce((sum, [low, high]) => sum + high - low, 0) + LID_SPACING * (spans.length - 1);
+    // From the left to the right, beyond the box's right side; along z, from the back, the row's middle at the box's.
+    let start = alongX ? bodyBox.max[0] + LID_SPACING : (bodyBox.min[2] + bodyBox.max[2]) / 2 - total / 2;
+    const shifts = spans.map(([low, high]) => {
+      const shift: [number, number, number] = alongX ? [start - low, 0, 0] : [0, 0, start - low];
+      start += high - low + LID_SPACING;
+      return shift;
+    });
+    const moved = (solid: ManifoldSolid, index: number) => keep(created, solid.translate(shifts[index]));
+    const lid = hand(joined(results.map((result, index) => moved(result.lid, index))))!;
+    // Labels: on the lid, moved with it, numbered as the box's compartments are.
+    const labels: LidLabel[] = results.flatMap((result, index) => (result.labels ?? []).map((label) => ({
+      ...label,
+      index: owners[index][label.index] ?? label.index,
+      point: [label.point[0] + shifts[index][0], label.point[1] + shifts[index][1], label.point[2] + shifts[index][2]] as [number, number, number],
+    })));
+    let latch: LidLatch | undefined;
+    const latched = results.filter((result) => result.latch);
+    if (latched.length) {
+      const sample = latched[0].latch!;
+      const clipsLoose = sample.style === undefined || sample.style === "clip" || sample.style === "slider";
+      const clips = joined(results.map((result, index) => (result.latch?.clips ? (clipsLoose ? moved(result.latch.clips, index) : result.latch.clips) : null)));
+      const sliderLabels = results.flatMap((result, index) => (result.latch?.labels ?? []).map((spot) => ({
+        ...spot,
+        point: [spot.point[0] + shifts[index][0], spot.point[1] + shifts[index][1], spot.point[2] + shifts[index][2]] as [number, number, number],
+      })));
+      const boltLabels = results.flatMap((result) => result.latch?.boltLabels ?? []);
+      const { body: _body, clips: _clips, ...measures } = sample;
+      latch = {
+        ...measures,
+        body: hand(joined(latched.map((result) => result.latch!.body)))!,
+        ...(clips ? { clips: hand(clips)! } : {}),
+        count: latched.reduce((sum, result) => sum + result.latch!.count, 0),
+        ...(sample.labels ? { labels: sliderLabels } : {}),
+        ...(sample.boltLabels ? { boltLabels } : {}),
+      };
+    }
+    let hinge: LidHinge | undefined;
+    const hinged = results.filter((result) => result.hinge);
+    if (hinged.length) {
+      const knuckles = hand(joined(hinged.map((result) => result.hinge!.knuckles)))!;
+      // One pin through the knuckles of all the lids: as long as the row of hinges, less a millimetre as the lid's own.
+      let pin: ManifoldSolid | null = null;
+      const sample = hinged.find((result) => result.hinge!.pin)?.hinge!.pin ?? null;
+      if (sample) {
+        const knuckleBox = knuckles.boundingBox();
+        const axis = alongX ? 0 : 2;
+        const length = knuckleBox.max[axis] - knuckleBox.min[axis] - 1;
+        const pinBox = sample.boundingBox();
+        // Laid along x, its flat on the plate, and drawn out to that length.
+        const lying = pinBox.max[0] - pinBox.min[0] >= pinBox.max[2] - pinBox.min[2] ? sample : keep(created, sample.rotate([0, 90, 0]));
+        const lyingBox = lying.boundingBox();
+        const drawn = keep(created, keep(created, lying.translate([-lyingBox.min[0], 0, 0])).scale([length / Math.max(1e-9, lyingBox.max[0] - lyingBox.min[0]), 1, 1]));
+        // In front of the lids and everything lying beside them.
+        const laid = results.flatMap((result, index) => movable(result).map((solid) => moved(solid, index).boundingBox()));
+        const front = Math.max(...laid.map((part) => part.max[2]));
+        const left = Math.min(...laid.map((part) => part.min[0]));
+        const drawnBox = drawn.boundingBox();
+        pin = hand(drawn.translate([left - drawnBox.min[0], 0, front + PIN_SPACING - drawnBox.min[2]]));
+      }
+      const first = hinged[0].hinge!;
+      hinge = {
+        knuckles, pin, count: hinged.reduce((sum, result) => sum + result.hinge!.count, 0),
+        cuts: hand(joined(hinged.map((result) => result.hinge!.cuts))), style: first.style, plugs: null, pinLength: null,
+      };
+    }
+    const bumped = results.filter((result) => result.clickBumps);
+    const clickBumps: LidClickBumps | undefined = bumped.length
+      ? { count: bumped.reduce((sum, result) => sum + result.clickBumps!.count, 0), dimples: hand(joined(bumped.map((result) => result.clickBumps!.dimples)))! }
+      : undefined;
+    const handled = results.filter((result) => result.handle);
+    const handle: LidHandleResult | undefined = handled.length
+      ? { style: handled[0].handle!.style, notch: hand(joined(handled.map((result) => result.handle!.notch))) }
+      : undefined;
+    const withMagnets = results.filter((result) => result.magnets);
+    // Posts as exact pieces where every piece's are; one mesh where any piece needed one.
+    const meshPosts = withMagnets.some((result) => result.magnets!.posts);
+    const magnets: LidMagnets | undefined = withMagnets.length
+      ? {
+        posts: meshPosts ? hand(joined(withMagnets.map((result) => result.magnets!.posts))) : null,
+        postParts: withMagnets.flatMap((result) => result.magnets!.postParts),
+        pockets: withMagnets.flatMap((result) => result.magnets!.pockets),
+      }
+      : undefined;
+    const cornerScrews = results.find((result) => result.cornerScrews)?.cornerScrews;
+    const openings = results.reduce((sum, result) => sum + (result.openings ?? 0), 0);
+    return {
+      lid,
+      lids: results.length,
+      ...(labels.length ? { labels, rooms } : {}),
+      ...(results.some((result) => result.leaning) ? { leaning: true } : {}),
+      ...(openings ? { openings } : {}),
+      ...(magnets ? { magnets } : {}),
+      ...(cornerScrews ? { cornerScrews } : {}),
+      ...(hinge ? { hinge } : {}),
+      ...(latch ? { latch } : {}),
+      ...(clickBumps ? { clickBumps } : {}),
+      ...(handle ? { handle } : {}),
+    };
+  } catch (error) {
+    handed.forEach((solid) => (solid as ManifoldSolid).delete?.());
+    throw error;
+  } finally {
+    Array.from(new Set(created)).forEach((value) => {
+      if (!handed.has(value)) value.delete?.();
+    });
+  }
+}
+
+/**
  * The lid for `body` (in the scene's frame, y up), lying turned over beside it: its plate on the workplane at the
  * height of the body's bottom, the lip or rim pointing up. With magnets, also the pockets the body needs, and the posts
- * for the corners where its wall is too thin to hold one (both in the scene's frame, where the body stands). A screw
+ * for the corners where its wall is too thin to hold one (both in the scene's frame, where the body stands). With screws
+ * in the corners, the same as `magnets` - the pockets are then the holes for the inserts or screws - and their measures
+ * as `cornerScrews`. A screw
  * lid comes with the thread for the body, standing where it goes (a screw-in lid's in the body's opening), a bayonet lid with its lugs, a slide-in lid with the grooves and the cut wall to take out of the body; with a tether, also its
  * bead for the body, and the tether lying beside the cap.
  */
 export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, given: LidOptions): LidResult {
+  const options = normalizeLidOptions(given);
+  // A hinge, latches and a handle go along a side that runs across or front to back, magnets into corners between such
+  // sides. A box set down turned on the plate has none: it is worked out turned back square, and everything made for it
+  // turned as the box stands. A slide-in lid does so itself (`slideBoxTurn`).
+  // Labels read along the box's own sides too.
+  const labelled = options.labelSide !== "none" && options.labels.some(Boolean);
+  // Only a lid laid or pushed on is split; a slide-in lid would not even get as far as the split.
+  if (options.split !== "none" && !lidSplitFits(options)) return { error: { code: "splitType" } };
+  // A split lid is cut along the box's own sides too.
+  const turn = (options.hinge || options.latches > 0 || options.handle !== "none" || options.magnets || labelled || options.split !== "none") && !lidSlides(options) ? lidBoxTurn(runtime, body) : 0;
+  if (!turn) return lidSlides(options) ? slideLidForSolid(runtime, body, given) : splitLidForStandingSolid(runtime, body, given);
+  const square = body.rotate([0, -turn, 0]);
+  try {
+    return lidTurned(splitLidForStandingSolid(runtime, square, given), turn);
+  } finally {
+    square.delete?.();
+  }
+}
+
+/** How steep a rim a slide-in lid follows at most, in degrees from level (`slideLidForSolid`). */
+export const SLIDE_MAX_SLOPE = 30;
+
+/** Faces tilted less than this from level, in degrees, count as level when `rimSlope` looks for the rim. */
+const RIM_SLOPE_LEAST = 0.5;
+
+/** Faces tilted more than this from level, in degrees, are walls, not a rim, to `rimSlope`. */
+const RIM_SLOPE_MOST = 60;
+
+/**
+ * The plane of a rim that slopes (a top cut off at an angle, Discussion #2089), from `up` (z up): the largest face
+ * that looks up and is tilted between RIM_SLOPE_LEAST and RIM_SLOPE_MOST from level, taken as the faces of its mesh
+ * that share one direction. `a` and `b` are how much the rim rises per mm along x and along y, `degrees` how steep it
+ * is; null when there is no such face.
+ */
+export function rimSlope(up: ManifoldSolid): { a: number; b: number; degrees: number } | null {
+  const mesh = up.getMesh();
+  const at = (vertex: number) => {
+    const offset = vertex * mesh.numProp;
+    return [mesh.vertProperties[offset], mesh.vertProperties[offset + 1], mesh.vertProperties[offset + 2]];
+  };
+  const least = Math.cos((RIM_SLOPE_LEAST * Math.PI) / 180);
+  const most = Math.cos((RIM_SLOPE_MOST * Math.PI) / 180);
+  const faces = new Map<number, { area: number; normal: [number, number, number] }>();
+  for (let index = 0; index + 2 < mesh.triVerts.length; index += 3) {
+    const [p, q, r] = [at(mesh.triVerts[index]), at(mesh.triVerts[index + 1]), at(mesh.triVerts[index + 2])];
+    const u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    const v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
+    const cross: [number, number, number] = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const twice = Math.hypot(...cross);
+    if (twice < 1e-9) continue;
+    const normal = cross.map((value) => value / twice) as [number, number, number];
+    if (normal[2] >= least || normal[2] <= most) continue;
+    // Triangles of one flat face share their direction, to within rounding.
+    // The rounded direction as one number (each part -1000 ... 1000), not a text per triangle (Antigravity, 04.12.2026).
+    const key = ((Math.round(normal[0] * 1000) + 1000) * 2001 + (Math.round(normal[1] * 1000) + 1000)) * 2001 + (Math.round(normal[2] * 1000) + 1000);
+    const face = faces.get(key) ?? { area: 0, normal: [0, 0, 0] };
+    face.area += twice / 2;
+    face.normal = [face.normal[0] + cross[0], face.normal[1] + cross[1], face.normal[2] + cross[2]];
+    faces.set(key, face);
+  }
+  let best: { area: number; normal: [number, number, number] } | null = null;
+  faces.forEach((face) => {
+    if (!best || face.area > best.area) best = face;
+  });
+  if (!best) return null;
+  const [nx, ny, nz] = (best as { normal: [number, number, number] }).normal;
+  const length = Math.hypot(nx, ny, nz);
+  return { a: -nx / nz, b: -ny / nz, degrees: (Math.acos(nz / length) * 180) / Math.PI };
+}
+
+/** Sheared in the up frame (z up) by `a` and `b`: every point's height less `a` times its x and `b` times its y. */
+function slopeShear(a: number, b: number): Mat4 {
+  return [1, 0, -a, 0, 0, 1, -b, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+}
+
+/** Turned so a face that rises `a` per mm along x and `b` along y (in the up frame, z up) lies level. */
+function slopeLevelled(a: number, b: number): Mat4 {
+  const length = Math.hypot(a, b, 1);
+  const [nx, ny, nz] = [-a / length, -b / length, 1 / length];
+  // Rodrigues' turn about the axis across the slope, n times up, by the slope's angle: n onto up.
+  const [kx, ky] = [ny, -nx];
+  const sine = Math.hypot(kx, ky);
+  if (sine < 1e-12) return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const c = nz;
+  const f = (1 - c) / (sine * sine);
+  // Rows of I + K + K * K * f, with K the cross product with (kx, ky, 0).
+  const r = [
+    [1 - f * ky * ky, f * kx * ky, ky],
+    [f * kx * ky, 1 - f * kx * kx, -kx],
+    [-ky, kx, 1 - f * (kx * kx + ky * ky)],
+  ];
+  return [r[0][0], r[1][0], r[2][0], 0, r[0][1], r[1][1], r[2][1], 0, r[0][2], r[1][2], r[2][2], 0, 0, 0, 0, 1];
+}
+
+/**
+ * A slide-in lid for `body` (scene frame), also on a rim that slopes (Discussion #2089): a box with its top cut off at
+ * an angle. There the body is sheared, every point lowered by the rim's rise at its place, so the rim lies level and the
+ * walls still stand upright; the lid is worked out for that as for any box, and everything is sheared back. The grooves
+ * then run down the slope, parallel to the rim, and the lid slides along them: a shear keeps straight lines straight
+ * and parallel ones parallel, so the lid that slid level slides along the slope just as well. Seen across the walls the
+ * lid slides along, the grooves keep their shape exactly: a shear only lifts each slice across them. The lid is laid
+ * with its top level to print, turned over as ever. Only up to SLIDE_MAX_SLOPE, beyond which the gaps measured square to
+ * the slope get too small and the grooves' ends too steep to print.
+ */
+function slideLidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, given: LidOptions): LidResult {
+  const level = lidForStandingSolid(runtime, body, given);
+  if (!("error" in level) || level.error.code !== "rimNotLevel") return level;
+  const created: { delete?: () => void }[] = [];
+  try {
+    const up = keep(created, body.transform(SCENE_TO_UP));
+    const slope = rimSlope(up);
+    if (!slope) return level;
+    if (slope.degrees > SLIDE_MAX_SLOPE + 1e-6) return { error: { code: "slideSlopeSteep", most: SLIDE_MAX_SLOPE } };
+    const sheared = keep(created, keep(created, up.transform(slopeShear(slope.a, slope.b))).transform(UP_TO_SCENE));
+    const result = lidForStandingSolid(runtime, sheared, given, slope);
+    if ("error" in result) return result.error.code === "rimNotLevel" ? level : result;
+    if (!result.slide) return result;
+    // The lid lies beside the body on the plate, where the sheared body's bottom was: lifted onto the body's own.
+    const lift = body.boundingBox().min[1] - sheared.boundingBox().min[1];
+    // The level lid and its cuts are the caller's only once handed back: should a step below fail, they are freed
+    // here, with what was made from them so far (Antigravity round 25).
+    const pending: { delete?: () => void }[] = [result.lid, result.slide.cuts];
+    try {
+      const lid = keep(pending, result.lid.translate([0, lift, 0]));
+      // The cuts go into the body where it stands: sheared back.
+      const back = keep(created, keep(created, result.slide.cuts.transform(SCENE_TO_UP)).transform(slopeShear(-slope.a, -slope.b)));
+      const cuts = back.transform(UP_TO_SCENE);
+      result.lid.delete?.();
+      result.slide.cuts.delete?.();
+      return { ...result, lid, slide: { ...result.slide, cuts, slope: Math.round(slope.degrees * 10) / 10 } };
+    } catch (error) {
+      pending.forEach((value) => value.delete?.());
+      throw error;
+    }
+  } finally {
+    created.forEach((value) => value.delete?.());
+  }
+}
+
+/** A box's outline fills at least this share of the smallest rectangle round it, rounded corners and all. */
+const BOX_OUTLINE_SHARE = 0.9;
+
+/**
+ * How far `body` (in the scene's frame) stands turned about the up axis if its top is a box's, in degrees from -45 to
+ * 45, anticlockwise seen from above (`slideBoxTurn` of its outline below the rim); 0 for a box standing square and for
+ * what is no box seen from above: a round pot, a hexagon, an L.
+ */
+export function lidBoxTurn(runtime: ManifoldToplevel, body: ManifoldSolid): number {
+  const created: { delete?: () => void }[] = [];
+  try {
+    const up = keep(created, body.transform(SCENE_TO_UP));
+    const box = up.boundingBox();
+    const outline = filled(runtime, keep(created, up.slice(lidRimHeight(box.max[2], box.max[2] - box.min[2]))), created);
+    const polygons = outline.toPolygons() as Point[][];
+    const turn = slideBoxTurn(polygons);
+    if (!turn) return 0;
+    const points = turnedByAngle(polygons, -turn).flat();
+    const xs = points.map(([x]) => x);
+    const ys = points.map(([, y]) => y);
+    const rectangle = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+    return rectangle > 0 && outline.area() >= BOX_OUTLINE_SHARE * rectangle ? turn : 0;
+  } finally {
+    Array.from(new Set(created)).forEach((value) => value.delete?.());
+  }
+}
+
+/** A lid made for a box turned back square, turned `degrees` about the up axis as the box stands: its solids, and every place and direction given with them. */
+function lidTurned(result: LidResult, degrees: number): LidResult {
+  if ("error" in result) return result;
+  const cos = Math.cos((degrees * Math.PI) / 180);
+  const sin = Math.sin((degrees * Math.PI) / 180);
+  const { lid, labels, magnets, hinge, latch, clickBumps, handle, screw, bayonet, slide, tether, ...rest } = result;
+  // Every solid is turned before any is handed on: if one fails, those turned and those still to turn are freed, none left behind.
+  const given = [lid, magnets?.posts, hinge?.knuckles, hinge?.pin, hinge?.cuts, hinge?.plugs, latch?.body, latch?.clips, clickBumps?.dimples, handle?.notch, screw?.thread, bayonet?.lugs, slide?.cuts, tether?.part, tether?.bead]
+    .filter((value): value is ManifoldSolid => Boolean(value));
+  const turnedOf = new Map<ManifoldSolid, ManifoldSolid>();
+  try {
+    for (const value of given) if (!turnedOf.has(value)) turnedOf.set(value, value.rotate([0, degrees, 0]));
+  } catch (error) {
+    turnedOf.forEach((turned) => turned.delete?.());
+    throw error;
+  } finally {
+    new Set(given).forEach((value) => value.delete?.());
+  }
+  const solid = <T extends ManifoldSolid | null>(value: T): T => (value ? (turnedOf.get(value) as T) : value);
+  const place = <T extends { x: number; z: number }>(value: T): T => ({ ...value, x: value.x * cos + value.z * sin, z: -value.x * sin + value.z * cos });
+  const point = ([x, y, z]: [number, number, number]): [number, number, number] => [x * cos + z * sin, y, -x * sin + z * cos];
+  return {
+    ...rest,
+    lid: solid(lid),
+    ...(labels ? { labels: labels.map((label) => ({ ...label, point: point(label.point), turn: (label.turn ?? 0) + degrees })) } : {}),
+    ...(magnets ? { magnets: { posts: solid(magnets.posts), postParts: magnets.postParts.map((part) => ({ ...place(part), rotation: part.rotation + degrees })), pockets: magnets.pockets.map(place) } } : {}),
+    ...(hinge ? { hinge: { ...hinge, knuckles: solid(hinge.knuckles), pin: solid(hinge.pin), cuts: solid(hinge.cuts), plugs: solid(hinge.plugs) } } : {}),
+    ...(latch ? { latch: {
+      ...latch, body: solid(latch.body), ...(latch.clips ? { clips: solid(latch.clips) } : {}),
+      ...(latch.labels ? { labels: latch.labels.map((label) => ({ ...label, point: point(label.point), turn: (label.turn ?? 0) + degrees })) } : {}),
+      ...(latch.boltLabels ? { boltLabels: latch.boltLabels.map((label) => ({ ...label, point: point(label.point), normal: point(label.normal) })) } : {}),
+    } } : {}),
+    ...(clickBumps ? { clickBumps: { ...clickBumps, dimples: solid(clickBumps.dimples) } } : {}),
+    ...(handle ? { handle: { ...handle, notch: solid(handle.notch) } } : {}),
+    ...(screw ? { screw: { ...screw, thread: solid(screw.thread) } } : {}),
+    ...(bayonet ? { bayonet: { ...bayonet, lugs: solid(bayonet.lugs) } } : {}),
+    ...(slide ? { slide: { ...slide, cuts: solid(slide.cuts) } } : {}),
+    ...(tether ? { tether: { ...tether, part: solid(tether.part), bead: solid(tether.bead) } } : {}),
+  };
+}
+
+/** How many heights `rimSlopes` cuts the body at, evenly between its floor and its top. */
+const RIM_SLOPE_LEVELS = 8;
+
+/** How much of a lower cut's outline the outline at a rim that slopes covers at most (`rimSlopes`). */
+const RIM_SLOPE_SHARE = 0.9;
+
+/**
+ * Whether a body with no opening at its rim is open lower down under a rim that slopes: a top cut off at an angle
+ * (Discussions #1544 and #2089). It is cut at heights from near the floor to near the top; it slopes when one cut has
+ * an opening and its outline is clearly larger than the outline at the rim (`rimArea`), as where the cut-off top
+ * takes part of the wall away. One cut halfway up missed a rim whose low end lies below that height (Discussion #2089):
+ * there the wall is cut through and the cut has no opening. A body hollowed closed has openings in its cuts too, but its
+ * outline at the rim is as large as theirs: it has no opening at the top, not a sloping rim.
+ */
+function rimSlopes(runtime: ManifoldToplevel, up: ManifoldSolid, bottom: number, height: number, rimArea: number, created: { delete?: () => void }[]) {
+  for (let level = 1; level < RIM_SLOPE_LEVELS; level++) {
+    const section = keep(created, up.slice(bottom + (height * level) / RIM_SLOPE_LEVELS));
+    const outline = filled(runtime, section, created);
+    const open = keep(created, outline.subtract(section)).area() >= MIN_OPENING_AREA;
+    if (open && rimArea < RIM_SLOPE_SHARE * outline.area()) return true;
+  }
+  return false;
+}
+
+/**
+ * A rim with no opening that is the walls of a body open at a side (#2287), as a box hollowed with its top and front
+ * open has: it covers clearly less than its convex hull (under OPEN_SIDE_SHARE of it), and nothing of it is left once
+ * it is taken in by OPEN_SIDE_WALL_SHARE of the hull's smaller side, so it is all walls. A solid top that only has a
+ * notch or a step keeps something, and a solid one fills its hull.
+ */
+function rimOpenAtSide(rim: CrossSection, created: { delete?: () => void }[]) {
+  const hull = keep(created, rim.hull());
+  if (rim.area() >= OPEN_SIDE_SHARE * hull.area()) return false;
+  const { min, max } = hull.bounds();
+  const walls = OPEN_SIDE_WALL_SHARE * Math.min(max[0] - min[0], max[1] - min[1]);
+  return keep(created, rim.offset(-walls, "Miter")).area() < MIN_OPENING_AREA;
+}
+
+/**
+ * `lidForSolid` for a body as it stands: a box's sides run across and front to back. With `slope`, the body is a box with
+ * a rim that slopes, sheared level (`slideLidForSolid`), and `tilt` that rim's rise per mm along x and y: the lid is
+ * sheared back by it before it is laid down to print.
+ */
+function lidForStandingSolid(runtime: ManifoldToplevel, body: ManifoldSolid, given: LidOptions, tilt?: { a: number; b: number }): LidResult {
   const created: { delete?: () => void }[] = [];
   // What is handed back is not deleted with the rest.
   const handed = new Set<unknown>();
@@ -2983,17 +4484,42 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
     const outline = filled(runtime, section, created);
     let opening = keep(created, outline.subtract(section));
     const hasOpening = opening.area() >= MIN_OPENING_AREA;
+    // The compartments as the panel numbers them (`lidRoomsForShapes`), before anything is added in the corners
+    // or an opening right through the body is taken out of the opening.
+    const rooms = hasOpening && options.labelSide !== "none" ? lidRooms(opening.toPolygons() as Point[][]) : [];
+    const outlineBounds = outline.bounds();
+    const outlineMiddle: Point = [(outlineBounds.min[0] + outlineBounds.max[0]) / 2, (outlineBounds.min[1] + outlineBounds.max[1]) / 2];
+    // An opening right through the body is left open (Discussion #1988): the lip goes into the rest, and the same
+    // opening is cut through the lid at the end.
+    let through = options.leaveOpenings && hasOpening ? throughOpenings(runtime, up, opening, created) : null;
+    if (through) opening = keep(created, opening.subtract(through.area));
     // A standard's cap is made to the standard whatever the body: a stand-in for a bottle from the shop may be solid.
     const standardCap = options.type === "screw" && options.threadStandard !== "own";
-    if (options.type !== "flat" && !hasOpening && !standardCap) return { error: { code: "notOpen" } };
+    if (options.type !== "flat" && !hasOpening && !standardCap) {
+      // Open lower down, under a rim that slopes (a top cut off at an angle, Discussion #1544): a lid follows a level rim.
+      if (rimSlopes(runtime, up, box.min[2], height, outline.area(), created)) return { error: { code: "rimNotLevel" } };
+      return { error: { code: rimOpenAtSide(outline, created) ? "sideOpen" : "notOpen" } };
+    }
     // A screw lid's rim and a screw-in lid's plug reach down as far as their thread does, a bayonet's by its own depth, not by `depth`; a slide-in lid has neither lip nor rim.
-    if (options.type !== "flat" && options.type !== "screw" && options.type !== "screwIn" && options.type !== "bayonet" && options.type !== "slide" && options.depth >= height) return { error: { code: "tooShallow" } };
+    if (options.type !== "flat" && options.type !== "screw" && options.type !== "screwIn" && options.type !== "bayonet" && !lidSlides(options) && options.depth >= height) return { error: { code: "tooShallow" } };
     // A screw lid holds by its thread alone, screwed on or in, and a bayonet lid by its lugs, all turned to close.
-    if (!lidTakesExtras(options) && (options.magnets || options.hinge || options.clickBumps || options.handle !== "none")) return { error: { code: options.type === "bayonet" ? "bayonetExtras" : "screwExtras" } };
+    if (!lidTakesExtras(options) && (options.magnets || options.cornerScrews || options.hinge || options.clickBumps || options.handle !== "none")) return { error: { code: options.type === "bayonet" ? "bayonetExtras" : "screwExtras" } };
     // A slide-in lid holds in its grooves and slides out: no rim under its plate for magnets, nor a side to hinge on.
-    if (!lidTakesMagnets(options) && lidTakesExtras(options) && (options.magnets || options.hinge)) return { error: { code: "slideExtras" } };
+    if (!lidTakesMagnets(options) && lidTakesExtras(options) && (options.magnets || options.cornerScrews || options.hinge)) return { error: { code: "slideExtras" } };
+    // Screws go where the magnets would: the corners hold one or the other.
+    if (options.cornerScrews && options.magnets) return { error: { code: "cornerScrewsMagnets" } };
+    // Four screws hold the lid down all round: it does not swing open on a hinge. Two on the side it opens at do, with
+    // the hinge outside the back wall (Discussion #2329); a flush hinge or a pivot lid sits where their posts would be.
+    if (options.cornerScrews && options.hinge && (!options.twoCorners || options.hingeStyle !== "outside")) return { error: { code: "cornerScrewsHinge" } };
     // A tether keeps a cap that is turned off the body.
     if (options.tether && !lidTetherFits(options)) return { error: { code: "tetherType" } };
+    // A flush base widens the body below a screw cap; a tether's ring needs the body there narrower than the cap.
+    if (options.flushBase && !lidFlushBaseFits(options)) return { error: { code: "flushBaseType" } };
+    if (options.flushBase && options.tether) return { error: { code: "flushBaseTether" } };
+    // A tether's collar stands on the cap's top rim, so that stays square.
+    if (options.tether) options.topEdge = "square";
+    // Only a screw-in lid's plug is a ring whose hole can go on through the plate.
+    if (options.openThrough && !lidOpenThroughFits(options)) return { error: { code: "openThroughType" } };
     // A flip-top's flap opens in a cap that stays on.
     if (options.flipTop && !lidFlipTopFits(options)) return { error: { code: "flipTopType" } };
     if (options.hinge && !LID_HINGE_TYPES.includes(options.type)) return { error: { code: "hingeLidType" } };
@@ -3003,17 +4529,67 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
     // Click bumps stand on a lip or a rim; a pivot lid lies in the opening, with no edge for a tab or a finger to take.
     if (options.clickBumps && !lidClickBumpsFit(options)) return { error: { code: "clickBumpsNoLip" } };
     if (options.handle !== "none" && !lidHandleFits(options)) return { error: { code: "handlePivot" } };
+    // Latches need the lid's plate over the body's wall, and a handle would sit where they go.
+    if (options.latches > 0 && (!lidLatchesFit(options) || (options.hinge && options.hingeStyle === "pivot"))) return { error: { code: "latchLidType" } };
+    if (options.latches > 0 && options.handle !== "none") return { error: { code: "latchHandle" } };
+    // A stacking top (variant A of stacking, the way Gridfinity bins stack): the lid prints upright as it closes, its lip
+    // a solid foot with a small chamfer at the bottom, widening at 45 degrees above the rim to the body's outline, the
+    // plate over that, and on the plate a rim like the body's round a tray the next box's foot goes into. With a hinge, the
+    // lid is as tall as the knuckles need for a 45 degree slope from its back face, so they print without support.
+    const stackTop = options.stackTop;
+    if (stackTop && (!lidStackTopFits(options) || !hasOpening || (options.hinge && (options.hingeStyle !== "outside" || options.type === "cap")))) return { error: { code: "stackTopType" } };
+    if (stackTop && (options.magnets || options.cornerScrews || options.clickBumps || options.handle !== "none" || options.tether || options.flipTop)) return { error: { code: "stackTopExtras" } };
+    // A slider's nose hangs from the lid's plate as it prints turned over; a stacking lid prints upright.
+    if (stackTop && options.latches > 0 && options.latchStyle !== "clip") return { error: { code: "sliderStackTop" } };
+    // The tray's rim stands on the cap's top edge, so that stays square.
+    if (stackTop) options.topEdge = "square";
+    let flareHeight = 0;
+    let lidTop = top + options.thickness;
+    if (stackTop && options.type === "plug") {
+      const lip = keep(created, opening.offset(-options.gap, "Round", 2, 48));
+      if (lip.area() < MIN_OPENING_AREA) return { error: { code: "tooSmall" } };
+      // Grown with mitred corners, so a square corner is reached when the sides are, not a wall's width later.
+      while (keep(created, outline.subtract(keep(created, lip.offset(flareHeight, "Miter", 2, 48)))).area() > 1e-3) {
+        flareHeight += STACK_TOP_STEP;
+        if (flareHeight > 30) return { error: { code: "tooSmall" } };
+      }
+    }
+    if (stackTop) {
+      const plateTop = top + flareHeight + options.thickness;
+      lidTop = plateTop + DEFAULT_SHELL_STACK_HEIGHT;
+      if (options.latches > 0) {
+        // The latches' cheeks on the lid grow out of its face at 45 degrees as it prints upright, so its pin sits that
+        // high; the lid is as tall as the cheeks round it.
+        const measures = lidLatchMeasures(options.latchWidth, options.latchGrip);
+        lidTop = Math.max(lidTop, stackLatchPin(measures, top, flareHeight, options.thickness) + measures.cheekRadius);
+      }
+      if (options.hinge) {
+        const radius = hingeKnuckleRadius(options);
+        lidTop = Math.max(lidTop, top + flareHeight + radius + options.hingeGap + radius * Math.SQRT2 + radius + 0.05);
+      }
+    }
+    const hingeOptions = stackTop ? { ...options, thickness: lidTop - top } : options;
     // A hinge on another side is worked out with that side turned to the back, and its pieces turned back after.
     const turn = HINGE_SIDE_TURN[options.hingeSide];
     const turnedOutline = turnedPolygons(outline.toPolygons() as Point[][], turn);
     const turnedOpening = hasOpening ? turnedPolygons(opening.toPolygons() as Point[][], turn) : [];
     const innerBack = turnedOpening.length ? Math.max(...turnedOpening.flat().map(([, y]) => y)) : undefined;
-    const plan = options.hinge && style !== "pivot" ? hingePlan(turnedOutline, options, top, box.min[2], innerBack) : null;
+    // A flush hinge's wall thickened to the knuckles' depth (Discussion #2310): its inner face then lies where the
+    // knuckles end, and the slope under them starts there instead of at a thinner wall.
+    const wallFillFace = options.hinge && style === "flush" && options.hingeWallFill && hasOpening
+      ? Math.max(...turnedOutline.flat().map(([, y]) => y)) - 2 * hingeKnuckleRadius(hingeOptions)
+      : null;
+    const hingeInner = wallFillFace === null || innerBack === undefined ? innerBack : Math.min(innerBack, wallFillFace);
+    const plan = options.hinge && style !== "pivot" ? hingePlan(turnedOutline, hingeOptions, top, box.min[2], hingeInner) : null;
     if (plan && "error" in plan) return { error: plan.error };
     // In the wall, a knuckle needs the wall to run straight along it.
     if (plan && style === "flush" && plan.curved) return { error: { code: "hingeStyleStraight" } };
     // End plugs close a flush hinge's pin hole at both ends, where its line leaves the body (Discussion #1387).
     if (options.hinge && options.hingeEndPlugs && style !== "flush") return { error: { code: "endPlugsFlush" } };
+    // The lid's clips snap onto a pin standing free between the body's knuckles: only behind the side is there room to
+    // put the lid on from above (Discussion #1969).
+    if (options.hinge && options.hingeSnap && style !== "outside") return { error: { code: "hingeSnapOutside" } };
+    const snap = Boolean(options.hinge && options.hingeSnap && style === "outside");
     const endPlugs = plan && style === "flush" && options.hingeEndPlugs ? endPlugPlan(plan.segments, acrossAt(turnedOutline, plan.axisY)) : null;
     if (endPlugs && "error" in endPlugs) return { error: endPlugs.error };
     // Without them, the end knuckles fill rounded corners all the same, and the pin's hole ends in their round faces.
@@ -3022,18 +4598,25 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
     if (pivot && "error" in pivot) return { error: pivot.error };
 
     // The magnets: a pocket in each corner with a wall round it, and a post where the body's wall cannot hold that.
-    const pocketRadius = options.magnetDiameter / 2 + options.magnetGap;
-    const pocketDepth = magnetPocketDepth(options);
+    // Screws in the corners (Discussion #1938) go the same way: the pocket is the hole for the insert or the screw, the
+    // wall round it what holds that, and at least as wide as the screw's head in the lid above needs.
+    const screws = options.cornerScrews ? cornerScrewPlan(options) : null;
+    const pocketRadius = screws ? screws.hole / 2 : options.magnetDiameter / 2 + options.magnetGap;
+    const pocketDepth = screws ? screws.depth : magnetPocketDepth(options);
     let magnetCentres: Point[] = [];
     let posts: ManifoldSolid | null = null;
     let postParts: MagnetPostPart[] = [];
-    if (options.magnets) {
-      if (options.thickness < lidThicknessForMagnets(options) - 1e-9) return { error: { code: "magnetsThinLid", thickness: lidThicknessForMagnets(options) } };
-      if (height < pocketDepth + MAGNET_WALL) return { error: { code: "magnetsNoRoom" } };
-      const reach = pocketRadius + MAGNET_WALL;
+    if (options.magnets || screws) {
+      if (screws && options.thickness < lidThicknessForCornerScrews(options) - 1e-9) return { error: { code: "cornerScrewsThinLid", thickness: lidThicknessForCornerScrews(options) } };
+      if (!screws && options.thickness < lidThicknessForMagnets(options) - 1e-9) return { error: { code: "magnetsThinLid", thickness: lidThicknessForMagnets(options) } };
+      const noRoom = screws ? "cornerScrewsNoRoom" as const : "magnetsNoRoom" as const;
+      if (height < pocketDepth + MAGNET_WALL) return { error: { code: noRoom } };
+      const reach = screws ? Math.max(pocketRadius + screws.wall, screws.head / 2 + CORNER_SCREW_HEAD_EDGE) : pocketRadius + MAGNET_WALL;
       const polygons = outline.toPolygons() as Point[][];
-      const places = magnetPlaces(polygons, reach, 2 * pocketRadius + MAGNET_WALL);
-      if (!places) return { error: { code: "magnetsNoRoom" } };
+      // Only the two corners on the side the lid opens at, with `twoCorners`: away from the hinge, or at the front.
+      const towards = options.twoCorners ? (options.hinge ? OPEN_SIDE_DIRECTION[options.hingeSide] : OPEN_SIDE_DIRECTION.back) : undefined;
+      const places = magnetPlaces(polygons, reach, screws ? 2 * reach : 2 * pocketRadius + MAGNET_WALL, towards);
+      if (!places) return { error: { code: noRoom } };
       magnetCentres = places.map(({ centre }) => centre);
       // Each post is the round wall of its pocket and the square from it to the corner, square to the box round the
       // body: a cylinder and a box, exact for the kernel, as long as they stay within the body.
@@ -3060,6 +4643,7 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       if (added.area() > 0.01) {
         section = keep(created, section.add(footprint));
         opening = keep(created, outline.subtract(section));
+        if (through) opening = keep(created, opening.subtract(through.area));
         const column = keep(created, keep(created, footprint.extrude(height)).translate([0, 0, box.min[2]]));
         const hull = keep(created, up.hull());
         // Straight up from the bottom, the column stays within a body with upright walls; a pot that tapers cuts it.
@@ -3079,13 +4663,58 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
     }
 
     const prism = (area: CrossSection, low: number, high: number) => keep(created, keep(created, area.extrude(high - low)).translate([0, 0, low]));
+    // A stacking top's foot: `area` from `depth` below the rim up to it, with a small chamfer at the bottom against the
+    // first layer's spreading, in four steps.
+    // A slope at 45 degrees from `low` (at `lowZ`) out to `high` (at `highZ`): the hull of the two where both are convex, so
+    // its faces are true 45 degree faces; otherwise steps of STACK_TOP_STEP, as fine as the slope is steep.
+    const convex = (area: CrossSection) => area.area() > 0 && keep(created, area.hull()).area() - area.area() < 1e-3 * area.area() + 0.01;
+    const slope = (low: CrossSection, lowZ: number, high: CrossSection, highZ: number) => {
+      if (convex(low) && convex(high)) return keep(created, runtime.Manifold.hull([prism(low, lowZ, lowZ + 0.001), prism(high, highZ - 0.001, highZ)]));
+      const pieces: ManifoldSolid[] = [];
+      for (let z = lowZ + STACK_TOP_STEP; z < highZ + 1e-9; z += STACK_TOP_STEP) {
+        pieces.push(prism(keep(created, keep(created, low.offset(z - lowZ, "Miter", 2, 48)).intersect(high)), z - STACK_TOP_STEP, z));
+      }
+      return pieces.length ? keep(created, runtime.Manifold.union(pieces)) : prism(high, lowZ, highZ);
+    };
+    // A stacking top's foot: `area` from `bottom` (`depth` below the rim unless given) up to the rim, with a small chamfer at
+    // the bottom against the first layer's spreading.
+    const stackFoot = (area: CrossSection, bottom = top - options.depth) => {
+      const chamfer = Math.min(SHELL_STACK_FOOT_CHAMFER, (top - bottom) / 4);
+      return keep(created, runtime.Manifold.union([slope(keep(created, area.offset(-chamfer, "Round", 2, 48)), bottom, area, bottom + chamfer), prism(area, bottom + chamfer, top + 0.01)]));
+    };
+    // The tray on a stacking top, inside the lid's own top outline `own` (Issue #2620): the next box stands in it. A
+    // stackable box's foot (Hollow, Stackable) goes into the opening, so the tray is the opening, as the box below has
+    // it. A box without such a foot goes in with its whole bottom: the tray is then that bottom and the gap all round,
+    // where the lid is wide enough to keep a rim of STACK_TRAY_MIN_RIM round it (a cap's, a screw or bayonet lid's).
+    // The bottom is the body's own, seen from above as deep as the tray, so the same box stacks on this one.
+    const stackTray = (own: CrossSection, depth: number) => {
+      // A screw lid's flush base makes the body's bottom as wide as the cap, which never leaves a rim round the tray.
+      if (screw?.flush) return opening;
+      const lowest = box.min[2];
+      // A stackable foot, as low as the shortest one goes, lies inside the opening: its flare above must not widen the tray.
+      const foot = keep(created, up.slice(Math.min(lowest + SHELL_STACK_MIN_HEIGHT - 0.05, top - 0.05)));
+      if (keep(created, filled(runtime, foot, created).subtract(filled(runtime, opening, created))).area() < 0.01) return opening;
+      // The slices reach down the tray's whole depth, a box standing on the plate goes in that far.
+      const steps = Math.max(3, Math.ceil(depth));
+      const heights = [0.05, ...Array.from({ length: steps - 1 }, (_, index) => (depth * (index + 1)) / steps), depth - 0.05].map((rise) => Math.min(lowest + rise, top - 0.05));
+      const bottom = heights.reduce<CrossSection | null>((sum, z) => {
+        const here = filled(runtime, keep(created, up.slice(z)), created);
+        return sum ? keep(created, sum.add(here)) : here;
+      }, null);
+      // An opening right through the body is taken out of `opening`, not out of the foot: compared with it filled.
+      if (!bottom || keep(created, bottom.subtract(filled(runtime, opening, created))).area() < 0.01) return opening;
+      const tray = keep(created, keep(created, bottom.offset(options.gap, "Round", 2, 48)).add(opening));
+      // Checked a little short of the rim, so a rim of exactly STACK_TRAY_MIN_RIM passes whatever rounding the lid's own
+      // outline got on its way through the solid.
+      return keep(created, keep(created, tray.offset(STACK_TRAY_MIN_RIM - 0.05, "Round", 2, 48)).subtract(own)).area() < 0.01 ? tray : opening;
+    };
     const parts: ManifoldSolid[] = [];
     // The rim's inside and outside, for a cap and both.
     const inner = keep(created, outline.offset(options.gap, "Round", 2, 48));
     const outer = keep(created, outline.offset(options.gap + options.wall, "Round", 2, 48));
     // A screw lid: the cap, and the thread for the body beside it; a screw-in lid: the plate with its plug, and the thread
     // for the body's opening; a bayonet lid: the cap, and the lugs for the body; a slide-in lid: the lid, and the cut for the body.
-    let screw: { plan: ScrewPlan; thread: ManifoldSolid | null } | null = null;
+    let screw: { plan: ScrewPlan; thread: ManifoldSolid | null; flush: boolean } | null = null;
     let screwIn: { plan: ScrewInPlan; thread: ManifoldSolid } | null = null;
     let bayonet: { plan: BayonetPlan; lugs: ManifoldSolid } | null = null;
     let slide: { plan: SlidePlan; cuts: ManifoldSolid; bumps: number } | null = null;
@@ -3094,25 +4723,115 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       const around = filled(runtime, cut, created);
       return { outline: around.toPolygons() as Point[][], opening: keep(created, around.subtract(cut)).toPolygons() as Point[][] };
     };
+    /**
+     * Where the body's walls lean within the lip's or the rim's reach (issue #1868): a pot that narrows towards its foot, a
+     * tapered capsule. Cut every LEAN_STEP from the rim down to `depth` below the top, and at the height of the click
+     * bumps: `free` is what of the opening is open at that height and at every one above it, so what goes down into it
+     * from above; `clear` the outline with all those above it, what a rim must go round on its way down. `open` and
+     * `outline` are the opening and the outline at that height alone. `lip` says that the opening narrows by more than
+     * LEAN_MIN on the way down, `rim` that the outline widens by as much; null where neither does, and the lip and the rim
+     * are upright as before. An opening that widens below the rim leaves the lip upright: one that followed it could
+     * not be pushed in.
+     */
+    const leaningWalls = () => {
+      const low = top - options.depth;
+      const steps = Math.max(1, Math.min(LEAN_MAX_STEPS, Math.ceil((rim - low) / LEAN_STEP)));
+      const heights = Array.from({ length: steps }, (_, index) => rim - ((rim - low) * (index + 1)) / steps);
+      const middle = top - options.depth / 2;
+      if (middle < rim - 1e-6 && heights.every((z) => Math.abs(z - middle) > 1e-6)) heights.push(middle);
+      heights.sort((a, b) => b - a);
+      const levels = [{ z: rim, free: opening, clear: outline, open: opening, outline }];
+      for (const z of heights) {
+        const cut = keep(created, up.slice(z));
+        const around = filled(runtime, cut, created);
+        const open = keep(created, around.subtract(cut));
+        const above = levels[levels.length - 1];
+        levels.push({ z, free: keep(created, above.free.intersect(open)), clear: keep(created, above.clear.add(around)), open, outline: around });
+      }
+      const lowest = levels[levels.length - 1];
+      // Only what this lid has counts: a plug has no rim, a cap no lip.
+      const lip = options.type !== "cap" && hasOpening && keep(created, opening.subtract(keep(created, lowest.free.offset(LEAN_MIN, "Round", 2, 48)))).area() > 1e-3;
+      const rimLeans = options.type !== "plug" && keep(created, lowest.clear.subtract(keep(created, outline.offset(LEAN_MIN, "Round", 2, 48)))).area() > 1e-3;
+      return lip || rimLeans ? { levels, lip, rim: rimLeans } : null;
+    };
+    let lean: ReturnType<typeof leaningWalls> = null;
+    /**
+     * A solid through `sections`, from the rim down (`leaningWalls`), and upright from the rim to the top: between two
+     * heights the hull of the two sections where both are convex, so a leaning wall comes out flat; otherwise the lower
+     * one, in steps as fine as the heights are apart. It ends where a section is too small to count. As a `hole`, to cut
+     * out of such a solid, it reaches below the lowest height as well. Null where there is nothing at the rim.
+     */
+    const lofted = (sections: { z: number; area: CrossSection }[], hole: boolean) => {
+      if (sections[0].area.area() < MIN_OPENING_AREA) return null;
+      const pieces: ManifoldSolid[] = [prism(sections[0].area, sections[0].z, top)];
+      let reached = sections[0];
+      for (let index = 1; index < sections.length; index += 1) {
+        const upper = sections[index - 1];
+        const lower = sections[index];
+        if (lower.area.area() < MIN_OPENING_AREA) break;
+        // A ledge is no leaning wall (a filling below the rim with a pocket in it): where one section reaches further
+        // than a wall leaning LEAN_MAX_SLOPE would between the two heights, the lower one goes straight up to the upper.
+        const reach = LEAN_MAX_SLOPE * (upper.z - lower.z) + LEAN_MIN;
+        const within = (inner: CrossSection, outer: CrossSection) => keep(created, inner.subtract(keep(created, outer.offset(reach, "Round", 2, 48)))).area() < 1e-3;
+        pieces.push(convex(lower.area) && convex(upper.area) && within(upper.area, lower.area) && within(lower.area, upper.area)
+          ? keep(created, runtime.Manifold.hull([prism(lower.area, lower.z, lower.z + 0.001), prism(upper.area, upper.z - 0.001, upper.z)]))
+          : prism(lower.area, lower.z, upper.z));
+        reached = lower;
+      }
+      if (hole && reached === sections[sections.length - 1]) pieces.push(prism(reached.area, reached.z - 1, reached.z + 0.001));
+      return keep(created, runtime.Manifold.union(pieces));
+    };
+    /**
+     * The lip's walls seen at each step of `heights` (the rim down, `leaningWalls`): what stands there without anything under
+     * it one step up - more than a leaning wall reaches (LEAN_MAX_SLOPE) from what stands there - is carried up to the lip's
+     * top in a column, so it prints from the plate and not in the air. A wall that leans stays as it is, being within reach.
+     */
+    const raiseHangingRibs = (shell: ManifoldSolid, heights: number[]) => {
+      if (heights.length < 2 || top - rim < 1e-3) return shell;
+      let aboveZ = (rim + top) / 2;
+      let above = keep(created, shell.slice(aboveZ));
+      const columns: ManifoldSolid[] = [];
+      for (let index = 1; index < heights.length; index += 1) {
+        const hereZ = (heights[index - 1] + heights[index]) / 2;
+        const here = keep(created, shell.slice(hereZ));
+        // A leaning wall reaches LEAN_MAX_SLOPE times the height between the two sections. Where the opening splits (a
+        // divider) or is not convex, `lofted` makes steps of the lower level instead of a hull, so a section lies at its
+        // level and not in the middle of its interval: the distance is the largest of the three that can be meant.
+        const reach = LEAN_MAX_SLOPE * Math.max(aboveZ - hereZ, aboveZ - heights[index], heights[index - 1] - heights[index]) + LEAN_MIN;
+        const hanging = keep(created, here.subtract(keep(created, above.offset(reach, "Round", 2, 48))));
+        // Grown back over the rib where it comes within reach of the wall above, so the column has no step at its ends.
+        if (hanging.area() > MIN_HANGING_RIB_AREA) columns.push(prism(keep(created, keep(created, hanging.offset(reach, "Round", 2, 48)).intersect(here)), heights[index], top));
+        above = here;
+        aboveZ = hereZ;
+      }
+      return columns.length ? keep(created, runtime.Manifold.union([shell, ...columns])) : shell;
+    };
     if (options.type === "screw") {
       const plan = screwPlan(sliceAt, options, top, box.min[2], rim);
       if ("error" in plan) return { error: plan.error };
       const solids = screwSolids(runtime, plan, options, top, created);
       parts.push(capWithTopEdge(runtime, solids.cap, plan.centre, plan.capRadius, top + options.thickness, options, created));
-      screw = { plan, thread: solids.thread };
+      // A flush base is for the body as the thread is: the two are handed on as one solid. A standard's cap made alone
+      // leaves the body as it is, so it gets none.
+      const base = options.flushBase && solids.thread ? flushBaseSolid(runtime, up, plan, options, box.min[2], created) : null;
+      screw = { plan, thread: base && solids.thread ? keep(created, solids.thread.add(base)) : solids.thread, flush: base !== null };
     } else if (options.type === "screwIn") {
       const plan = screwInPlan(sliceAt, options, top, box.min[2], rim);
       if ("error" in plan) return { error: plan.error };
       const solids = screwInSolids(runtime, plan, options, top, created);
       parts.push(solids.lid);
       screwIn = { plan, thread: solids.thread };
+      // An opening right through the body is cut through the lid only inside the plug: one that reaches into the plug's
+      // wall or its thread (a tube narrower lower down) would cut them away. Open through, only inside the ring's hole.
+      const clear = options.openThrough ? plan.holeRadius : plan.plugRadius - plan.depth - SCREW_MIN_WALL;
+      if (through && (through.area.toPolygons() as Point[][]).some((ring) => ring.some(([x, y]) => Math.hypot(x - plan.centre[0], y - plan.centre[1]) > clear + 1e-6))) through = null;
     } else if (options.type === "bayonet") {
       const plan = bayonetPlan(sliceAt, options, top, box.min[2], rim);
       if ("error" in plan) return { error: plan.error };
       const solids = bayonetSolids(runtime, plan, options, top, created);
       parts.push(capWithTopEdge(runtime, solids.cap, plan.centre, plan.capRadius, top + options.thickness, options, created));
       bayonet = { plan, lugs: solids.lugs };
-    } else if (options.type === "slide") {
+    } else if (lidSlides(options)) {
       // Worked out with the box turned back square, if it stands turned on the plate (`slideBoxTurn`), and the wall it
       // slides in through at the front, then turned back: the side's turn to the back and half a turn more, and the box's.
       const boxTurn = slideBoxTurn(sliceAt(rim).opening);
@@ -3122,25 +4841,53 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
         const level = sliceAt(z);
         return { outline: square(level.outline), opening: square(level.opening) };
       };
-      const plan = slidePlan(turnedSlice, options, top, rim);
+      const plan = options.type === "slideOver" ? slideOverPlan(turnedSlice, options, top, rim, box.min[2]) : slidePlan(turnedSlice, options, top, rim);
       if ("error" in plan) return { error: plan.error };
-      const solids = slideSolids(runtime, plan, options, top, created);
+      const solids = options.type === "slideOver" ? slideOverSolids(runtime, plan, options, top, created) : slideSolids(runtime, plan, options, top, created);
       if ("error" in solids) return { error: solids.error };
       const back = (solid: ManifoldSolid) => (slideTurn || boxTurn ? keep(created, solid.rotate([0, 0, boxTurn - slideTurn])) : solid);
       parts.push(back(solids.lid));
       slide = { plan, cuts: back(solids.cuts), bumps: solids.bumps };
     } else if (options.type === "flat") {
       parts.push(prism(outline, top, top + options.thickness));
+    } else if (stackTop && options.type === "plug") {
+      const lip = keep(created, opening.offset(-options.gap, "Round", 2, 48));
+      parts.push(stackFoot(lip));
+      parts.push(slope(lip, top, outline, top + flareHeight));
+      parts.push(prism(outline, top + flareHeight, top + flareHeight + options.thickness));
+      parts.push(prism(keep(created, outline.subtract(stackTray(outline, lidTop - (top + flareHeight + options.thickness)))), top + flareHeight + options.thickness - 0.01, lidTop));
     } else {
       parts.push(prism(options.type === "plug" ? outline : outer, top, top + options.thickness));
+      lean = leaningWalls();
       if (options.type !== "cap") {
         const lip = keep(created, opening.offset(-options.gap, "Round", 2, 48));
         if (lip.area() < MIN_OPENING_AREA) return { error: { code: "tooSmall" } };
-        const inside = keep(created, opening.offset(-(options.gap + options.wall), "Round", 2, 48));
-        const ring = inside.area() >= MIN_OPENING_AREA ? keep(created, lip.subtract(inside)) : lip;
-        parts.push(prism(ring, top - options.depth, top));
+        if (lean?.lip) {
+          // The opening narrows below the rim: the lip follows it, the gap from the wall at every height.
+          const hollow = lofted(lean.levels.map(({ z, free }) => ({ z, area: keep(created, free.offset(-(options.gap + options.wall), "Round", 2, 48)) })), true);
+          const whole = lofted(lean.levels.map(({ z, free }) => ({ z, area: keep(created, free.offset(-options.gap, "Round", 2, 48)) })), false);
+          if (!whole) return { error: { code: "tooSmall" } };
+          const shell = hollow ? keep(created, whole.subtract(hollow)) : whole;
+          // What does not reach up to the plate would hang loose (a ring down in a pocket, below a ledge): left out.
+          const held = shell.decompose().map((piece) => keep(created, piece)).filter((piece) => piece.boundingBox().max[2] >= top - 1e-6);
+          if (!held.length) return { error: { code: "tooSmall" } };
+          const heldShell = held.length === 1 ? held[0] : keep(created, runtime.Manifold.union(held));
+          // A divider lowered below the rim leaves guide ribs that begin only where it does: standing on the lip at their
+          // ends and in the air over the plate between them (Issue #2682). Raised to the plate, they print from it.
+          parts.push(raiseHangingRibs(heldShell, lean.levels.map((level) => level.z)));
+        } else {
+          const inside = keep(created, opening.offset(-(options.gap + options.wall), "Round", 2, 48));
+          const ring = inside.area() >= MIN_OPENING_AREA ? keep(created, lip.subtract(inside)) : lip;
+          parts.push(prism(ring, top - options.depth, top));
+        }
       }
-      if (options.type !== "plug") parts.push(prism(keep(created, outer.subtract(inner)), top - options.depth, top));
+      if (options.type !== "plug") {
+        const around = lean?.rim ? lofted(lean.levels.map(({ z, clear }) => ({ z, area: keep(created, clear.offset(options.gap + options.wall, "Round", 2, 48)) })), false) : null;
+        const room = lean?.rim ? lofted(lean.levels.map(({ z, clear }) => ({ z, area: keep(created, clear.offset(options.gap, "Round", 2, 48)) })), true) : null;
+        // The body widens below the rim: the cap's rim follows it, the gap from the wall at every height.
+        if (around && room) parts.push(keep(created, around.subtract(room)));
+        else parts.push(prism(keep(created, outer.subtract(inner)), top - options.depth, top));
+      }
     }
     // A tether: the collar and the bead its ring sits between are joined to the cap; the bead for the body comes with it.
     let tether: { plan: TetherPlan; bead: ManifoldSolid; part: ManifoldSolid } | null = null;
@@ -3153,6 +4900,30 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       tether = { plan, bead: solids.bead, part: solids.part };
     }
     let made = parts.length === 1 ? parts[0] : keep(created, runtime.Manifold.union(parts));
+    // A stacking top on any other lid that prints upright: a solid foot in the opening under a cap (so its plate does not
+    // hang over the opening as it prints; only the groove over the body's wall is bridged), and on the plate a rim round
+    // a tray as large as the opening, the lid's own top outline outside.
+    if (stackTop && options.type !== "plug") {
+      const plateTop = top + options.thickness;
+      if (options.type !== "flat") {
+        // Down to the lid's lowest point, a cap's rim's (a screw cap's reaches as far as its thread): the foot and the rim
+        // both stand on the plate as the lid prints upright, nothing over thin air.
+        // A screw or bayonet cap's rim is as deep as its plan makes it, not `depth` (kept from another type, not shown for
+        // these): its own lowest point.
+        const turnedRim = options.type === "screw" || options.type === "bayonet";
+        const footBottom = turnedRim ? made.boundingBox().min[2] : Math.min(top - options.depth, made.boundingBox().min[2]);
+        // As deep as the opening stays as wide: cut at the foot's bottom too.
+        const cutLow = keep(created, up.slice(footBottom + 0.01));
+        const lower = keep(created, filled(runtime, cutLow, created).subtract(cutLow));
+        const low = lower.area() >= MIN_OPENING_AREA ? lower : null;
+        const area = keep(created, opening.offset(-options.gap, "Round", 2, 48));
+        const foot = low ? keep(created, area.intersect(keep(created, low.offset(-options.gap, "Round", 2, 48)))) : area;
+        if (foot.area() < MIN_OPENING_AREA) return { error: { code: "tooSmall" } };
+        made = keep(created, made.add(stackFoot(foot, footBottom)));
+      }
+      const own = filled(runtime, keep(created, made.slice(plateTop - 0.05)), created);
+      made = keep(created, made.add(prism(keep(created, own.subtract(stackTray(own, lidTop - plateTop))), plateTop - 0.01, lidTop)));
+    }
     // A flip-top: the opening and the flap's room cut out of the cap's plate, the flap and its hinge put in.
     let flipTop: FlipTopPlan | null = null;
     const capPlan = screw?.plan ?? bayonet?.plan;
@@ -3264,8 +5035,8 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
         // standing on a corner so its top is a point at 45 degrees, as the teardrop's (which lies within it), and it prints
         // without droop; its corners are cut flat where they would leave less than TEARDROP_WALL of the knuckle, as the
         // teardrop's point is. The body's square is as tight round the pin as its round holes, so the pin goes in through it
-        // before the plugs; each plug is that square HINGE_PIN_GRIP smaller all round (as thick as a piece of filament, a
-        // little thicker for a printed pin's roomier hole), so it sits tight and cannot turn, and its outer end is cut to the
+        // before the plugs; each plug is that square HINGE_PIN_GRIP smaller all round (a little thicker than a piece of
+        // filament, more so for a printed pin's roomier hole), so it sits tight and cannot turn, and its outer end is cut to the
         // body's outline, flush with it.
         const squareAlong = (from: number, to: number, half: number, corner: number) => {
           const square = keep(created, keep(created, runtime.CrossSection.square([2 * half, 2 * half], true)).rotate(45));
@@ -3280,6 +5051,19 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
           plugPieces.push(keep(created, squareAlong(from, to, plugHalf, corner - HINGE_PIN_GRIP).intersect(outlineColumn)));
         }
         knuckleHoles = keep(created, bodyHole.add(unturned(pockets)));
+      }
+      // The wall's filling: the opening behind the knuckles' depth, straight down to the floor and no further out than
+      // the body's hull. It follows rounded inner corners, and the lid's knuckles get their slots in it as in the wall.
+      if (wallFillFace !== null) {
+        const turnedRoom = keep(created, opening.rotate(turn));
+        const bounds = turnedRoom.bounds();
+        if (bounds.max[1] > wallFillFace + 0.01) {
+          const behindFace = keep(created, keep(created, runtime.CrossSection.square([bounds.max[0] - bounds.min[0] + 2, bounds.max[1] - wallFillFace + 1])).translate([bounds.min[0] - 1, wallFillFace]));
+          // A hair into the wall all round, so the filling and the wall join instead of only touching.
+          const room = keep(created, keep(created, turnedRoom.offset(WALL_FILL_OVERLAP, "Miter")).intersect(behindFace));
+          const column = prism(room, box.min[2] + WALL_FILL_OVERLAP, top);
+          bodyPieces.push(keep(created, column.intersect(keep(created, keep(created, up.hull()).rotate([0, 0, turn])))));
+        }
       }
       bodyKnuckles = keep(created, unturned(unionOf(bodyPieces)).subtract(knuckleHoles));
       // The pin's hole runs through the wall too, where the knuckles reach into it: as tight, for these cuts are grouped
@@ -3311,24 +5095,46 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       const lidPieces: ManifoldSolid[] = [];
       const bodyPieces: ManifoldSolid[] = [];
       const stripTop = Math.min(plan.axisZ, top - options.hingeGap);
+      // As tall as the lid: its plate's, or with a stacking top up to the tray's rim.
+      const lidThickness = lidTop - top;
+      // With a stacking top the axis is high over the rim: the body's knuckles are then grown out of the back wall as far
+      // below the rim as twice the axis is above it, so each stands on the wall with a broad, strong root (a strip just under
+      // the rim left the arm over the rim about a millimetre thick, which breaks off).
+      const stripLow = stackTop
+        ? Math.max(box.min[2] + 0.4, Math.min(plan.low, top - 2 * (plan.axisZ - top)))
+        : Math.min(plan.low, stripTop - 1);
       // On a round side the wall falls away from the hinge's line: the lid's web reaches in to its plate's edge, and
       // under each of the body's knuckles a block reaches in to the wall, its underside on the same 45 degree slope.
       const webReach = plan.curved ? plan.reach : 0.3;
-      const blockLow = Math.max(box.min[2] + 0.4, plan.low - plan.reach);
+      const blockLow = Math.max(box.min[2] + 0.4, stripLow - plan.reach);
       plan.segments.forEach(([from, to], index) => {
         const round = along(from, to, plan.radius, plan.axisY, plan.axisZ);
         if (index % 2) {
-          const web = keep(created, keep(created, runtime.Manifold.cube([to - from, plan.axisY - plan.backY + webReach, options.thickness])).translate([from, plan.backY - webReach, top]));
-          lidPieces.push(round, web);
+          if (options.type === "cap") {
+            // A cap's knuckle (Discussion #1220): a fin behind its rim from the axis up to the plate's top, its outer face
+            // straight up and its inner face sloping in to the rim, so it prints on the plate without support as the cap
+            // lies turned over. On a round side it reaches in to the rim; what would reach into the body is taken off below.
+            const rimBottom = top - options.depth;
+            const rimOut = plan.backY + options.gap + options.wall;
+            const fin = keep(created, keep(created, runtime.Manifold.cube([to - from, plan.axisY + plan.radius - (rimOut - webReach), lidTop - rimBottom])).translate([from, rimOut - webReach, rimBottom]));
+            lidPieces.push(keep(created, runtime.Manifold.hull([round, fin])));
+          } else if (stackTop) {
+            // Printed upright: the knuckle on a 45 degree slope from the lid's back face above the flare.
+            const strip = keep(created, keep(created, runtime.Manifold.cube([to - from, webReach, lidTop - top - flareHeight])).translate([from, plan.backY - webReach, top + flareHeight]));
+            lidPieces.push(keep(created, runtime.Manifold.hull([round, strip])));
+          } else {
+            const web = keep(created, keep(created, runtime.Manifold.cube([to - from, plan.axisY - plan.backY + webReach, options.thickness])).translate([from, plan.backY - webReach, top]));
+            lidPieces.push(round, web);
+          }
         } else {
           if (plan.curved) {
-            const block = acrossAlong(from, to, [[plan.backY - plan.reach, blockLow], [plan.backY, plan.low], [plan.backY, stripTop], [plan.backY - plan.reach, stripTop]]);
+            const block = acrossAlong(from, to, [[plan.backY - plan.reach, blockLow], [plan.backY, stripLow], [plan.backY, stripTop], [plan.backY - plan.reach, stripTop]]);
             if (block) bodyPieces.push(block);
           }
-          const strip = keep(created, keep(created, runtime.Manifold.cube([to - from, 0.4, stripTop - plan.low])).translate([from, plan.backY - 0.4, plan.low]));
+          const strip = keep(created, keep(created, runtime.Manifold.cube([to - from, 0.4, stripTop - stripLow])).translate([from, plan.backY - 0.4, stripLow]));
           // The hull rises steeply from the strip to the knuckle, close past the plate's back edge: what lies within
           // the gap behind the back and above the gap below the plate is taken off, so the gap is kept there too.
-          const clear = keep(created, keep(created, runtime.Manifold.cube([to - from + 2, options.hingeGap + 1, options.thickness + options.hingeGap + 2 * plan.radius])).translate([from - 1, plan.backY - 1, top - options.hingeGap]));
+          const clear = keep(created, keep(created, runtime.Manifold.cube([to - from + 2, options.hingeGap + 1, lidThickness + options.hingeGap + 2 * plan.radius])).translate([from - 1, plan.backY - 1, top - options.hingeGap]));
           bodyPieces.push(keep(created, keep(created, runtime.Manifold.hull([round, strip])).subtract(clear)));
         }
       });
@@ -3336,11 +5142,641 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       // point faces the lid's inside. The pin turns in the lid's round part, with its play; in the body's it sits tight
       // (#1220). The body's point is the lower for its smaller round, so it keeps more than TEARDROP_WALL above it.
       const holeFor = (radius: number, tip: 1 | -1) => unturned(options.hingeTeardrop ? teardropAlong(plan.start - 1, plan.end + 1, radius, tip, plan.radius - TEARDROP_WALL, plan.axisY, plan.axisZ) : along(plan.start - 1, plan.end + 1, radius, plan.axisY, plan.axisZ));
-      made = keep(created, keep(created, made.add(unturned(keep(created, runtime.Manifold.union(lidPieces))))).subtract(holeFor(plan.lidHole, -1)));
+      // With a stacking top the lid prints upright too, so its point faces up as well.
+      let lidKnuckles = unturned(keep(created, runtime.Manifold.union(lidPieces)));
+      // A cap's knuckles are kept out of the room inside its rim, where the body goes.
+      if (options.type === "cap") lidKnuckles = keep(created, lidKnuckles.subtract(prism(inner, box.min[2] - 1, top)));
+      made = keep(created, keep(created, made.add(lidKnuckles)).subtract(holeFor(plan.lidHole, stackTop ? 1 : -1)));
+      if (options.type === "cap") {
+        // As a cap swings up, its rim in front moves in towards the body until it has risen past the body's top: what the
+        // body's top sweeps through, seen from the cap, is taken off the inside of the rim, a little at its lower edge in
+        // front (more for a deep rim on a short body), so the cap opens without catching (Discussion #1220).
+        const band = keep(created, up.intersect(keep(created, keep(created, runtime.Manifold.cube([box.max[0] - box.min[0] + 2, box.max[1] - box.min[1] + 2, options.depth + 1])).translate([box.min[0] - 1, box.min[1] - 1, top - options.depth - 1]))));
+        const there = keep(created, keep(created, turn ? keep(created, band.rotate([0, 0, turn])) : band).translate([0, -plan.axisY, -plan.axisZ]));
+        const swept: ManifoldSolid[] = [];
+        for (let angle = 1; angle <= CAP_HINGE_SWEEP; angle += 1) {
+          swept.push(unturned(keep(created, keep(created, there.rotate([angle, 0, 0])).translate([0, plan.axisY, plan.axisZ]))));
+        }
+        made = keep(created, made.subtract(keep(created, runtime.Manifold.union(swept))));
+      }
+      if (snap) {
+        // A snap-in hinge (Discussion #1969): each of the lid's knuckles is a clip, open towards the back (+y) through a
+        // slot a little narrower than the pin, with a 45 degree lead-in where it leaves the knuckle. Turned up to stand
+        // upright the slot points down: the lid is set onto the pin from above and pressed until it clicks, and when it
+        // is closed it does not lift off. The slot reaches past the knuckle's ends by half the gap, so no face lies flush.
+        const half = Math.max(HINGE_SNAP_MIN_OPENING, options.hingePin - HINGE_SNAP_GRIP) / 2;
+        const outer = plan.axisY + plan.radius + 0.05;
+        const leadFrom = plan.axisY + Math.sqrt(Math.max(0, plan.radius ** 2 - half ** 2)) - HINGE_SNAP_LEAD_IN;
+        const flare = outer - leadFrom;
+        const slot: [number, number][] = [
+          [plan.axisY, plan.axisZ - half], [leadFrom, plan.axisZ - half], [outer, plan.axisZ - half - flare],
+          [outer, plan.axisZ + half + flare], [leadFrom, plan.axisZ + half], [plan.axisY, plan.axisZ + half],
+        ];
+        const slots = plan.segments
+          .filter((_, index) => index % 2)
+          .map(([from, to]) => acrossAlong(from - options.hingeGap / 2, to + options.hingeGap / 2, slot))
+          .filter((solid): solid is ManifoldSolid => solid !== null);
+        if (slots.length) made = keep(created, made.subtract(unturned(unionOf(slots))));
+      }
       let knuckleBody = unturned(keep(created, runtime.Manifold.union(bodyPieces)));
       // A block reaching in past a thin round wall is kept out of the opening.
       if (plan.curved) knuckleBody = keep(created, knuckleBody.subtract(keep(created, keep(created, opening.extrude(top - box.min[2] + 2)).translate([0, 0, box.min[2] - 1]))));
-      bodyKnuckles = keep(created, knuckleBody.subtract(holeFor(plan.bodyHole, 1)));
+      // With a snap-in hinge the pin is the body's, round, from its first knuckle to its last: printed upright, it spans
+      // the lid's knuckles as a short bridge. Otherwise the body's knuckles take the pin tight.
+      bodyKnuckles = snap
+        ? keep(created, knuckleBody.add(unturned(along(plan.start, plan.end, options.hingePin / 2, plan.axisY, plan.axisZ))))
+        : keep(created, knuckleBody.subtract(holeFor(plan.bodyHole, 1)));
+    }
+    // The latches, on the side the lid opens at (and the back without a hinge), each worked out with its side turned to the
+    // front (least y), the wall facing -y, and turned back after. The body's cheeks stand out of its wall below the rim,
+    // their round ends about the pin and their undersides sloping in to the wall at 45 degrees, so it prints upright
+    // without support; the lid's hang from a nose at its plate's edge, clear of the body's wall, and rise from the plate as
+    // the lid is printed turned over. The two pins are `spacing` apart, the lid's as high as the clip's socket allows.
+    let latchBody: ManifoldSolid | null = null;
+    let latchMeasures: LidLatchMeasures | null = null;
+    // Clips printed in place on the lid's pins (Discussion #2047), as the lid closes.
+    let clipsInPlace: ManifoldSolid | null = null;
+    let latchCount = 0;
+    // Slide latches (Discussion #1587), worked out in the same turned frame, `out` measured from the wall's face outward:
+    // - the lid gets a nose in front of the wall, hanging from its plate, with a pocket in its front that is closed below
+    //   at the left and open below further right;
+    // - the body a rail below the nose with a dovetail slot along the wall, closed at the left end, open at the right one,
+    //   its underside sloping to the wall at 45 degrees, and a small bump above and below the slot near the open end that
+    //   keeps the slider in;
+    // - the slider, printed flat beside the lid and slid into the rail from the right: a plate in front of rail and nose,
+    //   a dovetail key behind it in the slot, a tongue at the top that goes into the nose's pocket when it is slid left
+    //   (the lid is held) and comes out under the open part when slid right (the lid is free), grip ribs, and on its front
+    //   an arrow pointing right, the way it opens, under the label the editor cuts in.
+    let sliderSolid: ManifoldSolid | null = null;
+    const sliderLabelSpots: { point: [number, number, number]; width: number; height: number }[] = [];
+    let sliderMeasures: { width: number; travel: number; play: number } | null = null;
+    // Barrel bolts (Discussion #1587), as on a door, in the same turned frame (`out` from the wall's face outward): a tube
+    // along the wall just below the rim, its bore a teardrop pointing up and its underside sloping to the wall at 45
+    // degrees, and the bolt in it printed in place, its knob standing up through a slot in the tube's top. Slid right by
+    // `boltTravel` its end goes into a keeper hanging from the lid's plate in front of the wall, and the lid is held; at
+    // either end of the slot the knob tips forward into a notch and keeps the bolt there. The bolts stay where they print,
+    // a body of their own; the label stands raised on the wall below the tube under the knob's open place.
+    let boltSolid: ManifoldSolid | null = null;
+    const boltLabelSpots: { point: [number, number, number]; normal: [number, number, number]; height: number }[] = [];
+    if (options.latches > 0 && options.latchStyle === "bolt") {
+      const rb = options.boltDiameter / 2;
+      const g = options.boltPlay;
+      const travel = options.boltTravel + 2;
+      const rt = lidBoltTubeRadius(options.boltDiameter, g);
+      const axisOut = rt - 0.4;
+      const zc = top - g - rt;
+      const knobW = 3;
+      // The knob's slot is at least as wide as the bore's flat roof, so no ledge of it is left hanging along the slot.
+      const boreTip = lidBoltTearTip(rb + g, rt, true);
+      const knobT = Math.max(Math.min(3, rb), 2 * (boreTip.halfWidth - g));
+      const knobUp = 4;
+      const boltLength = Math.max(18, travel + knobW + 10);
+      const tubeLength = boltLength + 1;
+      const keeperLength = travel + 1;
+      const span = tubeLength + 0.6 + keeperLength;
+      // The tube's underside: a keel pointing down at 45 degrees under the tube, and from it a 45 degree slope to the wall
+      // down to here, so nothing of it hangs flatter than that.
+      const lowest = zc - rt * Math.SQRT2 - axisOut;
+      const zb = box.min[2];
+      if (lowest < zb) return { error: { code: "latchBodyLow", height: Math.ceil((top - lowest + 1) * 2) / 2 } };
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const lidPieces: ManifoldSolid[] = [];
+      const boltPieces: ManifoldSolid[] = [];
+      const cube = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => keep(created, keep(created, runtime.Manifold.cube([Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0)])).translate([Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)]));
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, span + 2, lidLatchMargin(sides, span + 2));
+        if (!places) return { error: { code: "latchSideShort" } };
+        const front = places.front;
+        const ay = front - axisOut;
+        // A round rod along x from x0 to x1 about the tube's axis; with `tear`, a 45 degree roof over it (under it when
+        // negative). Given `outer`, the outside that far from the axis, the roof is cut off flat where it would leave
+        // less than LID_BOLT_TEAR_WALL of wall: its tip went through the tube's top at a large bolt (#2438).
+        const rod = (x0: number, x1: number, radius: number, tear = 0, outer = Infinity, roundOutside = false) => {
+          const round = keep(created, keep(created, keep(created, runtime.Manifold.cylinder(x1 - x0, radius, radius, HINGE_SIDES * 2)).rotate([0, 90, 0])).translate([x0, ay, zc]));
+          if (!tear) return round;
+          const { height, halfWidth } = lidBoltTearTip(radius, outer, roundOutside);
+          const w = Math.max(0.01, halfWidth);
+          const z = zc + tear * height;
+          // Kept inside the tip's height, so neither the wall over it nor a keel's slope loses its hundredth.
+          const tip = cube(x0, ay - w, tear > 0 ? z - 0.02 : z, x1, ay + w, tear > 0 ? z : z + 0.02);
+          return keep(created, runtime.Manifold.hull([round, tip]));
+        };
+        const aboutAxis = (solid: ManifoldSolid, degrees: number) => keep(created, keep(created, keep(created, solid.translate([0, -ay, -zc])).rotate([degrees, 0, 0])).translate([0, ay, zc]));
+        const sideBody: ManifoldSolid[] = [];
+        const sideLid: ManifoldSolid[] = [];
+        const sideBolt: ManifoldSolid[] = [];
+        for (const m of places.places) {
+          const xa = m - span / 2;
+          const xb = xa + tubeLength;
+          // The tube and the web to the wall under it, sloping at 45 degrees; the bore, and the slot for the knob with a
+          // notch at each end the knob tips forward into.
+          let tube = keep(created, runtime.Manifold.hull([rod(xa, xb, rt, -1), cube(xa, front - 0.01, lowest, xb, front + 0.4, zc + rt)]));
+          tube = keep(created, tube.subtract(rod(xa - 1, xb + 1, rb + g, 1, rt, true)));
+          const knobOpen = xa + 4;
+          const slot = cube(knobOpen - g, ay - knobT / 2 - g, zc, knobOpen + knobW + travel + g, ay + knobT / 2 + g, zc + rt + 1);
+          tube = keep(created, tube.subtract(slot));
+          for (const at of [knobOpen, knobOpen + travel]) {
+            const band = cube(at - g, ay - knobT / 2 - g, zc, at + knobW + g, ay + knobT / 2 + g, zc + rt + 1);
+            tube = keep(created, tube.subtract(keep(created, runtime.Manifold.union(Array.from({ length: 15 }, (_, step) => aboutAxis(band, (step + 1) * 5))))));
+          }
+          sideBody.push(tube);
+          // The bolt, where it is open, with its knob standing up through the slot.
+          sideBolt.push(keep(created, rod(xa, xa + boltLength, rb).add(cube(knobOpen, ay - knobT / 2, zc + rb - 0.5, knobOpen + knobW, ay + knobT / 2, zc + rt + knobUp))));
+          // The keeper beside the tube's right end, hanging from the lid's plate in front of the wall to below the tube, its
+          // hole a teardrop pointing down (up as the lid prints turned over), its mouth widened to lead the bolt in.
+          const k0 = xb + 0.6;
+          const k1 = k0 + keeperLength;
+          let keeper = keep(created, cube(k0, ay - rt, zc - rt, k1, front - g, top + options.thickness).add(cube(k0, ay - rt, top, k1, front + 1, top + options.thickness)));
+          keeper = keep(created, keeper.subtract(rod(k0 - 1, k1 + 1, rb + 0.4, -1, rt)));
+          // The mouth widens by the play only, so it does not eat into the keeper's wall round the hole (#2438).
+          const lead = g + 0.01;
+          keeper = keep(created, keeper.subtract(keep(created, keep(created, keep(created, runtime.Manifold.cylinder(lead, rb + 0.4 + lead, rb + 0.4, HINGE_SIDES * 2)).rotate([0, 90, 0])).translate([k0 - 0.01, ay, zc]))));
+          sideLid.push(keeper);
+          // The label's right end on the wall under the tube's slope, below the knob's open place.
+          const labelZ = lowest - 3.5;
+          if (labelZ - 3 > zb + 0.5) {
+            const back = (point: [number, number, number]): [number, number, number] => {
+              const a = (-sideTurn * Math.PI) / 180;
+              return [point[0] * Math.cos(a) - point[1] * Math.sin(a), point[0] * Math.sin(a) + point[1] * Math.cos(a), point[2]];
+            };
+            const spot = back([knobOpen + knobW + 6, front, labelZ]);
+            const normal = back([0, -1, 0]);
+            boltLabelSpots.push({ point: [spot[0], spot[2], -spot[1]], normal: [normal[0], normal[2], -normal[1]], height: 5 });
+          }
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        lidPieces.push(back(unionOf(sideLid)));
+        boltPieces.push(back(unionOf(sideBolt)));
+      }
+      let tubes = keep(created, unionOf(bodyPieces));
+      if (hasOpening) tubes = keep(created, tubes.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = tubes;
+      made = keep(created, made.add(unionOf(lidPieces)));
+      boltSolid = unionOf(boltPieces);
+    }
+    // Snap hooks (Discussion #2047): the snap-fit from the shape library as a latch, in the same turned frame (`out` from
+    // the wall's face outward). Each hook hangs from a nose in the plate's layer in front of the wall, its arm a gap clear
+    // of the catch, and at its foot the barb points back at the wall: its top holds, its lead-in below slides over the
+    // catch at 30 degrees from the way it goes. Under the barb a tab leans out at 45 degrees, to pull the hook off by. The
+    // catch is a ledge on the wall below the rim, its underside level (it reaches out only by the undercut, which an
+    // upright wall prints), its top falling back to the wall at 45 degrees. The arm is long enough that bending by the
+    // undercut strains its root by no more than SNAP_HOOK_STRAIN, so PLA takes it, and the hooks print with the lid,
+    // standing up from the plate as it lies turned over.
+    let snapArm = 0;
+    let snapHooks = false;
+    if (options.latches > 0 && options.latchStyle === "snap") {
+      const u = options.snapUndercut;
+      const g = SNAP_HOOK_PLAY;
+      const thick = DEFAULT_SNAP_FIT_THICKNESS;
+      const w = options.latchWidth;
+      const arm = lidSnapHookArm(u);
+      const hold = top - arm;
+      const land = 0.4;
+      const barbLow = hold - land - u / Math.tan((30 * Math.PI) / 180);
+      const tab = 2;
+      const lowest = barbLow - tab;
+      if (lowest < box.min[2]) return { error: { code: "latchBodyLow", height: Math.ceil((top - lowest + 1) * 2) / 2 } };
+      const inner = u + g;
+      const outer = inner + thick;
+      const catchLow = hold + g;
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const lidPieces: ManifoldSolid[] = [];
+      // A prism along x of a profile in (out, z), out from the face at `front`.
+      const along = (front: number, points: [number, number][], x0: number, x1: number) => keep(created, keep(created, keep(created, keep(created, new runtime.CrossSection([points.map(([o, z]): [number, number] => [front - o, z])], "NonZero")).extrude(x1 - x0)).rotate([90, 0, 90])).translate([x0, 0, 0]));
+      // The hook's side: the nose over the wall's edge and out to the arm, the arm down its outer face to the tab, back up
+      // the tab's inside and the barb's lead-in, the barb's holding face to the arm, and up the arm's inside to a small
+      // chamfer at its root, under the nose.
+      const hook: [number, number][] = [
+        [-1, top + options.thickness], [outer, top + options.thickness], [outer, barbLow], [outer + tab, lowest], [inner + tab, lowest],
+        [inner, barbLow], [g, hold - land], [g, hold], [inner, hold], [inner, top - 1], [inner - 1, top], [-1, top],
+      ];
+      const ledge: [number, number][] = [[-0.4, catchLow], [u, catchLow], [u, catchLow + 0.6], [-0.4, catchLow + 1 + u]];
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, w + 2, lidLatchMargin(sides, w + 2));
+        if (!places) return { error: { code: "latchSideShort" } };
+        const sideBody: ManifoldSolid[] = [];
+        const sideLid: ManifoldSolid[] = [];
+        for (const m of places.places) {
+          sideLid.push(along(places.front, hook, m - w / 2, m + w / 2));
+          sideBody.push(along(places.front, ledge, m - w / 2, m + w / 2));
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        lidPieces.push(back(unionOf(sideLid)));
+      }
+      let catches = keep(created, unionOf(bodyPieces));
+      if (hasOpening) catches = keep(created, catches.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = catches;
+      made = keep(created, made.add(unionOf(lidPieces)));
+      snapArm = arm;
+      snapHooks = true;
+    }
+    // Draw latches (Discussion #2047): an over-centre toggle latch printed in place on the box, worked out in the same
+    // turned frame from the side view in lidDrawLatch.ts (o out from the wall's face, z up from the lid's pin, the parts
+    // drawn out along the wall). The box gets two cheeks with the lever's pin between them, as a clip's, and a rest under
+    // the lever's foot; the lid a pin between two cheeks hanging from a nose at its edge, as a clip's; and the lever with
+    // the link on its cross pin print in place on the box, shut, a body of their own as the bolts are.
+    let drawParts: ManifoldSolid | null = null;
+    let drawWidth = 0;
+    let drawPin = 0;
+    if (options.latches > 0 && options.latchStyle === "draw") {
+      const m = lidDrawLatchMeasures(options.latchWidth, options.drawClamp);
+      // The lid's pin as high as lets the hook, pulled up onto it, stay below the lid's top.
+      const zk = top + options.thickness - m.hookOutside;
+      if (zk + m.lowest < box.min[2]) return { error: { code: "latchBodyLow", height: Math.ceil((top - zk - m.lowest) * 2) / 2 } };
+      const sections = lidDrawLatchSections(runtime, m, created);
+      const steps = HINGE_SIDES;
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const lidPieces: ManifoldSolid[] = [];
+      const partPieces: ManifoldSolid[] = [];
+      const half = m.width / 2;
+      const slot = m.linkWidth / 2 + m.play;
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, m.span, lidLatchMargin(sides, m.span));
+        if (!places) return { error: { code: "latchSideShort" } };
+        const front = places.front;
+        // A side-view section drawn out along the wall from x0 to x1: o out from the face (less y), z up from the lid's pin.
+        const along = (section: CrossSection, x0: number, x1: number) => keep(created, keep(created, section.extrude(x1 - x0)).transform([0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, x1, front, zk, 1]));
+        const at = (x: number, o: number, z: number): [number, number, number] => [x, front - o, zk + z];
+        const disc = (x: number, [o, z]: [number, number], radius: number) => Array.from({ length: steps }, (_, step) => {
+          const angle = (step / steps) * Math.PI * 2;
+          return at(x, o + Math.sin(angle) * radius, z + Math.cos(angle) * radius);
+        });
+        const sideBody: ManifoldSolid[] = [];
+        const sideLid: ManifoldSolid[] = [];
+        const sideParts: ManifoldSolid[] = [];
+        for (const middle of places.places) {
+          // The box: a cheek on each side of the lever, round its pin and sloping back to the wall at 45 degrees below, the
+          // pin between their middles, and the rest under the lever's foot.
+          const bodyInside = half + m.sidePlay;
+          for (const sign of [-1, 1]) {
+            const ends = [middle + sign * bodyInside, middle + sign * (bodyInside + m.cheek)];
+            sideBody.push(keep(created, runtime.Manifold.hull(ends.flatMap((x) => [
+              ...disc(x, m.pivot, m.cheekRadius),
+              at(x, -DRAW_LATCH_EMBED, m.pivot[1] + m.cheekRadius),
+              at(x, -DRAW_LATCH_EMBED, m.pivot[1] - m.out - DRAW_LATCH_EMBED - m.cheekRadius * Math.SQRT2),
+            ]))));
+          }
+          const bodyPin = [middle - bodyInside - m.cheek / 2, middle + bodyInside + m.cheek / 2];
+          sideBody.push(keep(created, runtime.Manifold.hull(bodyPin.flatMap((x) => disc(x, m.pivot, m.pin)))));
+          sideBody.push(along(sections.rest, middle - half, middle + half));
+          // The lid: a cheek on each side of the link's hook, hanging from a nose in the plate's layer, and the pin.
+          const lidInside = m.linkWidth / 2 + m.sidePlay;
+          for (const sign of [-1, 1]) {
+            const ends = [middle + sign * lidInside, middle + sign * (lidInside + m.cheek)];
+            sideLid.push(keep(created, keep(created, runtime.Manifold.cube([m.cheek, m.out + m.cheekRadius + 1, options.thickness])).translate([Math.min(...ends), front - m.out - m.cheekRadius, top])));
+            sideLid.push(keep(created, runtime.Manifold.hull(ends.flatMap((x) => [
+              ...disc(x, [m.out, 0], m.cheekRadius),
+              at(x, m.out - m.cheekRadius, top + options.thickness - zk),
+              at(x, m.out + m.cheekRadius, top + options.thickness - zk),
+            ]))));
+          }
+          const lidPin = [middle - lidInside - m.cheek / 2, middle + lidInside + m.cheek / 2];
+          sideLid.push(keep(created, runtime.Manifold.hull(lidPin.flatMap((x) => disc(x, [m.out, 0], m.pin)))));
+          // The lever: its plates on both sides, the middle across the slot; the link in the slot.
+          sideParts.push(along(sections.leverSide, middle - half, middle - slot), along(sections.leverSide, middle + slot, middle + half));
+          sideParts.push(along(sections.leverMiddle, middle - slot, middle + slot));
+          sideParts.push(along(sections.link, middle - m.linkWidth / 2, middle + m.linkWidth / 2));
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        lidPieces.push(back(unionOf(sideLid)));
+        partPieces.push(back(unionOf(sideParts)));
+      }
+      let blocks = keep(created, unionOf(bodyPieces).trimByPlane([0, 0, 1], box.min[2]));
+      if (hasOpening) blocks = keep(created, blocks.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = blocks;
+      made = keep(created, made.add(unionOf(lidPieces)));
+      drawParts = unionOf(partPieces);
+      drawWidth = m.width;
+      drawPin = 2 * m.pin;
+    }
+    // Turn buttons (Discussion #2047), in the same turned frame (o out from the wall's face, z up from the lid's top as it
+    // lies closed): a ledge on the box's wall below the rim with a pin standing up from it and a detent bump on it, grouped
+    // with the body; the bar printed in place on the pin along the wall, a body of its own as the bolts are. The lid
+    // stays as it is: the bar goes over its edge.
+    let turnBars: ManifoldSolid | null = null;
+    let turnMeasures: ReturnType<typeof lidTurnButtonMeasures> | null = null;
+    if (options.latches > 0 && options.latchStyle === "turn") {
+      const m = lidTurnButtonMeasures(options.turnLength);
+      const lidTop = top + options.thickness;
+      const ledge = lidTurnButtonLedge(m, options.thickness);
+      if (lidTop + ledge.lowest < box.min[2]) return { error: { code: "latchBodyLow", height: Math.ceil((top - lidTop - ledge.lowest) * 2) / 2 } };
+      const profile = keep(created, new runtime.CrossSection([ledge.points], "NonZero"));
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const barPieces: ManifoldSolid[] = [];
+      const g = m.play;
+      const half = m.length / 2;
+      const end = half - m.width / 2;
+      const cube = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => keep(created, keep(created, runtime.Manifold.cube([Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0)])).translate([Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)]));
+      // A round rod standing up at (x, y) from z0 to z1, its radius going from r0 to r1.
+      const rod = (x: number, y: number, z0: number, z1: number, r0: number, r1 = r0) => keep(created, keep(created, runtime.Manifold.cylinder(z1 - z0, r0, r1, HINGE_SIDES * 2)).translate([x, y, z0]));
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, m.span, lidLatchMargin(sides, m.span));
+        if (!places) return { error: { code: "latchSideShort" } };
+        const front = places.front;
+        const y = front - m.out;
+        const sideBody: ManifoldSolid[] = [];
+        const sideBars: ManifoldSolid[] = [];
+        for (const middle of places.places) {
+          // The ledge under the bar, the pin with its head, and the bump on the ledge's top beside the pin (+x).
+          sideBody.push(keep(created, keep(created, profile.extrude(m.length)).transform([0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, middle + half, front, lidTop, 1])));
+          sideBody.push(rod(middle, y, lidTop - 0.5, lidTop + m.headStart, m.pin));
+          sideBody.push(rod(middle, y, lidTop + m.headStart, lidTop + m.headTop, m.pin, m.pin + m.headTop - m.headStart));
+          const bump0 = middle + m.detent - m.bumpLength / 2;
+          sideBody.push(keep(created, runtime.Manifold.hull([
+            cube(bump0, y - m.bumpWidth / 2, lidTop - 0.2, bump0 + m.bumpLength, y + m.bumpWidth / 2, lidTop),
+            cube(bump0, y - 0.1, lidTop + m.bumpHeight - 0.01, bump0 + m.bumpLength, y + 0.1, lidTop + m.bumpHeight),
+          ])));
+          // The bar along the wall, its ends round; its hole and countersink, and a groove under it a quarter turn apart
+          // all round, one over the bump.
+          let bar = keep(created, runtime.Manifold.hull([rod(middle - end, y, lidTop + m.barBottom, lidTop + m.barTop, m.width / 2), rod(middle + end, y, lidTop + m.barBottom, lidTop + m.barTop, m.width / 2)]));
+          bar = keep(created, bar.subtract(rod(middle, y, lidTop + m.barBottom - 1, lidTop + m.barTop + 1, m.hole)));
+          bar = keep(created, bar.subtract(rod(middle, y, lidTop + m.barTop - m.countersink, lidTop + m.barTop + 0.01, m.hole, m.hole + m.countersink + 0.01)));
+          const groove = cube(m.detent - m.bumpLength / 2 - g, -m.bumpWidth / 2 - g, lidTop + m.barBottom - 0.1, m.detent + m.bumpLength / 2 + g, m.bumpWidth / 2 + g, lidTop + m.barBottom + m.bumpHeight);
+          for (const quarter of [0, 90, 180, 270]) bar = keep(created, bar.subtract(keep(created, keep(created, groove.rotate([0, 0, quarter])).translate([middle, y, 0]))));
+          sideBars.push(bar);
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        barPieces.push(back(unionOf(sideBars)));
+      }
+      let ledges = keep(created, unionOf(bodyPieces).trimByPlane([0, 0, 1], box.min[2]));
+      if (hasOpening) ledges = keep(created, ledges.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = ledges;
+      turnBars = unionOf(barPieces);
+      turnMeasures = m;
+    }
+    // Hook clasps (Discussion #2348), in the same turned frame (o out from the wall's face, z up from the lid's top as it
+    // lies closed), the hook's front view from lidHookClasp.ts in (x, z) drawn out along o: a boss on the box's wall below
+    // the rim with the hook's pin and its head, and a rest under the hook's foot, grouped with the body; a nose hanging
+    // from the lid's edge with a stud standing out of it, part of the lid; the hook printed in place on its pin, shut, a
+    // body of its own as the bolts are.
+    let hookParts: ManifoldSolid | null = null;
+    let hookMeasures: ReturnType<typeof lidHookClaspMeasures> | null = null;
+    if (options.latches > 0 && options.latchStyle === "hook") {
+      const m = lidHookClaspMeasures(options.hookLength, options.thickness);
+      const lidTop = top + options.thickness;
+      if (lidTop + m.lowest < box.min[2]) return { error: { code: "latchBodyLow", height: Math.ceil((top - lidTop - m.lowest) * 2) / 2 } };
+      const section = lidHookClaspSection(runtime, m, created);
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const lidPieces: ManifoldSolid[] = [];
+      const hookPieces: ManifoldSolid[] = [];
+      // A side view (o, z) drawn out along the wall from x0 to x1, as the turn button's ledge.
+      const along = (points: [number, number][], x0: number, x1: number, front: number) => keep(created, keep(created, keep(created, new runtime.CrossSection([points], "NonZero")).extrude(x1 - x0)).transform([0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, x1, front, lidTop, 1]));
+      // Something in the front view (x, z) drawn out along o from o0, and a round rod along o at (x, z) from o0 to o1,
+      // its radius going from r0 to r1: x along the wall, o out from its face (less y), z up from the lid's top.
+      const outward = (solid: ManifoldSolid, x: number, z: number, o0: number, front: number) => keep(created, solid.transform([1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, x, front - o0, lidTop + z, 1]));
+      const rod = (x: number, z: number, o0: number, o1: number, r0: number, r1: number, front: number) => outward(keep(created, runtime.Manifold.cylinder(o1 - o0, r0, r1, HINGE_SIDES * 2)), x, z, o0, front);
+      const hookSolid = keep(created, section.extrude(m.thickness));
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, m.span, lidLatchMargin(sides, m.span));
+        if (!places) return { error: { code: "latchSideShort" } };
+        const front = places.front;
+        const sideBody: ManifoldSolid[] = [];
+        const sideLid: ManifoldSolid[] = [];
+        const sideHooks: ManifoldSolid[] = [];
+        for (const middle of places.places) {
+          // The boss round the hook's pin, its underside falling back to the wall at 45 degrees, the pin with its head, and
+          // the rest under the right half of the hook's foot, out under the whole hook.
+          const bossTop = m.pivotZ + m.bossHalf;
+          const bossBottom = m.pivotZ - m.bossHalf;
+          sideBody.push(along([[-0.4, bossBottom - (m.face + 0.4)], [m.face, bossBottom], [m.face, bossTop], [-0.4, bossTop]], middle - m.bossHalf, middle + m.bossHalf, front));
+          sideBody.push(along([[-0.4, m.lowest], [m.front, m.restTop - 1], [m.front, m.restTop], [-0.4, m.restTop]], middle, middle + m.ring, front));
+          sideBody.push(rod(middle, m.pivotZ, m.face - 0.5, m.headStart, m.pin, m.pin, front));
+          sideBody.push(rod(middle, m.pivotZ, m.headStart, m.headEnd, m.pin, m.pin + m.headEnd - m.headStart, front));
+          // The lid's nose: out over the wall in the plate's layer, then down in front of the wall, the stud out of it.
+          const noseHalf = m.stud + 2.5;
+          sideLid.push(along([[-1, -options.thickness], [m.face, -options.thickness], [m.face, 0], [-1, 0]], middle - noseHalf, middle + noseHalf, front));
+          sideLid.push(along([[m.wallGap, m.noseBottom], [m.face, m.noseBottom], [m.face, -options.thickness + 0.01], [m.wallGap, -options.thickness + 0.01]], middle - noseHalf, middle + noseHalf, front));
+          sideLid.push(rod(middle, m.studZ, m.face - 0.5, m.front + 0.8, m.stud, m.stud, front));
+          // The hook, its hole widening into a countersink at the front round the pin's head.
+          let hook = outward(hookSolid, middle, 0, m.back, front);
+          hook = keep(created, hook.subtract(rod(middle, m.pivotZ, m.front - m.countersink, m.front + 0.01, m.hole, m.hole + m.countersink + 0.01, front)));
+          sideHooks.push(hook);
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        lidPieces.push(back(unionOf(sideLid)));
+        hookPieces.push(back(unionOf(sideHooks)));
+      }
+      let bosses = keep(created, unionOf(bodyPieces).trimByPlane([0, 0, 1], box.min[2]));
+      if (hasOpening) bosses = keep(created, bosses.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = bosses;
+      made = keep(created, made.add(unionOf(lidPieces)));
+      hookParts = unionOf(hookPieces);
+      hookMeasures = m;
+    }
+    if (options.latches > 0 && options.latchStyle === "slider") {
+      const g = options.sliderPlay;
+      const sw = options.sliderWidth;
+      const ts = 3;
+      const travel = Math.round(Math.min(12, Math.max(6, sw * 0.4)) * 2) / 2;
+      const noseOut = 4;
+      const noseDown = 7;
+      const pocketDepth = 1.6;
+      // The dovetail key and its slot fit in the rail. The slot reaches keyW / 2 + keyD + 2 * play above its middle where it
+      // is deepest, under the rail's flat top: 0.9 mm less twice the play to spare there (below, the rail's slope to the wall
+      // leaves 2.7 mm less the play). From a play of 0.3 mm on, the slot moves down so that 0.3 mm stays above it; at 0.45 mm
+      // and more it would cut through the rail's top otherwise.
+      const keyW = 3.6;
+      const keyD = 1.8;
+      const railH = 9;
+      const zN0 = top - noseDown;
+      const zR1 = zN0 - g;
+      const zR0 = zR1 - railH;
+      // The rail's slope to the wall reaches as far down as it stands out.
+      const lowest = zR0 - noseOut;
+      if (lowest < box.min[2]) return { error: { code: "latchBodyLow", height: Math.ceil((top - lowest + 1) * 2) / 2 } };
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const lidPieces: ManifoldSolid[] = [];
+      const cube = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => keep(created, keep(created, runtime.Manifold.cube([Math.abs(x1 - x0), Math.abs(y1 - y0), Math.abs(z1 - z0)])).translate([Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)]));
+      // A prism along x of a profile in (out, z), out from the face at `front`.
+      const along = (front: number, points: [number, number][], x0: number, x1: number) => keep(created, keep(created, keep(created, keep(created, new runtime.CrossSection([points.map(([o, z]): [number, number] => [front - o, z])], "NonZero")).extrude(x1 - x0)).rotate([90, 0, 90])).translate([x0, 0, 0]));
+      const slotMid = (zR0 + zR1) / 2 - sliderSlotDrop(g);
+      // Straight from `back` in front of the rail's face to the face, then widening at exactly 45 degrees to the depth, so
+      // the slot's upper flank prints without support.
+      const dovetail = (front: number, grow: number, back: number, x0: number, x1: number) => {
+        const mouth = keyW / 2 + grow;
+        const deep = keyD + grow;
+        return along(front, [
+          [noseOut + back, slotMid - mouth], [noseOut + back, slotMid + mouth], [noseOut, slotMid + mouth],
+          [noseOut - deep, slotMid + mouth + deep], [noseOut - deep, slotMid - mouth - deep], [noseOut, slotMid - mouth],
+        ], x0, x1);
+      };
+      let sliderMade: ManifoldSolid | null = null;
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const halfSpan = sw / 2 + travel + 3;
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, 2 * halfSpan + 2, lidLatchMargin(sides, 2 * halfSpan + 2));
+        if (!places) return { error: { code: "latchSideShort" } };
+        const front = places.front;
+        const sideBody: ManifoldSolid[] = [];
+        const sideLid: ManifoldSolid[] = [];
+        for (const m of places.places) {
+          // The nose and its pocket, closed below where the tongue locks, open below to the right of it.
+          const pocketX0 = m - sw / 2 + 2.5;
+          const pocketZ0 = zN0 + 1.6;
+          const pocketZ1 = top - 1.4;
+          let nose = keep(created, cube(m - sw / 2, front + 1, top, m + sw / 2, front - noseOut, top + options.thickness).add(cube(m - sw / 2, front - g, zN0, m + sw / 2, front - noseOut, top + options.thickness)));
+          nose = keep(created, nose.subtract(cube(pocketX0, front - noseOut + pocketDepth, pocketZ0, m + sw / 2 + 1, front - noseOut - 1, pocketZ1)));
+          nose = keep(created, nose.subtract(cube(pocketX0 + travel - 1 + 2 * g, front - noseOut + pocketDepth, zN0 - 1, m + sw / 2 + 1, front - noseOut - 1, pocketZ1)));
+          sideLid.push(nose);
+          // The rail, its front the slider's play behind the slider's back, its underside sloping to the wall at 45 degrees.
+          const rx0 = m - sw / 2 - 3;
+          const rx1 = m + sw / 2 + travel + 3;
+          let rail = keep(created, runtime.Manifold.hull([
+            cube(rx0, front + 0.4, zR0, rx1, front - noseOut, zR1),
+            cube(rx0, front + 0.4, zR0 - noseOut, rx1, front, zR1),
+          ]));
+          rail = keep(created, rail.subtract(dovetail(front, g, 0.2, rx0 + 2, rx1 + 1)));
+          // The bump near the open end: half a round rod on the rail's face above the slot's mouth and another below it,
+          // none across the mouth, where the slider's key has to pass on its way in (Discussion #2170). The slider's back
+          // can come forward by its play in the slot; the bumps stand 0.15 mm further out than that, so it clicks over
+          // them going in and does not slide out by itself.
+          const bumpOut = 2 * g + 0.15;
+          const bumpRod = keep(created, keep(created, runtime.Manifold.cylinder(railH, bumpOut + 0.2, bumpOut + 0.2, 24)).translate([rx1 - 1.6, front - noseOut + 0.2, zR0]));
+          const mouth = keyW / 2 + g;
+          const bumps = unionOf([
+            cube(rx1 - 3.2, front - noseOut, zR0, rx1, front - noseOut - bumpOut - 0.1, slotMid - mouth),
+            cube(rx1 - 3.2, front - noseOut, slotMid + mouth, rx1, front - noseOut - bumpOut - 0.1, zR1),
+          ]);
+          rail = keep(created, rail.add(keep(created, bumpRod.intersect(bumps))));
+          sideBody.push(rail);
+          // The slider, worked out once where it locks, in front of the first place: laid flat beside the lid afterwards.
+          if (!sliderMade) {
+            const sx0 = m - sw / 2 + 0.01;
+            // The plate's bottom level with the key's, so no sliver of either stands below the other.
+            const sz0 = slotMid - keyW / 2 - keyD;
+            const sz1 = top + options.thickness - 0.2;
+            const face = front - noseOut - g - ts;
+            let slider = cube(sx0, front - noseOut - g, sz0, sx0 + sw - 2, face, sz1);
+            slider = keep(created, slider.add(dovetail(front, 0, g, sx0 + 1, sx0 + sw - 3)));
+            slider = keep(created, slider.add(cube(pocketX0 + g, front - noseOut + pocketDepth - g, pocketZ0 + g, pocketX0 + g + travel - 1, front - noseOut - g, pocketZ1 - g)));
+            // Grip grooves cut into the front, low down (the front lies on the plate as it prints, so nothing stands out of
+            // it); the arrow pointing right cut in above them.
+            const grooves = Array.from({ length: Math.max(2, Math.floor((sw - 8) / 3.5)) }, (_, k) => cube(sx0 + 4 + k * 3.5, face - 1, sz0 + 1.5, sx0 + 5.2 + k * 3.5, face + 0.8, sz0 + 6));
+            slider = keep(created, slider.subtract(unionOf(grooves)));
+            const arrowZ = sz0 + 8.5;
+            const arrowX0 = sx0 + 3;
+            const arrowX1 = sx0 + sw - 5;
+            const arrow = keep(created, keep(created, keep(created, keep(created, new runtime.CrossSection([[[arrowX0, arrowZ - 0.6], [arrowX1 - 2.5, arrowZ - 0.6], [arrowX1 - 2.5, arrowZ - 1.8], [arrowX1, arrowZ], [arrowX1 - 2.5, arrowZ + 1.8], [arrowX1 - 2.5, arrowZ + 0.6], [arrowX0, arrowZ + 0.6]]], "NonZero")).extrude(1.2)).rotate([90, 0, 0])).translate([0, face + 0.6, 0]));
+            slider = keep(created, slider.subtract(arrow));
+            sliderMade = slider;
+            // The label above the arrow, on the front: where the editor puts its text, in this frame.
+            sliderLabelSpots.push({ point: [(sx0 + sx0 + sw - 2) / 2, face, (arrowZ + 2.4 + sz1 - 0.8) / 2], width: sw - 6, height: Math.min(5, sz1 - 0.8 - arrowZ - 2.4) });
+          }
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        lidPieces.push(back(unionOf(sideLid)));
+      }
+      let rails = keep(created, unionOf(bodyPieces));
+      if (hasOpening) rails = keep(created, rails.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = rails;
+      made = keep(created, made.add(unionOf(lidPieces)));
+      sliderSolid = sliderMade;
+      sliderMeasures = { width: sw, travel, play: g };
+    } else if (options.latches > 0 && options.latchStyle === "clip") {
+      const standard = lidLatchMeasures(options.latchWidth, options.latchGrip);
+      // The body's pin stays where it always is; with a stacking top the lid's is higher (see stackLatchPin) and the clip
+      // that much longer.
+      const bodyPin = top + options.thickness - standard.rim - standard.spacing;
+      const lidPin = stackTop ? stackLatchPin(standard, top, flareHeight, options.thickness) : top + options.thickness - standard.rim;
+      // Printed in place, both pins stand further out, so the clip swings past the wall and the lid's edge (Discussion #2047).
+      const inPlaceClips = options.latchInPlace && !stackTop;
+      const spaced = { ...standard, spacing: lidPin - bodyPin };
+      const measures = inPlaceClips ? lidLatchInPlaceMeasures(spaced) : spaced;
+      const lowest = bodyPin - measures.rim - measures.tab;
+      if (lowest < box.min[2]) return { error: { code: "latchBodyLow", height: Math.ceil((top - lowest) * 2) / 2 } };
+      const embed = 0.4;
+      const steps = HINGE_SIDES;
+      const frontTurn = options.hinge ? turn : 0;
+      const sides = lidLatchSides(options, frontTurn);
+      const bodyPieces: ManifoldSolid[] = [];
+      const lidPieces: ManifoldSolid[] = [];
+      const clipPieces: ManifoldSolid[] = [];
+      // Printed in place (Discussion #2047): one clip standing on the lid as it closes, its profile (v up from the body's
+      // pin, n out from the wall) drawn out across the wall by its width; set on each latch below.
+      const inPlace = inPlaceClips
+        ? keep(created, latchInPlaceSection(runtime, lidLatchInPlaceParts(measures, top - bodyPin), created).extrude(measures.width))
+        : null;
+      for (const { turn: sideTurn, count: sideCount } of sides) {
+        const places = lidLatchPlaces(turnedPolygons(outline.toPolygons() as Point[][], sideTurn), sideCount, measures.span, lidLatchMargin(sides, measures.span));
+        if (!places) return { error: { code: "latchSideShort" } };
+        // A point at `along` across the wall, `out` from it and at height `z`, in the turned frame.
+        const at = (along: number, out: number, z: number): [number, number, number] => [along, places.front - out, z];
+        const disc = (along: number, z: number, radius: number) => Array.from({ length: steps }, (_, step) => {
+          const angle = (step / steps) * Math.PI * 2;
+          return at(along, measures.reach + Math.sin(angle) * radius, z + Math.cos(angle) * radius);
+        });
+        const sideBody: ManifoldSolid[] = [];
+        const sideLid: ManifoldSolid[] = [];
+        const sideClips: ManifoldSolid[] = [];
+        const inside = measures.width / 2 + measures.sidePlay;
+        for (const middle of places.places) {
+          for (const sign of [-1, 1]) {
+            const ends = [middle + sign * inside, middle + sign * (inside + measures.cheek)];
+            sideBody.push(keep(created, runtime.Manifold.hull(ends.flatMap((along) => [
+              ...disc(along, bodyPin, measures.cheekRadius),
+              at(along, -embed, bodyPin + measures.cheekRadius),
+              at(along, -embed, bodyPin - measures.reach - embed - measures.cheekRadius * Math.SQRT2),
+            ]))));
+            // The lid's cheek: a nose in the plate's layer out to the cheek's outside, and the cheek hanging from it.
+            if (stackTop) {
+              // Printed upright: the cheek grows out of the lid's face above its flare on a 45 degree slope.
+              sideLid.push(keep(created, runtime.Manifold.hull(ends.flatMap((along) => [
+                ...disc(along, lidPin, measures.cheekRadius),
+                at(along, -embed, top + flareHeight),
+                at(along, -embed, lidTop),
+              ]))));
+            } else {
+              const nose = keep(created, keep(created, runtime.Manifold.cube([measures.cheek, measures.reach + measures.cheekRadius + 1, options.thickness])).translate([Math.min(...ends), places.front - measures.reach - measures.cheekRadius, top]));
+              const hanging = keep(created, runtime.Manifold.hull(ends.flatMap((along) => [
+                ...disc(along, lidPin, measures.cheekRadius),
+                at(along, measures.reach - measures.cheekRadius, top + options.thickness),
+                at(along, measures.reach + measures.cheekRadius, top + options.thickness),
+              ])));
+              sideLid.push(nose, hanging);
+            }
+          }
+          const pinEnds = [middle - inside - measures.cheek / 2, middle + inside + measures.cheek / 2];
+          sideBody.push(keep(created, runtime.Manifold.hull(pinEnds.flatMap((along) => disc(along, bodyPin, measures.pin)))));
+          sideLid.push(keep(created, runtime.Manifold.hull(pinEnds.flatMap((along) => disc(along, lidPin, measures.pin)))));
+          // The profile's v goes up (z from the body's pin), its n out from the wall (less y) and its width along it.
+          if (inPlace) sideClips.push(keep(created, inPlace.transform([0, 0, 1, 0, 0, -1, 0, 0, 1, 0, 0, 0, middle - measures.width / 2, places.front, bodyPin, 1])));
+          latchCount += 1;
+        }
+        const back = (solid: ManifoldSolid) => (sideTurn ? keep(created, solid.rotate([0, 0, -sideTurn])) : solid);
+        bodyPieces.push(back(unionOf(sideBody)));
+        lidPieces.push(back(unionOf(sideLid)));
+        if (sideClips.length) clipPieces.push(back(unionOf(sideClips)));
+      }
+      // Nothing of the body's below its bottom, nor in its opening.
+      let latches = keep(created, unionOf(bodyPieces).trimByPlane([0, 0, 1], box.min[2]));
+      if (hasOpening) latches = keep(created, latches.subtract(prism(opening, box.min[2] - 1, top + 1)));
+      latchBody = latches;
+      made = keep(created, made.add(unionOf(lidPieces)));
+      latchMeasures = measures;
+      if (clipPieces.length) clipsInPlace = unionOf(clipPieces);
     }
     // The handle, on the side the lid opens at: worked out with that side turned to the front (least y), opposite the
     // hinge's, and turned back after.
@@ -3359,9 +5795,34 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       // Below the lid's lowest edge on the outside: the plate's, lying on the rim, or a rim's that goes over the wall.
       const edge = options.type === "cap" || options.type === "both" ? top - options.depth : top;
       if (edge - NOTCH_RADIUS < box.min[2] + NOTCH_SKIN) return { error: { code: "handleNotchNoRoom" } };
-      const cut = fingerNotch(runtime, keep(created, outline.rotate(handleTurn)), hasOpening ? keep(created, opening.rotate(handleTurn)) : null, edge, edge >= top, created);
-      if ("error" in cut) return { error: cut.error };
-      notch = { solid: handleUnturned(cut.solid), area: handleTurn ? keep(created, cut.area.rotate(-handleTurn)) : cut.area, low: edge - NOTCH_RADIUS, high: edge };
+      // Without a hinge, a tight lid may take two notches, front and back, or four, one on every side (Discussion
+      // #2378): each worked out as the first is, with its side turned to the front. A hinged lid opens only opposite it.
+      // On a small body, neighbouring notches of the full width would touch and run into one cut, so they get a
+      // millimetre narrower at a time until NOTCH_APART of wall is left between them; at twice NOTCH_RADIUS wide and
+      // still too close, they are refused.
+      const turns = notchTurns(options).map((extra) => handleTurn + extra);
+      let widest = NOTCH_WIDTH;
+      let solids: ManifoldSolid[] = [];
+      let areas: CrossSection[] = [];
+      for (;;) {
+        solids = [];
+        areas = [];
+        const walls: CrossSection[] = [];
+        let width = 0;
+        for (const notchTurn of turns) {
+          const cut = fingerNotch(runtime, keep(created, outline.rotate(notchTurn)), hasOpening ? keep(created, opening.rotate(notchTurn)) : null, edge, edge >= top, widest, created);
+          if ("error" in cut) return { error: cut.error };
+          solids.push(notchTurn ? keep(created, cut.solid.rotate([0, 0, -notchTurn])) : cut.solid);
+          areas.push(notchTurn ? keep(created, cut.area.rotate(-notchTurn)) : cut.area);
+          walls.push(notchTurn ? keep(created, cut.inWall.rotate(-notchTurn)) : cut.inWall);
+          width = Math.max(width, cut.width);
+        }
+        if (!notchesTouch(walls, created)) break;
+        if (width <= 2 * NOTCH_RADIUS) return { error: { code: "handleNotchesTouch" } };
+        widest = Math.max(2 * NOTCH_RADIUS, width - 1);
+      }
+      const area = areas.length === 1 ? areas[0] : keep(created, runtime.CrossSection.union(areas));
+      notch = { solid: unionOf(solids), area, low: edge - NOTCH_RADIUS, high: edge };
     }
     // Click bumps: balls standing out of the lip's outer face into the body's wall (a cap's out of its rim's inner face,
     // pointing in), by `clickBumpHeight` past the gap, halfway down the lip or rim; the body gets a dimple a little larger
@@ -3369,7 +5830,17 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
     // wall. Where the wall is too thin for that, bump and dimple stop short, the bump that play short of the dimple.
     let dimples: ManifoldSolid | null = null;
     let bumpCount = 0;
+    // Along a wall that leans (`leaningWalls`), the bumps stand on the lip or the rim as it is at their height, and the
+    // dimples go into the wall as it is there: the opening and the outline cut at that height, not at the rim.
+    const bumpLevel = lean?.levels.find(({ z }) => z <= top - options.depth / 2 + 1e-6) ?? null;
+    const atBumps = {
+      opening: bumpLevel ? (options.type !== "cap" && lean?.lip ? bumpLevel.free : bumpLevel.open) : opening,
+      outline: bumpLevel ? bumpLevel.outline : outline,
+      inner: bumpLevel && lean?.rim ? keep(created, bumpLevel.clear.offset(options.gap, "Round", 2, 48)) : inner,
+      outer: bumpLevel && lean?.rim ? keep(created, bumpLevel.clear.offset(options.gap + options.wall, "Round", 2, 48)) : outer,
+    };
     if (options.clickBumps && !slide) {
+      const { opening, outline, inner, outer } = atBumps;
       const onLip = options.type !== "cap";
       const middle = top - options.depth / 2;
       const reach = options.clickBumpHeight;
@@ -3386,19 +5857,32 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
           : [{ contour: round(-options.gap), others: null }];
       const clearOfNotch = notch ? keep(created, notch.area.offset(NOTCH_SKIN, "Round", 2, 48)) : null;
       const dimpleReach = BUMP_RADIUS + DIMPLE_PLAY;
-      const besideNotch = notch ? middle - dimpleReach < notch.high && middle + dimpleReach > notch.low : false;
+      const besideNotch = notch ? middle - dimpleReach < notch.high + NOTCH_SKIN && middle + dimpleReach > notch.low - NOTCH_SKIN : false;
       const centres: Point[] = [];
       for (const face of faces) {
-        for (const { point, outward } of clickBumpPlaces(face.contour.toPolygons() as Point[][])) {
+        for (const { point, outward, along, reach: sideReach } of clickBumpPlaces(face.contour.toPolygons() as Point[][])) {
           // The lid turns on the hinge's side, so none goes there.
           if (options.hinge && outward[0] * hingeWay[0] + outward[1] * hingeWay[1] > Math.SQRT1_2) continue;
           const way = onLip ? outward : [-outward[0], -outward[1]];
-          const centre: Point = [point[0] + way[0] * inward, point[1] + way[1] * inward];
-          const room = keep(created, keep(created, runtime.CrossSection.circle(dimpleReach, BUMP_SIDES)).translate([centre[0], centre[1]]));
-          if (face.others && keep(created, room.intersect(face.others)).area() > 1e-3) continue;
-          // A dimple in the wall behind a finger notch would leave less of it than either keeps.
-          if (clearOfNotch && besideNotch && keep(created, room.intersect(clearOfNotch)).area() > 1e-3) continue;
-          centres.push(centre);
+          // `null` where it cannot go; `"notch"` where only a finger notch is in the way.
+          const clear = (spot: Point): Point | null | "notch" => {
+            const centre: Point = [spot[0] + way[0] * inward, spot[1] + way[1] * inward];
+            const room = keep(created, keep(created, runtime.CrossSection.circle(dimpleReach, BUMP_SIDES)).translate([centre[0], centre[1]]));
+            if (face.others && keep(created, room.intersect(face.others)).area() > 1e-3) return null;
+            // A dimple in the wall behind a finger notch would leave less of it than either keeps.
+            if (clearOfNotch && besideNotch && keep(created, room.intersect(clearOfNotch)).area() > 1e-3) return "notch";
+            return centre;
+          };
+          let found = clear(point);
+          let centre: Point | null = found === "notch" || found === null ? null : found;
+          // A notch in the middle of this side: the bump moves along the side, the way the outline runs, to just clear of the
+          // notch, so a lid with a notch in every side still has a bump on every side (Discussion #2378).
+          for (let shift = 1; found === "notch" && !centre && shift <= sideReach - BUMP_SIDE_KEEP; shift += 0.5) {
+            const moved = clear([point[0] + along[0] * shift, point[1] + along[1] * shift]);
+            // Not onto a bump that is there already.
+            if (moved && moved !== "notch" && centres.every((other) => Math.hypot(other[0] - moved[0], other[1] - moved[1]) >= 2 * dimpleReach + 0.5)) centre = moved;
+          }
+          if (centre) centres.push(centre);
         }
       }
       if (!centres.length) return { error: { code: "clickBumpsNoRoom" } };
@@ -3420,13 +5904,39 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       made = keep(created, made.add(bumps));
       bumpCount = centres.length;
     }
+    // A screw goes through the lid's plate: a clearance hole over each hole in the body, and for a countersunk head a cone
+    // opening to the plate's top face, where the head then lies flush.
+    if (magnetCentres.length && screws) {
+      const plateTop = top + options.thickness;
+      const holes = magnetCentres.flatMap(([x, y]) => [
+        keep(created, keep(created, runtime.Manifold.cylinder(options.thickness + 2 * MAGNET_OVERCUT, screws.shaft / 2, screws.shaft / 2, MAGNET_SIDES)).translate([x, y, top - MAGNET_OVERCUT])),
+        ...(screws.sink > 0 ? [
+          keep(created, keep(created, runtime.Manifold.cylinder(screws.sink, screws.shaft / 2, screws.head / 2, MAGNET_SIDES)).translate([x, y, plateTop - screws.sink])),
+          keep(created, keep(created, runtime.Manifold.cylinder(MAGNET_OVERCUT, screws.head / 2, screws.head / 2, MAGNET_SIDES)).translate([x, y, plateTop])),
+        ] : []),
+      ]);
+      made = keep(created, made.subtract(keep(created, runtime.Manifold.union(holes))));
+    }
     // The lid's pockets face the body's: they open in the plate's underside, where it lies on the rim.
-    if (magnetCentres.length) {
+    if (magnetCentres.length && !screws) {
       const pockets = magnetCentres.map(([x, y]) => keep(created, keep(created, runtime.Manifold.cylinder(pocketDepth + MAGNET_OVERCUT, pocketRadius, pocketRadius, MAGNET_SIDES)).translate([x, y, top - MAGNET_OVERCUT])));
       made = keep(created, made.subtract(keep(created, runtime.Manifold.union(pockets))));
     }
+    // What goes right through the body goes through the lid too, whatever stands over it: the plate, a stacking top's tray.
+    if (through) {
+      const lidBounds = made.boundingBox();
+      made = keep(created, made.subtract(prism(through.area, lidBounds.min[2] - 1, lidBounds.max[2] + 1)));
+      if (made.isEmpty()) return { error: { code: "empty" } };
+    }
+    // The cuts leave slivers in the plate's flat faces, triangles a hair wide whose corners are all but in a line: turned
+    // the wrong way by rounding, the editor drew their edges as lines across the lid (Discussion #1988, on the lids of an O
+    // and a B). Tidied away here, the shape stays as it is to a millionth of a millimetre.
+    made = keep(created, made.simplify(LID_SLIVER_TOLERANCE));
+    // On a rim that slopes, the lid as it closes is sheared back onto the slope, then turned with its top level to print.
+    if (tilt) made = keep(created, keep(created, made.transform(slopeShear(-tilt.a, -tilt.b))).transform(slopeLevelled(tilt.a, tilt.b)));
     // Turned over about the x axis (y and z change sign, nothing is mirrored), then laid beside the body on its bottom.
-    const turned = keep(created, made.transform([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]));
+    // A stacking top prints upright, as it closes: its foot on the plate.
+    const turned = stackTop ? made : keep(created, made.transform(TURNED_OVER));
     const lidBox = turned.boundingBox();
     const shift: [number, number, number] = [
       box.max[0] + LID_SPACING - lidBox.min[0],
@@ -3434,6 +5944,28 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       box.min[2] - lidBox.min[2],
     ];
     const placed = keep(created, turned.translate(shift));
+    // The labels' places on the lid as it lies: over each compartment's middle, in the plate's top (on the plate as it
+    // prints, to be cut mirrored) or in its underside, inside the compartment's lip or on a lip that is solid.
+    const labels: LidLabel[] = [];
+    if (rooms.length && lidLabelsFit(options)) {
+      const cut = Math.min(LID_LABEL_DEPTH, Math.max(0.2, options.thickness - LID_LABEL_KEEP));
+      const lipped = !pivot && !stackTop && (options.type === "plug" || options.type === "both");
+      const ring = options.gap + options.wall;
+      rooms.forEach((room, index) => {
+        const text = options.labels[index] ?? "";
+        if (!text) return;
+        const hollow = lipped && room.width > 2 * ring + 2 && room.depth > 2 * ring + 2;
+        // A stacking lid prints as it closes, on its foot: only the tray on top is free.
+        const outside = options.labelSide === "outside" || stackTop;
+        const z = outside
+          ? (pivot ? top : stackTop ? top + flareHeight + options.thickness : top + options.thickness)
+          : pivot ? top - options.thickness : lipped && !hollow ? top - options.depth : top;
+        const inset = (outside || !lipped ? 0 : hollow ? ring : options.gap) + LID_LABEL_MARGIN;
+        const [x, y] = room.centre;
+        const up: [number, number, number] = stackTop ? [x + shift[0], y + shift[1], z + shift[2]] : [x + shift[0], -y + shift[1], -z + shift[2]];
+        labels.push({ index, text, point: [up[0], up[2], -up[1]], width: Math.max(0, room.width - 2 * inset), height: Math.max(0, room.depth - 2 * inset), depth: cut, up: stackTop || !outside });
+      });
+    }
     const lid = placed.transform(UP_TO_SCENE);
     handed.add(lid);
     let hinge: LidHinge | undefined;
@@ -3451,7 +5983,8 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       const pinLength = (endPlugs ?? cornerKnuckles)?.pinLength ?? null;
       // A pin printed apart lies beside the lid, a millimetre shorter than the hinge, so it does not stand out; a pivot
       // lid's two lie side by side, each half a millimetre shorter than wall, gap and the bar's hole together.
-      if (options.hingePrintPin) {
+      // A snap-in hinge's pin is the body's own: none is printed apart.
+      if (options.hingePrintPin && !snap) {
         const radius = options.hingePin / 2;
         const lengths = pivot
           ? [pivot.inner[0] - pivot.outer[0], pivot.outer[1] - pivot.inner[1]].map((wall) => wall + options.hingeGap + pivot.depth - 0.5)
@@ -3486,6 +6019,101 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       }
       hinge = { knuckles, pin, count: pivot ? 2 : plan!.segments.length, cuts, style, plugs, pinLength };
     }
+    // The clips lie on their side in a row in front of the lid, their profile on the plate, as they print; printed in
+    // place, they stand on the lid's pins and are turned over and laid down with it, a body of their own as the bolts are.
+    let latch: LidLatch | undefined;
+    if (latchBody && latchMeasures && clipsInPlace) {
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const laid = keep(created, keep(created, clipsInPlace.transform(TURNED_OVER)).translate(shift)).transform(UP_TO_SCENE);
+      handed.add(laid);
+      latch = { body, clips: laid, count: latchCount, width: latchMeasures.width, pin: 2 * latchMeasures.pin, inPlace: true };
+    } else if (latchBody && latchMeasures) {
+      const profile = keep(created, new runtime.CrossSection([lidLatchClipProfile(latchMeasures)], "NonZero"));
+      const clip = keep(created, profile.extrude(latchMeasures.width));
+      const clipBox = clip.boundingBox();
+      const placedBox = placed.boundingBox();
+      const length = clipBox.max[0] - clipBox.min[0];
+      const across = clipBox.max[1] - clipBox.min[1];
+      const clips = Array.from({ length: latchCount }, (_, index) => keep(created, clip.translate([
+        placedBox.min[0] - clipBox.min[0] + index * (length + PIN_SPACING),
+        placedBox.min[1] - PIN_SPACING - across - clipBox.min[1],
+        box.min[2] - clipBox.min[2],
+      ])));
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const laid = unionOf(clips).transform(UP_TO_SCENE);
+      handed.add(laid);
+      latch = { body, clips: laid, count: latchCount, width: latchMeasures.width, pin: 2 * latchMeasures.pin };
+    }
+    if (latchBody && boltSolid) {
+      // The bolts stay in their tubes, where they print; a body of their own.
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const bolts = boltSolid.transform(UP_TO_SCENE);
+      handed.add(bolts);
+      latch = {
+        body, clips: bolts, count: latchCount, width: options.boltDiameter, pin: 0, style: "bolt", travel: options.boltTravel + 2,
+        boltLabels: boltLabelSpots,
+      };
+    }
+    if (latchBody && sliderSolid && sliderMeasures) {
+      // One slider for each latch, laid flat on its front (the label and the arrow cut into the face on the plate) in a
+      // row in front of the lid, its key and tongue up, as they print.
+      const flat = keep(created, sliderSolid.rotate([90, 0, 0]));
+      const flatBox = flat.boundingBox();
+      const placedBox = placed.boundingBox();
+      const length = flatBox.max[0] - flatBox.min[0];
+      const across = flatBox.max[1] - flatBox.min[1];
+      const sliders: ManifoldSolid[] = [];
+      const labels: { point: [number, number, number]; width: number; height: number }[] = [];
+      const spot = sliderLabelSpots[0];
+      for (let index = 0; index < latchCount; index += 1) {
+        const shift: [number, number, number] = [placedBox.min[0] - flatBox.min[0] + index * (length + PIN_SPACING), placedBox.min[1] - PIN_SPACING - across - flatBox.min[1], box.min[2] - flatBox.min[2]];
+        sliders.push(keep(created, flat.translate(shift)));
+        if (spot) {
+          // The spot turned as the slider was (x, y, z) -> (x, -z, y), and moved with it; then into the scene's frame.
+          const [x, y, z] = spot.point;
+          const up: [number, number, number] = [x + shift[0], -z + shift[1], y + shift[2]];
+          labels.push({ point: [up[0], up[2], -up[1]], width: spot.width, height: spot.height });
+        }
+      }
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const laid = unionOf(sliders).transform(UP_TO_SCENE);
+      handed.add(laid);
+      latch = { body, clips: laid, count: latchCount, width: sliderMeasures.width, pin: 0, style: "slider", travel: sliderMeasures.travel, labels };
+    }
+    if (latchBody && hookParts && hookMeasures) {
+      // The hooks stay where they print, on their pins; a body of their own.
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const hooks = hookParts.transform(UP_TO_SCENE);
+      handed.add(hooks);
+      latch = { body, clips: hooks, count: latchCount, width: hookMeasures.length, pin: 2 * hookMeasures.pin, style: "hook" };
+    }
+    if (latchBody && turnBars && turnMeasures) {
+      // The bars stay where they print, on their pins; a body of their own.
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const bars = turnBars.transform(UP_TO_SCENE);
+      handed.add(bars);
+      latch = { body, clips: bars, count: latchCount, width: turnMeasures.length, pin: 2 * turnMeasures.pin, style: "turn" };
+    }
+    if (latchBody && drawParts) {
+      // The levers and links stay where they print, on the box; a body of their own.
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      const parts = drawParts.transform(UP_TO_SCENE);
+      handed.add(parts);
+      latch = { body, clips: parts, count: latchCount, width: drawWidth, pin: drawPin, style: "draw", clamp: options.drawClamp };
+    }
+    if (latchBody && snapHooks) {
+      // The hooks are part of the lid; only the catches go with the body.
+      const body = latchBody.transform(UP_TO_SCENE);
+      handed.add(body);
+      latch = { body, count: latchCount, width: options.latchWidth, pin: 0, style: "snap", arm: snapArm };
+    }
     let clickBumps: LidClickBumps | undefined;
     if (dimples) {
       clickBumps = { count: bumpCount, dimples: dimples.transform(UP_TO_SCENE) };
@@ -3503,13 +6131,16 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       const thread = screw.thread ? screw.thread.transform(UP_TO_SCENE) : null;
       if (thread) handed.add(thread);
       const { plan } = screw;
-      screwResult = { thread, pitch: plan.pitch, turns: plan.turns, depth: plan.depth, diameter: capWidth(plan.capRadius), standard: plan.standard, capOnly: plan.neck, inside: false, hollow: false, rimRounding: top - plan.wallTop };
+      screwResult = { thread, pitch: plan.pitch, turns: plan.turns, depth: plan.depth, diameter: capWidth(plan.capRadius), standard: plan.standard, capOnly: plan.neck, inside: false, hollow: false, rimRounding: top - plan.wallTop, flushBase: screw.flush };
     }
     if (screwIn) {
       const thread = screwIn.thread.transform(UP_TO_SCENE);
       handed.add(thread);
       const { plan } = screwIn;
-      screwResult = { thread, pitch: plan.pitch, turns: options.threadTurns, depth: plan.depth, diameter: 2 * plan.plugRadius, inside: true, hollow: plan.holeRadius > 0, standard: "own", capOnly: null, rimRounding: 0 };
+      screwResult = {
+        thread, pitch: plan.pitch, turns: options.threadTurns, depth: plan.depth, diameter: 2 * plan.plugRadius, inside: true, hollow: plan.holeRadius > 0, standard: "own", capOnly: null, rimRounding: 0,
+        ...(options.openThrough && plan.holeRadius > 0 ? { openThrough: 2 * plan.holeRadius } : {}),
+      };
     }
     let bayonetResult: LidBayonet | undefined;
     if (bayonet) {
@@ -3527,8 +6158,8 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       const placedBox = placed.boundingBox();
       const laid = keep(created, tether.part.translate([placedBox.min[0], placedBox.max[1] + PIN_SPACING, box.min[2]]));
       const part = laid.transform(UP_TO_SCENE);
-      const bead = tether.bead.transform(UP_TO_SCENE);
       handed.add(part);
+      const bead = tether.bead.transform(UP_TO_SCENE);
       handed.add(bead);
       const { plan } = tether;
       tetherResult = { part, bead, strap: plan.strap, neckRing: 2 * plan.neckInner, capRing: 2 * plan.capInner };
@@ -3539,8 +6170,11 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       handed.add(cuts);
       slideResult = { cuts, side: options.slideSide, depth: slide.plan.depth, wall: slide.plan.wall, bumps: slide.bumps, frame: slide.plan.frame };
     }
-    const extras = { ...(hinge ? { hinge } : {}), ...(clickBumps ? { clickBumps } : {}), ...(handle ? { handle } : {}), ...(screwResult ? { screw: screwResult } : {}), ...(bayonetResult ? { bayonet: bayonetResult } : {}), ...(slideResult ? { slide: slideResult } : {}), ...(tetherResult ? { tether: tetherResult } : {}), ...(flipTopResult ? { flipTop: flipTopResult } : {}) };
-    if (!options.magnets) return { lid, ...extras };
+    // With labels, every compartment's middle from the middle of the box, x to the right and z to the front: `lidLabelsMoved`
+    // finds each label's compartment again by it when the box has other compartments.
+    const roomMiddles = labels.length ? rooms.map((room): [number, number] => [room.centre[0] - outlineMiddle[0], -(room.centre[1] - outlineMiddle[1])]) : [];
+    const extras = { ...(labels.length ? { labels, rooms: roomMiddles } : {}), ...(hinge ? { hinge } : {}), ...(latch ? { latch } : {}), ...(clickBumps ? { clickBumps } : {}), ...(handle ? { handle } : {}), ...(screwResult ? { screw: screwResult } : {}), ...(bayonetResult ? { bayonet: bayonetResult } : {}), ...(slideResult ? { slide: slideResult } : {}), ...(tetherResult ? { tether: tetherResult } : {}), ...(flipTopResult ? { flipTop: flipTopResult } : {}), ...(lean ? { leaning: true } : {}), ...(through ? { openings: through.count } : {}) };
+    if (!options.magnets && !screws) return { lid, ...extras };
     handed.add(posts);
     // Back in the scene's frame: up is y, and the frame's y is the scene's z turned round.
     const pockets = magnetCentres.map(([x, y]): MagnetPocket => ({
@@ -3550,8 +6184,10 @@ export function lidForSolid(runtime: ManifoldToplevel, body: ManifoldSolid, give
       height: pocketDepth + MAGNET_OVERCUT,
       diameter: 2 * pocketRadius,
     }));
-    return { lid, magnets: { posts, postParts, pockets }, ...extras };
+    return { lid, magnets: { posts, postParts, pockets }, ...(screws ? { cornerScrews: screws } : {}), ...extras };
   } catch (error) {
+    // Nothing is handed back now: what was set aside for it goes too, here, as the rest below passes it over.
+    handed.forEach((value) => (value as { delete?: () => void } | null)?.delete?.());
     return { error: { code: "kernel", message: error instanceof Error ? error.message : String(error ?? "") } };
   } finally {
     Array.from(new Set(created)).forEach((value) => {
@@ -3567,6 +6203,10 @@ export function lidErrorMessage(error: LidError) {
       return t("lid.error.notClosed");
     case "notOpen":
       return t("lid.error.notOpen");
+    case "sideOpen":
+      return t("lid.error.sideOpen", { hollow: t("editor.tool.hollow"), tray: t("shell.tray") });
+    case "rimNotLevel":
+      return t("lid.error.rimNotLevel");
     case "tooSmall":
       return t("lid.error.tooSmall");
     case "tooShallow":
@@ -3575,10 +6215,22 @@ export function lidErrorMessage(error: LidError) {
       return t("lid.error.empty");
     case "magnetsNoRoom":
       return t("lid.error.magnetsNoRoom");
+    case "cornerScrewsNoRoom":
+      return t("lid.error.cornerScrewsNoRoom");
+    case "cornerScrewsMagnets":
+      return t("lid.error.cornerScrewsMagnets");
+    case "cornerScrewsHinge":
+      return t("lid.error.cornerScrewsHinge");
+    case "cornerScrewsThinLid":
+      return t("lid.error.cornerScrewsThinLid", { thickness: error.thickness.toLocaleString(numberLocale()) });
     case "magnetsThinLid":
       return t("lid.error.magnetsThinLid", { thickness: error.thickness.toLocaleString(numberLocale()) });
     case "hingeLidType":
       return t("lid.error.hingeLidType");
+    case "stackTopType":
+      return t("lid.error.stackTopType");
+    case "stackTopExtras":
+      return t("lid.error.stackTopExtras");
     case "hingeNoBack":
       return t("lid.error.hingeNoBack");
     case "hingeTooLow":
@@ -3591,6 +6243,8 @@ export function lidErrorMessage(error: LidError) {
       return t("lid.error.pivotNoSides");
     case "endPlugsFlush":
       return t("lid.error.endPlugsFlush");
+    case "hingeSnapOutside":
+      return t("lid.error.hingeSnapOutside");
     case "endPlugsShort":
       return t("lid.error.endPlugsShort");
     case "clickBumpsNoLip":
@@ -3601,8 +6255,28 @@ export function lidErrorMessage(error: LidError) {
       return t("lid.error.handlePivot");
     case "handleSideShort":
       return t("lid.error.handleSideShort");
+    case "latchLidType":
+      return t("lid.error.latchLidType");
+    case "latchHandle":
+      return t("lid.error.latchHandle");
+    case "latchSideShort":
+      return t("lid.error.latchSideShort");
+    case "sliderStackTop":
+      return t("lid.error.sliderStackTop");
+    case "latchBodyLow":
+      return t("lid.error.latchBodyLow", { height: error.height.toLocaleString(numberLocale()) });
+    case "splitType":
+      return t("lid.error.splitType");
+    case "splitHingeStyle":
+      return t("lid.error.splitHingeStyle");
+    case "splitSides":
+      return t("lid.error.splitSides");
+    case "splitCounts":
+      return t("lid.error.splitCounts", { columns: error.columns, given: error.given });
     case "handleNotchNoRoom":
       return t("lid.error.handleNotchNoRoom");
+    case "handleNotchesTouch":
+      return t("lid.error.handleNotchesTouch");
     case "screwExtras":
       return t("lid.error.screwExtras");
     case "screwNotRound":
@@ -3659,8 +6333,18 @@ export function lidErrorMessage(error: LidError) {
       return t("lid.error.slideFrameShallow", { depth: error.depth.toLocaleString(numberLocale()) });
     case "slideThinFrame":
       return t("lid.error.slideThinFrame", { frame: error.frame.toLocaleString(numberLocale()) });
+    case "slideSlopeSteep":
+      return t("lid.error.slideSlopeSteep", { most: error.most.toLocaleString(numberLocale()) });
     case "tetherType":
       return t("lid.error.tetherType");
+    case "flushBaseType":
+      return t("lid.error.flushBaseType");
+    case "flushBaseTether":
+      return t("lid.error.flushBaseTether");
+    case "openThroughType":
+      return t("lid.error.openThroughType");
+    case "openThroughSolid":
+      return t("lid.error.openThroughSolid", { diameter: error.diameter.toLocaleString(numberLocale()) });
     case "tetherThinWall":
       return t("lid.error.tetherThinWall", { wall: SCREW_MIN_WALL.toLocaleString(numberLocale()) });
     case "tetherNoNeck":
@@ -3691,9 +6375,10 @@ function positionsOf(mesh: ReturnType<ManifoldSolid["getMesh"]>) {
 
 /**
  * With magnets, what the body needs as well: the posts for its corners, if any (cylinders and boxes, or one mesh where
- * those would not fit) and the pockets (hole cylinders).
+ * those would not fit) and the pockets (hole cylinders). With screws in the corners (`cornerScrews`), the pockets are the
+ * holes for the inserts or the screws.
  */
-export type LidShapeMagnets = { posts: WorkplaneShape[]; pockets: WorkplaneShape[] };
+export type LidShapeMagnets = { posts: WorkplaneShape[]; pockets: WorkplaneShape[]; cornerScrews?: LidCornerScrews };
 
 /**
  * With a hinge, the body's knuckles (grouped with it, as the posts are) and the pin printed apart, if asked for; with end
@@ -3711,9 +6396,10 @@ export type LidShapeHandle = { style: Exclude<LidHandle, "none">; notch: Workpla
 /**
  * With a screw lid, the thread for the body (grouped with it, as the hinge's knuckles are) and its sizes, in mm; with a
  * standard's thread, which, and null for the thread when the cap is made alone (`capOnly` says why).
- * A screw-in lid's (`inside`) is the thread for its opening, the plug's size and whether it is hollow.
+ * A screw-in lid's (`inside`) is the thread for its opening, the plug's size and whether it is hollow; open through, how
+ * wide its hole is across (`openThrough`).
  */
-export type LidShapeScrew = { thread: WorkplaneShape | null; pitch: number; turns: number; depth: number; diameter: number; standard: LidThreadStandard; capOnly: LidCapOnly | null; inside: boolean; hollow: boolean; rimRounding: number };
+export type LidShapeScrew = { thread: WorkplaneShape | null; pitch: number; turns: number; depth: number; diameter: number; standard: LidThreadStandard; capOnly: LidCapOnly | null; inside: boolean; hollow: boolean; rimRounding: number; flushBase?: boolean; openThrough?: number };
 
 /** With a bayonet lid, the lugs for the body (one mesh, grouped with it as a screw lid's thread is), the turn and the sizes. */
 export type LidShapeBayonet = { lugs: WorkplaneShape; count: number; turn: number; height: number; width: number; diameter: number; rimRounding: number };
@@ -3730,7 +6416,89 @@ export type LidShapeSlide = { cuts: WorkplaneShape; side: LidHingeSide; depth: n
  */
 export type LidShapeTether = { part: WorkplaneShape; bead: WorkplaneShape; strap: number; neckRing: number; capRing: number };
 
-export type LidShapeResult = { lid: WorkplaneShape; magnets?: LidShapeMagnets; hinge?: LidShapeHinge; clickBumps?: LidShapeClickBumps; handle?: LidShapeHandle; screw?: LidShapeScrew; bayonet?: LidShapeBayonet; slide?: LidShapeSlide; tether?: LidShapeTether; flipTop?: LidFlipTop } | { lid: null; error: string };
+/** With latches, the body's cheeks and pins (grouped with it), the clips (a body of their own beside the lid) and how many. */
+export type LidShapeLatch = { body: WorkplaneShape; clips?: WorkplaneShape; count: number; width: number; pin: number; style?: LidLatchStyle; travel?: number; arm?: number; clamp?: number; inPlace?: boolean; labels?: { point: [number, number, number]; width: number; height: number; turn?: number }[]; boltLabels?: { point: [number, number, number]; normal: [number, number, number]; height: number }[] };
+
+export type LidShapeResult = { lid: WorkplaneShape; lids?: number; labels?: LidLabel[]; rooms?: [number, number][]; leaning?: boolean; openings?: number; magnets?: LidShapeMagnets; hinge?: LidShapeHinge; latch?: LidShapeLatch; clickBumps?: LidShapeClickBumps; handle?: LidShapeHandle; screw?: LidShapeScrew; bayonet?: LidShapeBayonet; slide?: LidShapeSlide; tether?: LidShapeTether; flipTop?: LidFlipTop } | { lid: null; error: string };
+
+/**
+ * What Make lid is asked for from the lid panel's settings: what the panel does not show is not asked for. Click bumps,
+ * a handle and end plugs it does not show (a flat lid, a pivot lid, a hinge not flush), a snap-in hinge but outside and no
+ * pin printed apart with one, magnets and a hinge where it
+ * shows them switched off (a screw, screw-in, bayonet or slide-in lid; a hinge only goes with a lid that pushes in or a
+ * flat one), a flush base but on a screw lid without a tether, a tether without one, a flip-top with another lid, latches but on a plug or flat lid lying on the rim, a
+ * stacking top, labels and a split where it does not show them. The panel's Apply and its live preview ask alike.
+ */
+export function lidPanelAsk(tool: LidOptions): LidOptions {
+  // A cap's hinge is always outside: a flush or pivot setting left over from another lid type does not count.
+  const hingeStyle = lidHingeStyle(tool);
+  return {
+    ...tool,
+    magnets: tool.magnets && lidTakesMagnets(tool),
+    cornerScrews: tool.cornerScrews && lidTakesMagnets(tool),
+    twoCorners: tool.twoCorners && (tool.magnets || tool.cornerScrews) && lidTakesMagnets(tool),
+    hinge: tool.hinge && LID_HINGE_TYPES.includes(tool.type),
+    hingeEndPlugs: tool.hingeEndPlugs && hingeStyle === "flush",
+    hingeWallFill: tool.hingeWallFill && hingeStyle === "flush",
+    hingeSnap: tool.hingeSnap && hingeStyle === "outside",
+    hingePrintPin: tool.hingePrintPin && !(tool.hingeSnap && hingeStyle === "outside"),
+    clickBumps: tool.clickBumps && lidClickBumpsFit(tool),
+    handle: lidHandleFits(tool) ? tool.handle : "none",
+    notches: lidHandleFits(tool) && tool.handle === "notch" && !tool.hinge && !lidSlides(tool) ? tool.notches : 1,
+    flushBase: tool.flushBase && lidFlushBaseFits(tool) && !tool.tether,
+    openThrough: tool.openThrough && lidOpenThroughFits(tool),
+    tether: tool.tether && lidTetherFits(tool),
+    flipTop: tool.flipTop && lidFlipTopFits(tool),
+    topEdge: lidTopEdgeFits(tool) ? tool.topEdge : "square",
+    latches: lidLatchesFit(tool) && !(tool.hinge && tool.hingeStyle === "pivot") ? tool.latches : 0,
+    latchBack: tool.latchBack && !tool.hinge,
+    latchSides: tool.hinge ? 0 : tool.latchSides,
+    latchInPlace: tool.latchInPlace && !tool.stackTop,
+    stackTop: tool.stackTop && lidStackTopFits(tool),
+    labelSide: lidLabelsFit(tool) ? tool.labelSide : "none",
+    // The split shows only for a lid it fits: one left over from a plug lid does not split a screw cap.
+    split: lidSplitFits(tool) ? tool.split : "none",
+  };
+}
+
+/** Whether a body has a hinge from an earlier lid: its knuckles stand over the rim, so no level rim is found under them. */
+export function lidHingedBefore(shape: WorkplaneShape): boolean {
+  return (shape.groupedShapes ?? []).some((part) => (/-hinge-[^/]*$/.test(part.id) && !/-hinge-(pin|cuts|plugs)-/.test(part.id)) || lidHingedBefore(part));
+}
+
+/**
+ * A part of the lid panel's live preview: the lid, a part printed loose beside it, one that goes onto the body, or one
+ * that is cut out of the body.
+ */
+export type LidPreviewPart = { shape: WorkplaneShape; role: "lid" | "loose" | "body" | "cut" };
+
+/**
+ * What the lid panel's live preview shows of a lid worked out (Discussion #2130): the lid where Make lid puts it, the
+ * parts that print loose beside it (a hinge's pin and end plugs, the clips or sliders, a tether), and what goes onto the
+ * body (a hinge's knuckles, the latches' cheeks and pins, a screw lid's thread, a bayonet's lugs, the magnets' posts and a
+ * tether's bead). Of what is cut into the body, the click bumps' dimples and the finger notches show too (Discussion
+ * #2567): they belong to what the lid's bumps and its lifting edge need on the box side, and the box side looked as if
+ * they were missing. They come as holes and are drawn as such, not as solids. The hinge's slots, the magnets' pockets and
+ * a slide-in lid's grooves stay out: they lie in the wall under the parts the preview shows already.
+ */
+export function lidPreviewParts(result: Extract<LidShapeResult, { lid: WorkplaneShape }>): LidPreviewPart[] {
+  const parts: LidPreviewPart[] = [{ shape: result.lid, role: "lid" }];
+  const add = (shape: WorkplaneShape | null | undefined, role: LidPreviewPart["role"]) => {
+    if (shape && !shape.hole) parts.push({ shape, role });
+  };
+  add(result.hinge?.pin, "loose");
+  add(result.hinge?.plugs, "loose");
+  add(result.latch?.clips, "loose");
+  add(result.tether?.part, "loose");
+  add(result.hinge?.knuckles, "body");
+  add(result.latch?.body, "body");
+  add(result.screw?.thread, "body");
+  add(result.bayonet?.lugs, "body");
+  for (const post of result.magnets?.posts ?? []) add(post, "body");
+  add(result.tether?.bead, "body");
+  for (const cut of [result.clickBumps?.dimples, result.handle?.notch]) if (cut) parts.push({ shape: cut, role: "cut" });
+  return parts;
+}
 
 /**
  * The body a lid is made for, in the kernel: the solids among `targets` joined and the holes among them cut away. Null
@@ -3738,7 +6506,8 @@ export type LidShapeResult = { lid: WorkplaneShape; magnets?: LidShapeMagnets; h
  */
 function lidBody(runtime: ManifoldToplevel, targets: readonly WorkplaneShape[], created: ManifoldSolid[]): ManifoldSolid | null {
   const solids = targets.filter((shape) => !shape.hole && !isNonSolidShape(shape));
-  const holes = targets.filter((shape) => shape.hole);
+  // Padded as a grouped cut pads them (Antigravity round 34): a hole flush with the top left a skin over the opening.
+  const holes = targets.filter((shape) => shape.hole).map(paddedCutterShape);
   const closed = (part: ManifoldSolid | null): part is ManifoldSolid => Boolean(part && part.status() === "NoError" && part.numTri() > 0);
   const builtParts = solids.map((shape) => shapeToManifoldSolid(runtime, shape, created));
   const builtCutters = holes.map((shape) => shapeToManifoldSolid(runtime, shape, created));
@@ -3777,6 +6546,151 @@ export async function lidTopForShapes(targets: readonly WorkplaneShape[]): Promi
 }
 
 /**
+ * The compartments' labels as texts to cut into the lid `lidId` as it lies (`labels` from `lidForSolid`), made from
+ * `asset`, the shape library's text: each a hole as deep as the label is cut, so it can be changed later as any text
+ * can. A label in the face that lies on the plate is mirrored front to back, so it reads right once the lid is turned
+ * over; one on a lid that lies turned (a box standing turned) is turned with it. The letters are as high as half the
+ * compartment's depth and its width allow, between 2 and 12 mm.
+ */
+export function lidLabelHoles(lidId: string, labels: readonly LidLabel[], asset: Parameters<typeof makeShapeFromAsset>[0]): WorkplaneShape[] {
+  return labels.map((spot) => {
+    const letters = Math.max(1, spot.text.length);
+    const height = Math.max(2, Math.min(12, spot.height * 0.5, spot.width / (0.75 * letters)));
+    const text = makeShapeFromAsset(asset, { x: spot.point[0], z: spot.point[2], elevation: spot.up ? spot.point[1] - spot.depth : spot.point[1] - 0.1 });
+    return canonicalizeShape({
+      ...text, id: createLocalId(`${lidId}-label-${spot.index}`), text: spot.text, width: letters * height * 0.75, depth: height, height: spot.depth + 0.1, hole: true,
+      ...(spot.up ? {} : { mirrorZ: true }), ...(spot.turn ? { rotation: spot.turn } : {}), name: spot.text,
+    });
+  });
+}
+
+/**
+ * The labels of a lid made again for a box whose compartments changed: `labels` were given to compartments with their
+ * middles at `before` (from the middle of the box, as `lidForSolid` hands them out with a labelled lid), and `rooms` are
+ * the compartments now (`lidRoomsForShapes`). Each label goes to the compartment its old middle lies in, else to the one
+ * whose middle is nearest; of two labels that would meet in one compartment the first stays, the other goes to the nearest
+ * compartment still free. So a wall put in or taken out leaves every other compartment its label.
+ */
+export function lidLabelsMoved(labels: readonly string[], before: readonly (readonly [number, number])[], rooms: { outline: readonly (readonly (readonly [number, number])[])[]; rooms: readonly { points: readonly (readonly [number, number])[]; centre: readonly [number, number] }[] }): string[] {
+  const all = rooms.outline.flat();
+  if (!all.length || !rooms.rooms.length) return [...labels];
+  const xs = all.map(([x]) => x);
+  const zs = all.map(([, z]) => z);
+  const middle: [number, number] = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2];
+  const moved: string[] = rooms.rooms.map(() => "");
+  const taken = new Set<number>();
+  labels.forEach((label, index) => {
+    const from = before[index];
+    if (!label || !from) return;
+    const at: Point = [from[0] + middle[0], from[1] + middle[1]];
+    const free = rooms.rooms.map((room, to) => ({ room, to })).filter(({ to }) => !taken.has(to));
+    if (!free.length) return;
+    const inside = free.find(({ room }) => insideOutline([room.points as Point[]], at));
+    const nearest = free.reduce((best, entry) => (Math.hypot(entry.room.centre[0] - at[0], entry.room.centre[1] - at[1]) < Math.hypot(best.room.centre[0] - at[0], best.room.centre[1] - at[1]) ? entry : best));
+    const to = (inside ?? nearest).to;
+    taken.add(to);
+    moved[to] = label;
+  });
+  while (moved.length && !moved[moved.length - 1]) moved.pop();
+  return moved;
+}
+
+/**
+ * The compartments of the selected bodies as Make lid numbers them for their labels (`lidRooms`), for the lid panel's
+ * plan: the body's outline below the rim and each compartment's outline and middle, seen from above, x to the right and z
+ * to the front as in the scene, a box that stands turned drawn square (`lidBoxTurn`). Null for no body, one that is not
+ * closed, or one without an opening at the top.
+ */
+export async function lidRoomsForShapes(targets: readonly WorkplaneShape[]): Promise<{ outline: [number, number][][]; rooms: { points: [number, number][]; centre: [number, number] }[] } | null> {
+  if (!targets.some((shape) => !shape.hole && !isNonSolidShape(shape))) return null;
+  const created: { delete?: () => void }[] = [];
+  try {
+    const runtime = await getManifoldRuntime();
+    const body = lidBody(runtime, targets, created as ManifoldSolid[]);
+    if (!body) return null;
+    const turn = lidBoxTurn(runtime, body);
+    const up = keep(created, (turn ? keep(created, body.rotate([0, -turn, 0])) : body).transform(SCENE_TO_UP));
+    const box = up.boundingBox();
+    const section = keep(created, up.slice(lidRimHeight(box.max[2], box.max[2] - box.min[2])));
+    const outline = filled(runtime, section, created);
+    const opening = keep(created, outline.subtract(section));
+    if (opening.area() < MIN_OPENING_AREA) return null;
+    const scene = ([x, y]: Point): [number, number] => [x, -y];
+    return {
+      outline: (outline.toPolygons() as Point[][]).map((polygon) => polygon.map(scene)),
+      rooms: lidRooms(opening.toPolygons() as Point[][]).map((room) => ({ points: room.points.map(scene), centre: scene(room.centre) })),
+    };
+  } catch {
+    return null;
+  } finally {
+    Array.from(new Set(created)).forEach((value) => disposeManifold(value as ManifoldSolid));
+  }
+}
+
+/**
+ * What an earlier lid left in a body's corners (Discussion #1985): a post, or a pocket - for a magnet, or the hole for an
+ * insert or a screw. Its id says so (see `lidForShapes`), and goes on saying it as the part is grouped and ungrouped.
+ */
+export function lidCornerPart(shape: Pick<WorkplaneShape, "id">): "post" | "pocket" | null {
+  if (/-magnet-posts?-/.test(shape.id)) return "post";
+  return /-magnet-/.test(shape.id) ? "pocket" : null;
+}
+
+/**
+ * The bodies a lid is made for, without what an earlier lid left in their corners (Discussion #1985). A lid made again
+ * for a box that had its pockets took each of them for an opening: a push-in lid stood a peg in every one, and new holes
+ * for screws were cut where the wide pockets for magnets still lay open.
+ *
+ * `drop` says what goes. "all" for a lid that brings magnets or screws of its own: they take the old ones' place, posts
+ * and all, so the body comes out as if the earlier lid had never been made. "pockets" for a lid that brings none: the
+ * body keeps what it has, and these bodies are only what the lid is worked out for - its lip goes round the posts and
+ * stays out of the pockets.
+ *
+ * The group the earlier lid made of a body is opened into its parts, as Ungroup opens it. Where it lies inside another
+ * group - a hole cut into the box afterwards, or the group of a lid made after it - it is built again without them by
+ * `rebuild`, the editor's, which keeps a group's id and name, and so is every group round it. A group that cannot be
+ * built again says why, as `failure`.
+ */
+export async function lidTargetsWithoutCorners(targets: readonly WorkplaneShape[], drop: "all" | "pockets", rebuild: RebuildStretchedGroup): Promise<{ targets: WorkplaneShape[] } | { failure: string }> {
+  const goes = (part: WorkplaneShape) => {
+    const kind = lidCornerPart(part);
+    return kind !== null && (drop === "all" || kind === "pocket");
+  };
+  const carries = (shape: WorkplaneShape): boolean => (shape.groupedShapes ?? []).some((part) => goes(part) || carries(part));
+  let failure = "";
+  const freed = async (shape: WorkplaneShape, selected: boolean): Promise<WorkplaneShape[] | null> => {
+    if (!carries(shape)) return [shape];
+    const children = shape.groupedShapes ?? [];
+    const restored = restoreGroupedChildren(shape);
+    const kept: WorkplaneShape[] = [];
+    for (let index = 0; index < children.length; index += 1) {
+      if (goes(children[index])) continue;
+      const inner = await freed(restored[index], false);
+      if (!inner) return null;
+      kept.push(...inner);
+    }
+    // The lid's own group: its parts are the bodies the lid was made for, with what it added to them. Selected, they
+    // are the bodies again; inside another group they stay one part of it, so a hole among them cuts no more than it did.
+    const lidGroup = (!shape.groupOperation || shape.groupOperation === "group") && children.some(goes);
+    if (lidGroup && (selected || kept.length === 1)) return kept;
+    if (!kept.length) return [];
+    const again = await rebuild(shape, kept);
+    if ("error" in again) {
+      failure = again.error;
+      return null;
+    }
+    return [again];
+  };
+  const result: WorkplaneShape[] = [];
+  for (const target of targets) {
+    const parts = await freed(target, true);
+    if (!parts) return { failure };
+    result.push(...parts);
+  }
+  return { targets: result };
+}
+
+/**
  * The lid for the selected bodies: the solids joined and the holes among them cut away, then the lid made for what is
  * left. It is a mesh named after the first body, in its colour. With magnets, the posts and pockets for the body come
  * with it, standing where they go: grouped with the bodies, they cut the pockets into them.
@@ -3794,6 +6708,7 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
     created.push(result.lid);
     if (result.magnets?.posts) created.push(result.magnets.posts);
     if (result.hinge) created.push(result.hinge.knuckles, ...[result.hinge.pin, result.hinge.cuts, result.hinge.plugs].filter((part): part is ManifoldSolid => part !== null));
+    if (result.latch) created.push(result.latch.body, ...(result.latch.clips ? [result.latch.clips] : []));
     if (result.clickBumps) created.push(result.clickBumps.dimples);
     if (result.handle?.notch) created.push(result.handle.notch);
     if (result.screw?.thread) created.push(result.screw.thread);
@@ -3801,13 +6716,17 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
     if (result.slide) created.push(result.slide.cuts);
     if (result.tether) created.push(result.tether.part, result.tether.bead);
     const source = solids[0];
+    // What the next lid has to find again in the body (`lidCornerPart`, and the editor's look for a hinge) is named after
+    // the body's first id: grouping names a part after that alone, so a mark behind a later one - a body that was once
+    // ungrouped has one - would be lost with it.
+    const partId = localIdBase(source.id);
     const shape = splitShapeFromWorldPositions(source, positionsOf(result.lid.getMesh()), createLocalId(`${source.id}-lid`), t("lid.name", { name: source.name }));
     if (!shape) return { lid: null, error: lidErrorMessage({ code: "empty" }) };
     const lid = canonicalizeShape({ ...shape, hidden: false });
     let hinge: LidShapeHinge | undefined;
     if (result.hinge) {
       // A pivot lid's part for the body is the ledge it rests on.
-      const knuckles = splitShapeFromWorldPositions(source, positionsOf(result.hinge.knuckles.getMesh()), createLocalId(`${source.id}-hinge`), t(result.hinge.style === "pivot" ? "lid.pivotLedgeName" : "lid.hingeKnucklesName", { name: source.name }));
+      const knuckles = splitShapeFromWorldPositions(source, positionsOf(result.hinge.knuckles.getMesh()), createLocalId(`${partId}-hinge`), t(result.hinge.style === "pivot" ? "lid.pivotLedgeName" : "lid.hingeKnucklesName", { name: source.name }));
       if (!knuckles) return { lid: null, error: lidErrorMessage({ code: "empty" }) };
       const pin = result.hinge.pin ? splitShapeFromWorldPositions(source, positionsOf(result.hinge.pin.getMesh()), createLocalId(`${source.id}-hinge-pin`), t("lid.hingePinName", { name: source.name })) : null;
       // The slots or pin holes are a hole grouped with the body, as the magnets' pockets are.
@@ -3820,6 +6739,23 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
         knuckles: canonicalizeShape({ ...knuckles, hidden: false }), pin: pin ? canonicalizeShape({ ...pin, hidden: false }) : null, count: result.hinge.count, cuts, style: result.hinge.style,
         plugs: plugs ? canonicalizeShape({ ...plugs, hidden: false }) : null, pinLength: result.hinge.pinLength,
       };
+    }
+    // The latches' cheeks and pins are grouped with the body as a hinge's knuckles are; the clips lie beside the lid.
+    let latch: LidShapeLatch | undefined;
+    if (result.latch) {
+      const style = result.latch.style ?? "clip";
+      const names = style === "slider" ? ["rails", "sliders", "lid.latchRailsName", "lid.latchSlidersName"] as const
+        : style === "bolt" ? ["tubes", "bolts", "lid.latchTubesName", "lid.latchBoltsName"] as const
+        : style === "snap" ? ["catches", "hooks", "lid.latchCatchesName", "lid.latchCatchesName"] as const
+        : style === "draw" ? ["blocks", "levers", "lid.latchBlocksName", "lid.drawLatchesName"] as const
+        : style === "turn" ? ["ledges", "buttons", "lid.latchLedgesName", "lid.turnButtonsName"] as const
+        : style === "hook" ? ["bosses", "hooks", "lid.latchBossesName", "lid.hookClaspsName"] as const
+        : ["cheeks", "clips", "lid.latchCheeksName", "lid.latchClipsName"] as const;
+      const body = splitShapeFromWorldPositions(source, positionsOf(result.latch.body.getMesh()), createLocalId(`${source.id}-latch-${names[0]}`), t(names[2], { name: source.name }));
+      const clips = result.latch.clips ? splitShapeFromWorldPositions(source, positionsOf(result.latch.clips.getMesh()), createLocalId(`${source.id}-latch-${names[1]}`), t(names[3], { name: source.name })) : null;
+      if (!body || (result.latch.clips && !clips)) return { lid: null, error: lidErrorMessage({ code: "empty" }) };
+      const { count, width, pin, travel, labels, boltLabels, inPlace, arm, clamp: pull } = result.latch;
+      latch = { body: canonicalizeShape({ ...body, hidden: false }), ...(clips ? { clips: canonicalizeShape({ ...clips, hidden: false }) } : {}), count, width, pin, style, ...(travel !== undefined ? { travel } : {}), ...(arm !== undefined ? { arm } : {}), ...(pull !== undefined ? { clamp: pull } : {}), ...(inPlace ? { inPlace } : {}), ...(labels ? { labels } : {}), ...(boltLabels ? { boltLabels } : {}) };
     }
     // The dimples and the finger notch are holes grouped with the body too.
     const holeShape = (solid: ManifoldSolid, suffix: string, name: string) => {
@@ -3842,8 +6778,8 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
     if (result.screw) {
       const thread = result.screw.thread ? splitShapeFromWorldPositions(source, positionsOf(result.screw.thread.getMesh()), createLocalId(`${source.id}-thread`), t("lid.screwThreadName", { name: source.name })) : null;
       if (result.screw.thread && !thread) return { lid: null, error: lidErrorMessage({ code: "empty" }) };
-      const { pitch, turns, depth, diameter, standard, capOnly, inside, hollow, rimRounding } = result.screw;
-      screw = { thread: thread ? canonicalizeShape({ ...thread, hidden: false }) : null, pitch, turns, depth, diameter, standard, capOnly, inside, hollow, rimRounding };
+      const { pitch, turns, depth, diameter, standard, capOnly, inside, hollow, rimRounding, flushBase, openThrough } = result.screw;
+      screw = { thread: thread ? canonicalizeShape({ ...thread, hidden: false }) : null, pitch, turns, depth, diameter, standard, capOnly, inside, hollow, rimRounding, ...(flushBase ? { flushBase } : {}), ...(openThrough ? { openThrough } : {}) };
     }
     let bayonet: LidShapeBayonet | undefined;
     if (result.bayonet) {
@@ -3867,16 +6803,17 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
       const { side, depth, wall, bumps, frame } = result.slide;
       slide = { cuts, side, depth, wall, bumps, frame };
     }
-    const extras = { ...(hinge ? { hinge } : {}), ...(clickBumps ? { clickBumps } : {}), ...(handle ? { handle } : {}), ...(screw ? { screw } : {}), ...(bayonet ? { bayonet } : {}), ...(slide ? { slide } : {}), ...(tether ? { tether } : {}), ...(result.flipTop ? { flipTop: result.flipTop } : {}) };
+    const extras = { ...(result.lids ? { lids: result.lids } : {}), ...(result.labels ? { labels: result.labels, rooms: result.rooms ?? [] } : {}), ...(hinge ? { hinge } : {}), ...(latch ? { latch } : {}), ...(clickBumps ? { clickBumps } : {}), ...(handle ? { handle } : {}), ...(screw ? { screw } : {}), ...(bayonet ? { bayonet } : {}), ...(slide ? { slide } : {}), ...(tether ? { tether } : {}), ...(result.flipTop ? { flipTop: result.flipTop } : {}), ...(result.leaning ? { leaning: true } : {}), ...(result.openings ? { openings: result.openings } : {}) };
     if (!result.magnets) return { lid, ...extras };
-    const postName = t("lid.magnetPosts", { name: source.name });
+    const screws = result.cornerScrews;
+    const postName = t(screws ? "lid.cornerScrewPosts" : "lid.magnetPosts", { name: source.name });
     const meshPost = result.magnets.posts
-      ? splitShapeFromWorldPositions(source, positionsOf(result.magnets.posts.getMesh()), createLocalId(`${source.id}-magnet-posts`), postName)
+      ? splitShapeFromWorldPositions(source, positionsOf(result.magnets.posts.getMesh()), createLocalId(`${partId}-magnet-posts`), postName)
       : null;
     const posts = meshPost
       ? [canonicalizeShape({ ...meshPost, hidden: false })]
       : result.magnets.postParts.map((part) => sceneShape({
-        id: createLocalId(`${source.id}-magnet-post`),
+        id: createLocalId(`${partId}-magnet-post`),
         name: postName,
         kind: part.kind,
         color: source.color,
@@ -3890,8 +6827,8 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
         ...(part.kind === "cylinder" ? { sides: MAGNET_SIDES } : {}),
       }));
     const pockets = result.magnets.pockets.map((pocket, index) => sceneShape({
-      id: createLocalId(`${source.id}-magnet`),
-      name: t("lid.magnetPocket", { number: index + 1 }),
+      id: createLocalId(`${partId}-magnet`),
+      name: t(screws ? "lid.cornerScrewHole" : "lid.magnetPocket", { number: index + 1 }),
       kind: "cylinder",
       color: source.color,
       hole: true,
@@ -3903,7 +6840,7 @@ export async function lidForShapes(targets: readonly WorkplaneShape[], given: Li
       height: pocket.height,
       sides: MAGNET_SIDES,
     }));
-    return { lid, magnets: { posts, pockets }, ...extras };
+    return { lid, magnets: { posts, pockets, ...(screws ? { cornerScrews: screws } : {}) }, ...extras };
   } catch (error) {
     return { lid: null, error: lidErrorMessage({ code: "kernel", message: error instanceof Error ? error.message : String(error ?? "") }) };
   } finally {

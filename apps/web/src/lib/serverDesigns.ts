@@ -1,5 +1,5 @@
 import { classroomFetch } from "@/lib/classroom/client";
-import { LYL_MEDIA_TYPE } from "@/lib/lylProject";
+import { LYL_MEDIA_TYPE } from "@/lib/lylConstants";
 import { SHARED_PROJECTS_ENDPOINT } from "@/lib/sharedProjectsEndpoint";
 
 /**

@@ -1,4 +1,5 @@
 import { JoinType, type OcctKernel, type ShapeHandle } from "occt-wasm";
+import { isKernelMemoryFault } from "@/lib/kernelFault";
 import { cadSketchRegions, type OrderedCadSketchPath } from "@/lib/sketchCadProfile";
 import { pathWire } from "@/lib/sketchCadWire";
 import type { SketchInset, SketchProfile } from "@/types/layerling";
@@ -21,8 +22,8 @@ function insetMoves(inset: SketchInset): Move[] {
 
 /** One outline moved by each step in turn; a hole's outline moves the other way, so the material does the same. Null when the kernel cannot. */
 function movedLoop(cad: OcctKernel, path: OrderedCadSketchPath, moves: Move[], sign: 1 | -1): ShapeHandle | null {
-  const base = cad.getSurfaceArea(cad.makeFace(pathWire(cad, path)));
   let wire = pathWire(cad, path);
+  const base = cad.getSurfaceArea(cad.makeFace(wire));
   for (const move of moves) wire = cad.offsetWire2D(wire, move.delta * sign, move.join);
   const face = cad.makeFace(wire);
   const area = cad.getSurfaceArea(face);
@@ -64,7 +65,7 @@ export function buildInsetSketchSolid(cad: OcctKernel, profile: SketchProfile, i
     return result;
   } catch (error) {
     // A kernel that has crashed is for the caller to reset; any other failure is the polygon route's to handle.
-    if (/memory|WebAssembly|abort/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    if (isKernelMemoryFault(error)) throw error;
     return null;
   }
 }

@@ -66,6 +66,7 @@ describe("offline copy of layerling", () => {
     function browser(server: Set<string>) {
       const stores = new Map<string, Map<string, string>>();
       const network: string[] = [];
+      let statusOverride: number | null = null;
       const cacheFor = (name: string) => {
         if (!stores.has(name)) stores.set(name, new Map());
         const store = stores.get(name)!;
@@ -104,6 +105,7 @@ describe("offline copy of layerling", () => {
         const url = typeof request === "string" ? request : request.url;
         const path = url.startsWith(ORIGIN) ? url.slice(ORIGIN.length) : url;
         network.push(path);
+        if (statusOverride !== null) return new Response(`err:${statusOverride}`, { status: statusOverride });
         return server.has(path) ? new Response(`server:${path}`) : new Response("missing", { status: 404 });
       };
       class FakeRequest {
@@ -133,16 +135,19 @@ describe("offline copy of layerling", () => {
           await lifecycle("install");
           await lifecycle("activate");
         },
-        async request(path: string) {
+        async request(path: string, mode = "no-cors") {
           let answer: Promise<Response> | undefined;
           handlers.get("fetch")?.({
-            request: { method: "GET", url: ORIGIN + path, mode: "no-cors" },
+            request: { method: "GET", url: ORIGIN + path, mode },
             respondWith: (promise: Promise<Response>) => {
               answer = promise;
             },
           });
           const response = await (answer ?? fetchFromServer(path));
           return { status: response.status, body: await response.text() };
+        },
+        setStatus(status: number | null) {
+          statusOverride = status;
         },
       };
     }
@@ -156,11 +161,16 @@ describe("offline copy of layerling", () => {
       ["/", "/_next/static/chunks/233.new.js"].forEach((path) => server.add(path));
       await client.install("v2", ["/", "/_next/static/chunks/233.new.js"]);
 
+      // Stored per file on install (cache.put), so the body is what the server sent then; the old file is gone from
+      // the server and still answers, from the copy of version 1.
+      client.network.length = 0;
       const old = await client.request("/_next/static/chunks/233.old.js");
       expect(old.status).toBe(200);
-      expect(old.body).toBe("layerling-v1:/_next/static/chunks/233.old.js");
+      expect(old.body).toBe("server:/_next/static/chunks/233.old.js");
+      expect(client.stores.get("layerling-v1")?.has("/_next/static/chunks/233.old.js")).toBe(true);
       const fresh = await client.request("/_next/static/chunks/233.new.js");
-      expect(fresh.body).toBe("layerling-v2:/_next/static/chunks/233.new.js");
+      expect(fresh.body).toBe("server:/_next/static/chunks/233.new.js");
+      expect(client.network).toEqual([]);
     });
 
     it("stores the Japanese typeface on first use, keeps it across versions and drops other cuts", async () => {
@@ -190,10 +200,32 @@ describe("offline copy of layerling", () => {
     it("keeps the last three versions and lets older ones go", async () => {
       const client = browser(new Set(["/"]));
       for (const version of ["v1", "v2", "v3", "v4"]) await client.install(version, ["/"]);
-      expect([...client.stores.keys()].filter((name) => name !== "layerling-meta").sort()).toEqual(["layerling-v2", "layerling-v3", "layerling-v4"]);
+      expect([...client.stores.keys()].filter((name) => name !== "layerling-meta" && name !== "layerling-guide").sort()).toEqual(["layerling-v2", "layerling-v3", "layerling-v4"]);
       // Installing the same version again does not push the others out.
       await client.install("v4", ["/"]);
-      expect([...client.stores.keys()].filter((name) => name !== "layerling-meta").sort()).toEqual(["layerling-v2", "layerling-v3", "layerling-v4"]);
+      expect([...client.stores.keys()].filter((name) => name !== "layerling-meta" && name !== "layerling-guide").sort()).toEqual(["layerling-v2", "layerling-v3", "layerling-v4"]);
+    });
+
+    it("falls back to the stored page on 5xx navigation errors, keeps 4xx, and returns 5xx when nothing is stored", async () => {
+      const client = browser(new Set(["/", "/guide/shapes.html"]));
+      await client.install("v1", ["/", "/guide/shapes.html"]);
+
+      // 5xx falls back to stored copy when present (both app root and guide page).
+      client.setStatus(503);
+      expect(await client.request("/", "navigate")).toEqual({ status: 200, body: "server:/" });
+      expect(await client.request("/guide/shapes", "navigate")).toEqual({ status: 200, body: "server:/guide/shapes.html" });
+
+      // 4xx is returned unchanged from the server, never replaced by the stored copy.
+      client.setStatus(404);
+      expect(await client.request("/does-not-exist", "navigate")).toEqual({ status: 404, body: "err:404" });
+      expect(await client.request("/guide/shapes", "navigate")).toEqual({ status: 404, body: "err:404" });
+
+      // 5xx with no stored copy returns the 5xx response directly without a second fetch.
+      client.stores.clear();
+      client.network.length = 0;
+      client.setStatus(502);
+      expect(await client.request("/", "navigate")).toEqual({ status: 502, body: "err:502" });
+      expect(client.network).toEqual(["/"]);
     });
   });
 });

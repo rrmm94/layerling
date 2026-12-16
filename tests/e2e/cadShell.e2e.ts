@@ -137,12 +137,58 @@ describe("hollowing a solid with the real OCCT kernel", () => {
     kernel.release(solid);
   });
 
+  it("calls a wall as thick as a cylinder's radius or thicker too thick, standing or lying (occt-wasm 5.24.1)", () => {
+    // Standing, open on top: at the radius the outline came back as a faceted prism with a pinhole.
+    const standing = yUp(kernel.makeCylinder(10, 20));
+    for (const wall of [10, 12]) {
+      expect(() => shellSolid(kernel, standing, wall, "top")).toThrow("The walls cannot be this thick for this body");
+    }
+    // Just under the radius it is still a cup.
+    const cup = shellSolid(kernel, standing, 9.5, "top");
+    expect(kernel.isValid(cup)).toBe(true);
+    kernel.release(cup);
+    kernel.release(standing);
+    // Lying along the depth, open at the front: past the radius the thick solid turned the wall inside out.
+    const lying = kernel.makeCylinder(10, 20);
+    for (const wall of [10, 10.5, 15, 19.9]) {
+      expect(() => shellSolid(kernel, lying, wall, ["front"])).toThrow("The walls cannot be this thick for this body");
+    }
+    kernel.release(lying);
+  });
+
   it("hollows a sphere, which has no flat face, as a closed shell", () => {
     const solid = kernel.makeSphere(10);
     const result = shellSolid(kernel, solid, 1, "none");
     const expected = (4 / 3) * Math.PI * (10 ** 3 - 9 ** 3);
     expect(kernel.getVolume(result) / expected).toBeCloseTo(1, 2);
     kernel.release(result);
+    kernel.release(solid);
+  });
+
+  it("leaves a top cut off at an angle open (Discussion #1544)", () => {
+    // The box 40 x 20 x 30 with a wedge taken off its top: 20 mm high at x = 0, 12 mm at x = 40.
+    const wedgeCut = kernel.makeBox(80, 60, 80);
+    const tilted = kernel.translate(kernel.rotate(wedgeCut, { point: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }, -Math.atan2(8, 40)), -20, 24, -40);
+    const solid = kernel.cut(box(), tilted);
+    const open = shellSolid(kernel, solid, 1, "top");
+    const closed = shellSolid(kernel, solid, 1, "none");
+    expect(kernel.isValid(open)).toBe(true);
+    // Open, it lacks the sloping lid the sealed one keeps: about 40 x 30 x 1 mm, a little more along the slope.
+    const lidVolume = kernel.getVolume(closed) - kernel.getVolume(open);
+    expect(lidVolume).toBeGreaterThan(38 * 28 * 1);
+    expect(lidVolume).toBeLessThan(41 * 30 * 1.05);
+    // The walls stay where they were.
+    const bounds = kernel.getBoundingBox(open, false);
+    expect(bounds.xmax - bounds.xmin).toBeCloseTo(40, 4);
+    expect(bounds.ymax - bounds.ymin).toBeCloseTo(20, 4);
+    [open, closed, solid].forEach((shape) => kernel.release(shape));
+  });
+
+  it("takes the sloping face of a roof as its top only while it leans no more than 60 degrees", () => {
+    // What is left of the box below a face running down at 70 degrees from its top left edge: too steep to be a top.
+    const steep = kernel.rotate(kernel.makeBox(80, 80, 80), { point: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }, -(70 * Math.PI) / 180);
+    const solid = kernel.cut(box(), kernel.translate(steep, -5, 20 + 5 * Math.tan((70 * Math.PI) / 180), -40));
+    expect(() => shellSolid(kernel, solid, 1, "top")).toThrow(/no flat top face/);
     kernel.release(solid);
   });
 
@@ -272,11 +318,19 @@ describe("hollowing a solid with the real OCCT kernel", () => {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-    const result = shellSolid(watching, body, 2, "top");
+    // Open at the front the thick solid builds it, and the strip is taken out first.
+    const result = shellSolid(watching, body, 2, ["front"]);
     expect(cleaned).toBe(1);
     expect(kernel.isValid(result)).toBe(true);
-    expect(kernel.getVolume(result)).toBeCloseTo(40 * 20 * 30 - 36 * 18 * 26, 1);
+    expect(kernel.getVolume(result)).toBeCloseTo(40 * 20 * 30 - 36 * 16 * 28, 1);
     kernel.release(result);
+    // Open at the top it is an upright prism, hollowed through its outline strip and all (Discussion #1615).
+    cleaned = 0;
+    const throughOutline = shellSolid(watching, body, 2, "top");
+    expect(cleaned).toBe(0);
+    expect(kernel.isValid(throughOutline)).toBe(true);
+    expect(kernel.getVolume(throughOutline)).toBeCloseTo(40 * 20 * 30 - 36 * 18 * 26, 1);
+    kernel.release(throughOutline);
     kernel.release(body);
   });
 
@@ -382,6 +436,49 @@ describe("hollowing a solid with the real OCCT kernel", () => {
   // #1521: a box rounded by 1 mm with 2 mm walls. The cavity's roundings would shrink below nothing;
   // the kernel's offset came back turned inside out or in loose pieces. Inside such a wall the box
   // is hollowed as if its edges were sharp, and the outside keeps its roundings.
+  // Two 20 x 20 rooms joined by a neck 2 mm wide, 10 mm tall: with a wall of 1.5 mm the neck is solid and the
+  // outline moved inward comes back as two wires.
+  const DUMBBELL: Array<[number, number]> = [[0, 0], [20, 0], [20, 9], [30, 9], [30, 0], [50, 0], [50, 20], [30, 20], [30, 11], [20, 11], [20, 20], [0, 20]];
+  function prismOf(outline: Array<[number, number]>, holes: Array<Array<[number, number]>> = []) {
+    const faceOf = (points: Array<[number, number]>) =>
+      kernel.makeFace(kernel.makeWire(points.map(([x, z], index) => {
+        const [nx, nz] = points[(index + 1) % points.length];
+        return kernel.makeLineEdge({ x, y: 0, z }, { x: nx, y: 0, z: nz });
+      })));
+    const face = holes.reduce((whole, hole) => kernel.cut(whole, faceOf(hole)), faceOf(outline));
+    return kernel.extrude(face, 0, 10, 0);
+  }
+
+  it("hollows a body whose neck is thinner than two walls into its separate rooms (round 15)", () => {
+    // With round edges each room reaches a little way into the neck's mouth, as far as it is 1.5 mm from both of
+    // the neck's corners; with sharp ones the wall runs straight past it.
+    const square = 2 * 17 * 17;
+    const rooms = square + 4 * (1.5 - (Math.sqrt(1.25) / 2 + 1.125 * Math.asin(1 / 1.5)));
+    for (const edges of ["round", "sharp"] as const) {
+      const tray = shellSolid(kernel, prismOf(DUMBBELL), 1.5, "top", edges);
+      expect(kernel.isValid(tray)).toBe(true);
+      expect(kernel.getSubShapes(tray, "solid").length).toBeLessThanOrEqual(1);
+      // 820 mm2 of outline, two rooms of 17 x 17 above a floor of 1.5 mm.
+      expect(kernel.getVolume(tray)).toBeCloseTo(820 * 10 - (edges === "round" ? rooms : square) * 8.5, 2);
+    }
+    const closed = shellSolid(kernel, prismOf(DUMBBELL), 1.5, "none");
+    expect(kernel.getVolume(closed)).toBeCloseTo(820 * 10 - rooms * 7, 2);
+    // A post in each room keeps its wall, and so does one in the neck's own room only.
+    const posts = prismOf(DUMBBELL, [[[8, 8], [12, 8], [12, 12], [8, 12]], [[38, 8], [42, 8], [42, 12], [38, 12]]]);
+    const around = shellSolid(kernel, posts, 1.5, "top", "sharp");
+    expect(kernel.isValid(around)).toBe(true);
+    expect(kernel.getVolume(around)).toBeCloseTo((820 - 32) * 10 - (square - 2 * 7 * 7) * 8.5, 2);
+    // A wall the rooms have no place for is still too thick.
+    expect(() => shellSolid(kernel, prismOf(DUMBBELL), 10.5, "top")).toThrow(/cannot be this thick/);
+    // The other way round: a channel around a post that a bridge 2 mm wide holds. The wall around the channel closes
+    // over the bridge, and the post behind it is a room of its own, 17 x 17.
+    const channel: Array<[number, number]> = [[10, 10], [50, 10], [50, 29], [40, 29], [40, 20], [20, 20], [20, 40], [40, 40], [40, 31], [50, 31], [50, 50], [10, 50]];
+    const plate = prismOf([[0, 0], [60, 0], [60, 60], [0, 60]], [channel]);
+    const bridged = shellSolid(kernel, plate, 1.5, "top", "sharp");
+    expect(kernel.isValid(bridged)).toBe(true);
+    expect(kernel.getVolume(bridged)).toBeCloseTo((3600 - 1180) * 10 - (57 * 57 - 43 * 43 + 17 * 17) * 8.5, 2);
+  });
+
   it("hollows a box whose rounded edges are thinner than the wall, closed and open at the bottom", () => {
     const box = kernel.makeBox(160, 50, 185);
     const rounded = kernel.fillet(box, kernel.getSubShapes(box, "edge"), 1);
@@ -396,6 +493,38 @@ describe("hollowing a solid with the real OCCT kernel", () => {
     [open, closed, rounded, box].forEach((handle) => kernel.release(handle));
   });
 
+  // #2172: a box with rounded edges, cut in two, the half laid down with its rounded side up and that side left open.
+  // The rounding (3 mm) is wider than the wall (2 mm), so nothing is taken off it. The kernel's thick solid takes no
+  // opening with a rounding all round it, and the body grown over the open face came back from its offset only now
+  // and then: the same body was hollowed, refused as too thick, and hollowed again.
+  it("hollows a box whose rounded side is left open, the same every time (#2172)", () => {
+    const box = yUp(kernel.makeBox(370, 81, 17));
+    const rounded = kernel.fillet(box, kernel.getSubShapes(box, "edge").filter((edge) => kernel.getBoundingBox(edge).ymax > 16.99), 3);
+    const outside = kernel.getVolume(rounded);
+    const volumes: number[] = [];
+    for (let round = 0; round < 6; round += 1) {
+      const open = shellSolid(kernel, rounded, 2, "top");
+      expect(kernel.isValid(open)).toBe(true);
+      expect(kernel.subShapeCount(open, "solid")).toBe(1);
+      // One shell: the cavity is not sealed inside the body, as the thick solid leaves it here.
+      expect(kernel.subShapeCount(open, "shell")).toBe(1);
+      volumes.push(kernel.getVolume(open));
+      // Open over the flat of the top, down to the floor; the wall keeps its 2 mm under the rounding and at the side.
+      expect(kernel.containsPoint(open, { x: 185, y: 16.9, z: -40.5 })).toBe(false);
+      expect(kernel.containsPoint(open, { x: 185, y: 2.5, z: -40.5 })).toBe(false);
+      expect(kernel.containsPoint(open, { x: 185, y: 1, z: -40.5 })).toBe(true);
+      expect(kernel.containsPoint(open, { x: 185, y: 8, z: -1 })).toBe(true);
+      expect(kernel.containsPoint(open, { x: 185, y: 8, z: -2.5 })).toBe(false);
+      expect(kernel.containsPoint(open, { x: 185, y: 15.5, z: -1.5 })).toBe(true);
+      const bounds = kernel.getBoundingBox(open, false);
+      expect(bounds.ymax - bounds.ymin).toBeCloseTo(17, 4);
+      kernel.release(open);
+    }
+    volumes.forEach((volume) => expect(volume).toBeCloseTo(volumes[0], 3));
+    expect(volumes[0]).toBeLessThan(outside * 0.2);
+    [rounded, box].forEach((handle) => kernel.release(handle));
+  });
+
   it("hollows the enclosure from the report, with its groove and notch, open at the bottom", () => {
     const box = kernel.makeBox(160, 50, 185);
     const rounded = kernel.fillet(box, kernel.getSubShapes(box, "edge"), 1);
@@ -408,5 +537,68 @@ describe("hollowing a solid with the real OCCT kernel", () => {
     expect(kernel.subShapeCount(open, "solid")).toBe(1);
     expect(kernel.getVolume(open)).toBeLessThan(kernel.getVolume(body) * 0.2);
     [open, body, grooved, notch, groove, rounded, box].forEach((handle) => kernel.release(handle));
+  });
+
+  it("hollows a flat figure whose STL sampled its top and bottom outlines apart (Discussion #1615)", () => {
+    // A lobed outline 10 mm high, sampled with 150 points below and 170 on top, so the sides are single triangles
+    // leaning a little each way, as in the reporter's STL; two points 0.0009 mm apart on the bottom leave slivers.
+    const radius = (angle: number) => 30 + 6 * Math.cos(5 * angle);
+    const ring = (count: number, height: number, extra: number[] = []) => [...Array.from({ length: count }, (_, index) => (2 * Math.PI * (index + 0.37 * (height > 0 ? 1 : 0))) / count), ...extra]
+      .sort((a, b) => a - b)
+      .map((angle) => ({ angle, point: [radius(angle) * Math.cos(angle), height, radius(angle) * Math.sin(angle)] as [number, number, number] }));
+    const bottom = ring(150, 0, [(2 * Math.PI * 40) / 150 + 0.0009 / 30]);
+    const top = ring(170, 10);
+    const triangles: Array<[number, number, number][]> = [];
+    const facing = (corners: [number, number, number][], outward: [number, number, number]) => {
+      const [a, b, c] = corners;
+      const normal = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]), (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])];
+      triangles.push(normal[0] * outward[0] + normal[1] * outward[1] + normal[2] * outward[2] >= 0 ? corners : [a, c, b]);
+    };
+    for (const [points, height, up] of [[bottom, 0, -1], [top, 10, 1]] as const) {
+      points.forEach(({ point }, index) => facing([[0, height, 0], point, points[(index + 1) % points.length].point], [0, up, 0]));
+    }
+    // The sides: the two rings zipped together by angle.
+    let below = 0;
+    let above = 0;
+    while (below < bottom.length || above < top.length) {
+      const nextBelow = below < bottom.length ? bottom[(below + 1) % bottom.length].angle + (below + 1 >= bottom.length ? 2 * Math.PI : 0) : Infinity;
+      const nextAbove = above < top.length ? top[(above + 1) % top.length].angle + (above + 1 >= top.length ? 2 * Math.PI : 0) : Infinity;
+      const b = bottom[below % bottom.length].point;
+      const t = top[above % top.length].point;
+      const out: [number, number, number] = [b[0] + t[0], 0, b[2] + t[2]];
+      if (nextBelow <= nextAbove) {
+        facing([b, bottom[(below + 1) % bottom.length].point, t], out);
+        below += 1;
+      } else {
+        facing([b, top[(above + 1) % top.length].point, t], out);
+        above += 1;
+      }
+    }
+    const stl = ["solid figure", ...triangles.map((corners) => `facet normal 0 0 0\nouter loop\n${corners.map((p) => `vertex ${p.join(" ")}`).join("\n")}\nendloop\nendfacet`), "endsolid figure"].join("\n");
+    // As the editor's CAD worker builds a mesh body: the triangles sewn into one solid, flat faces joined.
+    const faces = kernel.getSubShapes(kernel.importStl(stl), "face");
+    let body = kernel.unifySameDomain(kernel.removeDegenerateEdges(kernel.fixFaceOrientations(kernel.fixShape(kernel.sewAndSolidify(faces, 1e-5)))));
+    if (kernel.isSolid(body)) body = kernel.healSolid(body, 1e-5);
+    expect(kernel.isSolid(body)).toBe(true);
+    expect(kernel.isValid(body)).toBe(true);
+    const volume = kernel.getVolume(body);
+    const before = kernel.getBoundingBox(body, false);
+    for (const [openings, edges] of [["top", "round"], ["top", "sharp"], ["top-bottom", "round"]] as const) {
+      const result = shellSolid(kernel, body, 2, openings, edges);
+      const name = `${openings} ${edges}`;
+      expect(kernel.isValid(result), name).toBe(true);
+      expect(kernel.subShapeCount(result, "solid"), name).toBe(1);
+      // About 200 mm of outline with a 2 mm wall, 10 mm high, and a 2 mm floor where it stays.
+      expect(kernel.getVolume(result), name).toBeGreaterThan(volume * 0.15);
+      expect(kernel.getVolume(result), name).toBeLessThan(volume * 0.45);
+      // The outside is the body's own: cut as it is, not stood up from its bottom.
+      const bounds = kernel.getBoundingBox(result, false);
+      for (const axis of ["x", "y", "z"] as const) {
+        expect(bounds[`${axis}min`], name).toBeCloseTo(before[`${axis}min`], 4);
+        expect(bounds[`${axis}max`], name).toBeCloseTo(before[`${axis}max`], 4);
+      }
+      kernel.release(result);
+    }
+    kernel.release(body);
   });
 });

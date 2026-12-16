@@ -28,19 +28,23 @@ export function normalizeHexColor(value: string | null | undefined) {
   return `#${hex.slice(0, 6)}`;
 }
 
-function bounds(positions: readonly number[]) {
+/** The bounds of one list of positions or of several lists together, read in place: no list of all of them is made. */
+function bounds(...lists: ReadonlyArray<readonly number[]>) {
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
   let maxX = -Infinity;
   let maxZ = -Infinity;
-  for (let index = 0; index < positions.length; index += 3) {
-    minX = Math.min(minX, positions[index]);
-    maxX = Math.max(maxX, positions[index]);
-    minY = Math.min(minY, positions[index + 1]);
-    minZ = Math.min(minZ, positions[index + 2]);
-    maxZ = Math.max(maxZ, positions[index + 2]);
+  for (const positions of lists) {
+    for (let index = 0; index + 2 < positions.length; index += 3) {
+      minX = Math.min(minX, positions[index]);
+      maxX = Math.max(maxX, positions[index]);
+      minY = Math.min(minY, positions[index + 1]);
+      minZ = Math.min(minZ, positions[index + 2]);
+      maxZ = Math.max(maxZ, positions[index + 2]);
+    }
   }
+  if (!Number.isFinite(minX)) return { centerX: 0, centerZ: 0, minY: 0 };
   return { centerX: (minX + maxX) / 2, centerZ: (minZ + maxZ) / 2, minY };
 }
 
@@ -55,19 +59,22 @@ export function placeColoredParts(
   baseName: string,
   parts: readonly ColoredPart[],
   build: (positions: number[], normals: number[] | undefined) => WorkplaneShape,
+  placement: { keepPosition?: boolean } = {},
 ): WorkplaneShape[] {
-  const file = bounds(parts.flatMap((part) => part.positions));
+  const file = bounds(...parts.map((part) => part.positions));
   let fallback = 0;
   return parts.map((part, index): WorkplaneShape => {
     const shape = build(part.positions, part.normals);
     const own = bounds(part.positions);
+    // Kept where the file puts it (Issue #1939), every part stands at its own place in the file's frame.
+    const position = placement.keepPosition
+      ? { x: own.centerX, z: own.centerZ, elevation: own.minY }
+      : { x: shape.x + own.centerX - file.centerX, z: shape.z + own.centerZ - file.centerZ, elevation: own.minY - file.minY };
     return {
       ...shape,
       name: `${baseName} ${part.label || index + 1}`,
       color: part.color ?? FALLBACK_PART_COLORS[fallback++ % FALLBACK_PART_COLORS.length],
-      x: shape.x + own.centerX - file.centerX,
-      z: shape.z + own.centerZ - file.centerZ,
-      elevation: own.minY - file.minY,
+      ...position,
       importedMesh: { ...shape.importedMesh!, sourceFormat: "json" },
     };
   });

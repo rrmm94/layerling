@@ -1,7 +1,10 @@
+import * as THREE from "three";
+import { MeshBVH } from "three-mesh-bvh";
+import { BREAKAWAY_FOOT_MM, standsOnBreakawayBase } from "@/lib/breakawayBase";
 import { appendMeshData, meshForShape, type Vec3 } from "@/lib/editorMeshCore";
 import { expandBundles } from "@/lib/editorBooleans";
 import { numberLocale, t } from "@/lib/i18n";
-import { overhangArea } from "@/lib/overhang";
+import { OVERHANG_PLATE_TOLERANCE, overhangArea } from "@/lib/overhang";
 import { displayShapeName } from "@/lib/shapeCatalog";
 import { isNonSolidShape } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
@@ -20,17 +23,256 @@ export function overhangBodies(shapes: readonly WorkplaneShape[], ids: readonly 
   return shapes.filter((shape) => !shape.hidden && !shape.hole && !isNonSolidShape(shape) && (ids.length === 0 || ids.includes(shape.id)));
 }
 
-/** A body's overhangs, read from its triangles in the world: a bundle's parts together, without its holes. */
-export function bodyOverhang(shape: WorkplaneShape, angle: number): BodyOverhang {
-  const parts = expandBundles([shape]).filter((part) => !part.hole && !part.hidden);
-  const mesh = parts.length === 1 ? meshForShape(parts[0]) : (() => {
+/** A point of a face as overhangArea hands it over. */
+type Point = readonly [number, number, number];
+
+/** A face is looked at in pieces about this long (mm), so a face only partly covered counts with its open part. */
+const COVER_SAMPLE_MM = 1;
+/** At most this many pieces along an edge of one face: 8 is 64 pieces for a big floor. */
+const COVER_SAMPLE_STEPS = 8;
+/**
+ * A piece is tested this far (mm) out of its own body: inside another body there, it lies in that body or rests on it.
+ * Two parts printed in place keep at least a tenth of a millimetre apart, so their faces still count.
+ */
+const COVER_STEP_MM = 0.01;
+/** Rays cast in three directions, none along an axis, and the majority counts: one that grazes an edge is outvoted. */
+const COVER_RAYS: ReadonlyArray<THREE.Vector3> = [
+  new THREE.Vector3(0.5773, 0.6123, 0.5401).normalize(),
+  new THREE.Vector3(-0.6411, 0.3149, 0.6999).normalize(),
+  new THREE.Vector3(0.2903, -0.7013, -0.6511).normalize(),
+];
+
+/** One visible part another body's faces may lie in or rest on: its box at once, its search tree when first needed. */
+type CoveringPart = { key: string; min: Point; max: Point; vertices: Vec3[]; faces: [number, number, number][]; bvh: MeshBVH | null };
+
+/**
+ * The visible bodies together, for telling which faces of a body lie in another body or rest on one (#2139): a text
+ * sunk into a plate, or a plate printed upside down on its letters. Such a face becomes the inside of what prints and
+ * needs no supports. Each part of a bundle counts on its own, so a group of a plate and its text reads the same.
+ */
+export type OverhangCover = { parts: CoveringPart[]; byKey?: Map<string, CoveringPart> };
+
+function partKeys(shape: WorkplaneShape) {
+  return expandBundles([shape]).filter((part) => !part.hole && !part.hidden && !isNonSolidShape(part)).map((part, index) => ({ part, key: `${shape.id}/${index}` }));
+}
+
+/** The cover the given bodies give each other; `overhangBodies` picks the visible solids. */
+export function overhangCover(shapes: readonly WorkplaneShape[]): OverhangCover {
+  const parts: CoveringPart[] = [];
+  for (const shape of overhangBodies(shapes)) {
+    for (const { part, key } of partKeys(shape)) {
+      const mesh = meshForShape(part);
+      if (!mesh.faces.length) continue;
+      const min: [number, number, number] = [Infinity, Infinity, Infinity];
+      const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      for (const vertex of mesh.vertices) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          min[axis] = Math.min(min[axis], vertex[axis]);
+          max[axis] = Math.max(max[axis], vertex[axis]);
+        }
+      }
+      parts.push({ key, min, max, vertices: mesh.vertices, faces: mesh.faces, bvh: null });
+    }
+  }
+  return { parts, byKey: new Map(parts.map((part) => [part.key, part])) };
+}
+
+function coveringTree(part: CoveringPart) {
+  if (!part.bvh) {
+    const geometry = new THREE.BufferGeometry();
+    // Filled in a loop: flat() made a list of every number first.
+    const positions = new Float32Array(part.vertices.length * 3);
+    part.vertices.forEach((vertex, index) => positions.set(vertex, index * 3));
+    const indices = new Uint32Array(part.faces.length * 3);
+    part.faces.forEach((face, index) => indices.set(face, index * 3));
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    part.bvh = new MeshBVH(geometry);
+  }
+  return part.bvh;
+}
+
+const coverRay = new THREE.Ray();
+
+/** Whether the point lies inside a closed part: a ray from it crosses the surface an odd number of times. */
+function insidePart(part: CoveringPart, point: Point) {
+  for (let axis = 0; axis < 3; axis += 1) {
+    if (point[axis] < part.min[axis] - COVER_STEP_MM || point[axis] > part.max[axis] + COVER_STEP_MM) return false;
+  }
+  const tree = coveringTree(part);
+  let votes = 0;
+  for (let ray = 0; ray < COVER_RAYS.length; ray += 1) {
+    coverRay.origin.set(point[0], point[1], point[2]);
+    coverRay.direction.copy(COVER_RAYS[ray]);
+    if (tree.raycast(coverRay, THREE.DoubleSide).length % 2 === 1) votes += 1;
+    // Two of three decide: once two agree, the third cannot change the answer.
+    if (ray === 1 && votes !== 1) break;
+  }
+  return votes >= 2;
+}
+
+/**
+ * How much of a face is open to the air (0 to 1): the share of its pieces that do not lie in another part of the
+ * cover, or rest on one. `own` names the face's part, which never covers itself.
+ */
+export function openShare(cover: OverhangCover, own: string, corners: readonly [Point, Point, Point], outward: Point) {
+  const [a, b, c] = corners;
+  const minX = Math.min(a[0], b[0], c[0]), maxX = Math.max(a[0], b[0], c[0]);
+  const minY = Math.min(a[1], b[1], c[1]), maxY = Math.max(a[1], b[1], c[1]);
+  const minZ = Math.min(a[2], b[2], c[2]), maxZ = Math.max(a[2], b[2], c[2]);
+  const near: CoveringPart[] = [];
+  for (const part of cover.parts) {
+    if (part.key === own) continue;
+    if (maxX >= part.min[0] - COVER_STEP_MM && minX <= part.max[0] + COVER_STEP_MM
+      && maxY >= part.min[1] - COVER_STEP_MM && minY <= part.max[1] + COVER_STEP_MM
+      && maxZ >= part.min[2] - COVER_STEP_MM && minZ <= part.max[2] + COVER_STEP_MM) {
+      near.push(part);
+    }
+  }
+  if (!near.length) return 1;
+  const longest = Math.max(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]), Math.hypot(a[0] - c[0], a[1] - c[1], a[2] - c[2]));
+  const steps = Math.min(COVER_SAMPLE_STEPS, Math.max(1, Math.ceil(longest / COVER_SAMPLE_MM)));
+  let open = 0;
+  // The face cut into steps² equal small triangles, each read at its middle.
+  const read = (u: number, v: number) => {
+    const w = 1 - u - v;
+    const point: Point = [
+      a[0] * w + b[0] * u + c[0] * v + outward[0] * COVER_STEP_MM,
+      a[1] * w + b[1] * u + c[1] * v + outward[1] * COVER_STEP_MM,
+      a[2] * w + b[2] * u + c[2] * v + outward[2] * COVER_STEP_MM,
+    ];
+    if (!near.some((part) => insidePart(part, point))) open += 1;
+  };
+  for (let i = 0; i < steps; i += 1) {
+    for (let j = 0; i + j < steps; j += 1) {
+      read((i + 1 / 3) / steps, (j + 1 / 3) / steps);
+      if (i + j < steps - 1) read((i + 2 / 3) / steps, (j + 2 / 3) / steps);
+    }
+  }
+  return open / (steps * steps);
+}
+
+/**
+ * A body's overhangs, read from its triangles in the world: a bundle's parts together, without its holes. A part on a
+ * breakaway base is read on its own, without the foot that hangs over the socket on purpose (#1633). With
+ * `startsWithinMm` only the faces that begin no higher than this above the plate are read. With a `cover`, faces that
+ * lie in another visible body or rest on one do not count (#2139).
+ */
+export function bodyOverhang(shape: WorkplaneShape, angle: number, startsWithinMm = Infinity, cover?: OverhangCover): BodyOverhang {
+  const parts = partKeys(shape);
+  const onBase = parts.filter(({ part }) => standsOnBreakawayBase(part));
+  const rest = parts.filter(({ part }) => !standsOnBreakawayBase(part));
+  // Which part each triangle comes from, as runs: the first triangle of each part and its key.
+  type Mesh = { vertices: Vec3[]; faces: [number, number, number][]; footMm: number; owners: Array<{ from: number; key: string }> };
+  // The cover has read each part's mesh already: read again, an imported mesh of a million triangles made ten million
+  // small arrays a second time, on the thread the editor runs on.
+  const meshOf = (part: WorkplaneShape, key: string): { vertices: Vec3[]; faces: [number, number, number][] } => cover?.byKey?.get(key) ?? meshForShape(part);
+  const meshes: Mesh[] = onBase.map(({ part, key }) => ({ ...meshOf(part, key), footMm: BREAKAWAY_FOOT_MM, owners: [{ from: 0, key }] }));
+  if (rest.length === 1) meshes.push({ ...meshOf(rest[0].part, rest[0].key), footMm: 0, owners: [{ from: 0, key: rest[0].key }] });
+  else if (rest.length > 1) {
     const vertices: Vec3[] = [];
     const faces: [number, number, number][] = [];
-    parts.forEach((part) => appendMeshData(vertices, faces, meshForShape(part)));
-    return { vertices, faces };
-  })();
-  const found = overhangArea(mesh.vertices, mesh.faces, angle);
-  return { id: shape.id, name: shape.name, areaMm2: found.areaMm2, lowestY: found.lowestY, steepestDegrees: found.steepestDegrees };
+    const owners: Mesh["owners"] = [];
+    rest.forEach(({ part, key }) => {
+      owners.push({ from: faces.length, key });
+      appendMeshData(vertices, faces, { name: "", ...meshOf(part, key) });
+    });
+    meshes.push({ vertices, faces, footMm: 0, owners });
+  }
+  let areaMm2 = 0;
+  let lowestY: number | null = null;
+  let steepestDegrees: number | null = null;
+  for (const mesh of meshes) {
+    // Only faces that begin within `startsWithinMm` of the plate count: a mesh that lies wholly higher has none, and
+    // is not read at all (the orientation of its faces alone takes a walk over all of them).
+    if (Number.isFinite(startsWithinMm) && lowestVertexY(mesh.vertices) > startsWithinMm) continue;
+    const ownerOf = (face: number) => {
+      let key = mesh.owners[0].key;
+      for (const run of mesh.owners) if (run.from <= face) key = run.key;
+      return key;
+    };
+    // Only parts whose box comes near this mesh's box can cover one of its faces: the others are left out once here,
+    // not at every face pointing down (200 bodies standing apart asked all 200 for each of their faces).
+    const nearCover = cover && cover.parts.length > 1 ? coverNear(cover, mesh.vertices, mesh.owners) : null;
+    const share = nearCover
+      ? (corners: readonly [Point, Point, Point], outward: Point, face: number) => openShare(nearCover, ownerOf(face), corners, outward)
+      : undefined;
+    const found = overhangArea(mesh.vertices, mesh.faces, angle, 0, mesh.footMm, startsWithinMm, share);
+    areaMm2 += found.areaMm2;
+    if (found.lowestY !== null) lowestY = lowestY === null ? found.lowestY : Math.min(lowestY, found.lowestY);
+    if (found.steepestDegrees !== null) steepestDegrees = steepestDegrees === null ? found.steepestDegrees : Math.max(steepestDegrees, found.steepestDegrees);
+  }
+  return { id: shape.id, name: shape.name, areaMm2, lowestY, steepestDegrees };
+}
+
+/**
+ * The parts of the cover whose box, widened by the step a face is read at, meets the box of these vertices; null when
+ * none but the mesh's own single part does, as then every face is open (the same as reading with no cover).
+ */
+function coverNear(cover: OverhangCover, vertices: readonly Vec3[], owners: ReadonlyArray<{ key: string }>): OverhangCover | null {
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let index = 0; index < vertices.length; index += 1) {
+    const vertex = vertices[index];
+    if (vertex[0] < minX) minX = vertex[0];
+    if (vertex[0] > maxX) maxX = vertex[0];
+    if (vertex[1] < minY) minY = vertex[1];
+    if (vertex[1] > maxY) maxY = vertex[1];
+    if (vertex[2] < minZ) minZ = vertex[2];
+    if (vertex[2] > maxZ) maxZ = vertex[2];
+  }
+  // A NaN corner leaves the box unknown: keep every part, as before.
+  if (!(minX <= maxX && minY <= maxY && minZ <= maxZ)) return cover;
+  const parts = cover.parts.filter((part) => (
+    maxX >= part.min[0] - COVER_STEP_MM && minX <= part.max[0] + COVER_STEP_MM
+    && maxY >= part.min[1] - COVER_STEP_MM && minY <= part.max[1] + COVER_STEP_MM
+    && maxZ >= part.min[2] - COVER_STEP_MM && minZ <= part.max[2] + COVER_STEP_MM
+  ));
+  if (!parts.length || (owners.length === 1 && parts.every((part) => part.key === owners[0].key))) return null;
+  return { parts, byKey: cover.byKey };
+}
+
+function lowestVertexY(vertices: readonly Vec3[]) {
+  let lowest = Infinity;
+  for (let index = 0; index < vertices.length; index += 1) if (vertices[index][1] < lowest) lowest = vertices[index][1];
+  return lowest;
+}
+
+/** The overhang an edge treatment makes right where the body lies on the plate: its steepest angle against the limit. */
+export type PlateEdgeOverhang = {
+  angle: number;
+  degrees: number;
+};
+
+/**
+ * The treated body is meshed anew, in finer or coarser steps than before, and only the lowest step of a curve begins
+ * on the plate: a curve that hung over there anyway measures differently by as much as its steps differ. Less than
+ * this more area, or less than twice the area, is that and not an overhang the treatment made.
+ */
+const PLATE_EDGE_AREA_NOISE = 0.01;
+const PLATE_EDGE_AREA_GROWTH = 2;
+
+/**
+ * Whether a body prints without supports where it lies on the plate once its edges are treated. A fillet on an edge
+ * the body stands on begins level with the plate and leans out from there, so its first layers hang in the air; a
+ * chamfer at the limit does not. Read from the faces that begin on the plate, before and after: only what the
+ * treatment adds counts, so a ball that overhangs there anyway says nothing about its edges. Null when the treated
+ * edge prints as it is.
+ */
+// Kept per body, not in one place for the module: that held the last body tried, with its mesh, after it was gone.
+const plateBefore = new WeakMap<WorkplaneShape, { angle: number; found: BodyOverhang }>();
+
+export function plateEdgeOverhang(before: WorkplaneShape, after: WorkplaneShape, angle: number): PlateEdgeOverhang | null {
+  const treated = bodyOverhang(after, angle, OVERHANG_PLATE_TOLERANCE);
+  if (treated.steepestDegrees === null || treated.areaMm2 <= 0) return null;
+  // The body before does not change while its edges are tried out: read once, not at every step of the preview.
+  let known = plateBefore.get(before);
+  if (!known || known.angle !== angle) {
+    known = { angle, found: bodyOverhang(before, angle, OVERHANG_PLATE_TOLERANCE) };
+    plateBefore.set(before, known);
+  }
+  const untreated = known.found;
+  if (treated.areaMm2 <= untreated.areaMm2 * PLATE_EDGE_AREA_GROWTH + PLATE_EDGE_AREA_NOISE) return null;
+  return { angle, degrees: treated.steepestDegrees };
 }
 
 /** All visible bodies together, as the line under the view shows them: the area to support and the steepest overhang. */
@@ -40,11 +282,13 @@ export type OverhangFigures = {
   steepest: { degrees: number; name: string } | null;
 };
 
+/** Faces that lie in another visible body or rest on one are left out: they never print as a surface (#2139). */
 export function overhangFigures(shapes: readonly WorkplaneShape[], angle: number): OverhangFigures {
   let areaMm2 = 0;
   let steepest: OverhangFigures["steepest"] = null;
+  const cover = overhangCover(shapes);
   for (const shape of overhangBodies(shapes)) {
-    const body = bodyOverhang(shape, angle);
+    const body = bodyOverhang(shape, angle, Infinity, cover);
     areaMm2 += body.areaMm2;
     if (body.steepestDegrees !== null && (!steepest || body.steepestDegrees > steepest.degrees)) {
       steepest = { degrees: body.steepestDegrees, name: displayShapeName(shape) };

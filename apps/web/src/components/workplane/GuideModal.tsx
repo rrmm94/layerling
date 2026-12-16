@@ -1,8 +1,11 @@
 "use client";
 
 import { GuideHelpLink } from "@/components/GuideHelpLink";
-import { X } from "lucide-react";
-import { useEffect } from "react";
+import { BookOpen, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { useModalDialog } from "@/lib/useModalDialog";
+import { markEscapeHandled } from "@/lib/escapeHandled";
+import { isSaveShortcut } from "@/lib/keyPressed";
 import { useMovablePanel } from "@/lib/useMovablePanel";
 import { guideHref, type GuideChapter } from "@/lib/guideLinks";
 import { t, type MessageKey } from "@/lib/i18n";
@@ -37,12 +40,12 @@ function guideSections(sharedStore: boolean): GuideSection[] {
     {
       title: "guide.group.shapes",
       chapter: "shapes",
-      lines: ["guide.shapes.add", "guide.shapes.text", "guide.shapes.stencilBridges","guide.shapes.inspector", "guide.shapes.handles", "guide.shapes.wrap", "guide.shapes.myShapes"],
+      lines: ["guide.shapes.add", "guide.shapes.text", "guide.shapes.stencilBridges","guide.shapes.inspector", "guide.shapes.handles", "guide.shapes.wrap", "guide.shapes.paint", "guide.shapes.myShapes"],
     },
     {
       title: "guide.group.select",
       chapter: "select",
-      lines: ["guide.select.click", "guide.select.position", "guide.select.group", "guide.select.align", "guide.select.pivot", "guide.select.layFlat", "guide.select.carry", "guide.select.mateFaces", "guide.select.matePoint", "guide.select.holePattern", "guide.select.faceTool", "guide.select.supportRib", "guide.select.overhangs", "guide.select.pattern", "guide.select.notes", "guide.select.history"],
+      lines: ["guide.select.click", "guide.select.position", "guide.select.group", "guide.select.align", "guide.select.pivot", "guide.select.layFlat", "guide.select.alignFrame", "guide.select.carry", "guide.select.mateFaces", "guide.select.matePoint", "guide.select.holePattern", "guide.select.threadInsert", "guide.select.magnetPocket", "guide.select.faceTool", "guide.select.supportRib", "guide.select.overhangs", "guide.select.printCheck", "guide.select.pattern", "guide.select.notes", "guide.select.history"],
     },
     {
       title: "guide.group.measure",
@@ -57,7 +60,7 @@ function guideSections(sharedStore: boolean): GuideSection[] {
     {
       title: "guide.group.edges",
       chapter: "edges",
-      lines: ["guide.edges.pick", "guide.edges.apply", "guide.edges.undo", "guide.edges.hollow", "guide.edges.offset", "guide.edges.deleteFace"],
+      lines: ["guide.edges.pick", "guide.edges.apply", "guide.edges.undo", "guide.edges.hollow", "guide.edges.offset", "guide.edges.deleteFace", "guide.edges.mold"],
     },
     {
       title: "guide.group.sketch",
@@ -70,6 +73,7 @@ function guideSections(sharedStore: boolean): GuideSection[] {
       lines: [
         "guide.files.autosave",
         "guide.files.project",
+        "guide.files.earlierVersions",
         "guide.files.export",
         "guide.files.import",
         "guide.files.bugReport",
@@ -126,6 +130,8 @@ export function GuideModal({ onClose, sharedStore = false, sketchMode = false }:
   // Moved by its title bar like every panel, and remembered where it stood.
   const movable = useMovablePanel<HTMLDivElement>("layerling.editor.guidePosition", { floatingStyle: { position: "absolute", margin: 0 } });
   const cardRef = movable.panelRef;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalDialog(dialogRef, { onEscape: onClose, ownEscapeInside: true });
 
   useEffect(() => {
     cardRef.current?.focus();
@@ -133,6 +139,7 @@ export function GuideModal({ onClose, sharedStore = false, sketchMode = false }:
 
   return (
     <div
+      ref={dialogRef}
       className="workspace-modal shortcuts-modal guide-modal"
       role="dialog"
       aria-modal="true"
@@ -140,9 +147,13 @@ export function GuideModal({ onClose, sharedStore = false, sketchMode = false }:
       // Editor and viewport both listen for keys on the window; while this is
       // open, reading about a tool must not also operate it.
       onKeyDown={(event) => {
+        // Saving stays with the editor; stopped here, the browser would offer to save the web page.
+        if (isSaveShortcut(event)) return;
         event.stopPropagation();
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.preventDefault();
+          event.nativeEvent.stopPropagation();
+          markEscapeHandled(event.nativeEvent);
           onClose();
         }
       }}
@@ -162,6 +173,11 @@ export function GuideModal({ onClose, sharedStore = false, sketchMode = false }:
         </header>
         <div className="workspace-modal-content">
           <div className="workspace-modal-body shortcuts-modal-body">
+            {/* At the top, where it is seen without scrolling (Discussion #1990). */}
+            <a className="guide-full-link" href={guideHref(language)} target="_blank" rel="noreferrer">
+              <BookOpen size={16} aria-hidden="true" />
+              {t("guide.fullGuide")}
+            </a>
             <div className="guide-videos">
               <strong>{t("guide.videos")}</strong>
               <ul>
@@ -190,7 +206,6 @@ export function GuideModal({ onClose, sharedStore = false, sketchMode = false }:
           </div>
           <div className="workspace-modal-footer">
             <span>{t("guide.footer")}</span>
-            <a className="guide-footer-link" href={guideHref(language)} target="_blank" rel="noreferrer">{t("guide.fullGuide")}</a>
           </div>
         </div>
       </div>

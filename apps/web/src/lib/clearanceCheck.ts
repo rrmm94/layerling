@@ -1,11 +1,13 @@
 import type { ManifoldToplevel } from "manifold-3d";
 import * as THREE from "three";
 import { MeshBVH } from "three-mesh-bvh";
-import { disposeManifold, shapeToManifoldSolid, visibleExportShapes } from "@/lib/editorBooleans";
-import { getManifoldRuntime } from "@/lib/editorMeshCore";
+import { disposeManifold, exportBodiesWithLooseHoles, shapeToManifoldSolid, visibleExportShapes } from "@/lib/editorBooleans";
+import { getManifoldRuntime, type MeshData } from "@/lib/editorMeshCore";
 import { t } from "@/lib/i18n";
 import type { ManifoldSolid } from "@/lib/manifoldSplit";
+import { hasThickness } from "@/lib/manifoldSkin";
 import { printerPlayStart } from "@/lib/printerPlay";
+import { displayShapeName } from "@/lib/shapeCatalog";
 import { supportRibHolds } from "@/lib/supportRibMark";
 import { isNonSolidShape } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
@@ -88,7 +90,7 @@ export type ClearanceResult = {
 
 export function normalizeClearanceOptions(given: Partial<ClearanceOptions> = {}): ClearanceOptions {
   const number = (value: unknown, fallback: number, [min, max]: [number, number]) => {
-    const parsed = typeof value === "number" ? value : Number(value);
+    const parsed = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
     return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
   };
   return {
@@ -174,6 +176,42 @@ export function clearanceSourceShapes(source: readonly WorkplaneShape[]) {
   return visibleExportShapes(source).visible.filter((shape) => !shape.hole && !isNonSolidShape(shape));
 }
 
+/**
+ * The bodies the clearance, print and layer checks measure: those of clearanceSourceShapes, with the holes left
+ * ungrouped cut out of them as the export cuts them (#203). Without such a hole they are those bodies as they are.
+ * A cut body goes on as its cut mesh, under its own id and name, still a support rib or on a breakaway base; one cut
+ * away entirely drops out, and one whose cut fails stays whole, as in the export.
+ */
+export async function clearanceCheckShapes(source: readonly WorkplaneShape[]): Promise<WorkplaneShape[]> {
+  const { visible } = visibleExportShapes(source);
+  const solids = visible.filter((shape) => !shape.hole && !isNonSolidShape(shape));
+  if (!solids.length || !visible.some((shape) => shape.hole && !isNonSolidShape(shape))) return solids;
+  const { solids: kept, meshes, cut } = await exportBodiesWithLooseHoles(visible);
+  return kept.map((shape, index) => (cut[index] ? cutBodyShape(shape, meshes[index]) ?? shape : shape));
+}
+
+function cutBodyShape(shape: WorkplaneShape, mesh: MeshData): WorkplaneShape | null {
+  const positions = new Float32Array(mesh.faces.length * 9);
+  let offset = 0;
+  for (const face of mesh.faces) {
+    for (const index of face) {
+      const vertex = mesh.vertices[index];
+      if (!vertex) return null;
+      positions[offset++] = vertex[0];
+      positions[offset++] = vertex[1];
+      positions[offset++] = vertex[2];
+    }
+  }
+  // The name as the checks show the body (a box keeps its translated name, not the mesh's).
+  const made = clearanceMeshShape(shape.id, displayShapeName(shape), shape.color, positions);
+  if (!made) return null;
+  return {
+    ...made,
+    ...(shape.supportRibFor ? { supportRibFor: shape.supportRibFor } : {}),
+    ...(shape.breakawayBase ? { breakawayBase: shape.breakawayBase } : {}),
+  };
+}
+
 /** `geometry` is built the first time a pair near enough needs it: parts far from every other never get their tree. */
 type Part = ClearancePart & { solid: ManifoldSolid; geometry: THREE.BufferGeometry | null };
 
@@ -193,16 +231,91 @@ function boxOf(solid: ManifoldSolid): ClearanceBox {
 export function closestPointGeometry(solid: ManifoldSolid) {
   const mesh = solid.getMesh();
   try {
-    const count = mesh.vertProperties.length / mesh.numProp;
-    const position = new Float32Array(count * 3);
-    for (let i = 0; i < count; i += 1) {
-      for (let k = 0; k < 3; k += 1) position[i * 3 + k] = mesh.vertProperties[i * mesh.numProp + k];
-    }
+    const position = mesh.numProp === 3
+      ? new Float32Array(mesh.vertProperties)
+      : (() => {
+        const count = mesh.vertProperties.length / mesh.numProp;
+        const out = new Float32Array(count * 3);
+        for (let i = 0; i < count; i += 1) {
+          for (let k = 0; k < 3; k += 1) out[i * 3 + k] = mesh.vertProperties[i * mesh.numProp + k];
+        }
+        return out;
+      })();
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
-    geometry.setIndex(new THREE.BufferAttribute(Uint32Array.from(mesh.triVerts), 1));
+    geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(mesh.triVerts), 1));
     geometry.boundsTree = new MeshBVH(geometry);
     return geometry;
+  } finally {
+    disposeManifold(mesh);
+  }
+}
+
+/**
+ * The body with its cavities cut back out. A cavity is a skin facing inward, but Manifold.compose leaves out a part of
+ * negative volume: the body came back solid, and a ball printed in a cage overlapped the whole cage (round 31). Each
+ * cavity is turned outward and taken off the body instead.
+ */
+function bodyWithCavities(runtime: ManifoldToplevel, body: ManifoldSolid, cavities: readonly ManifoldSolid[], created: ManifoldSolid[]): ManifoldSolid {
+  let whole = body;
+  for (const cavity of cavities) {
+    const mesh = cavity.getMesh();
+    let turned: ManifoldSolid;
+    try {
+      const triVerts = Uint32Array.from(mesh.triVerts);
+      for (let index = 0; index < triVerts.length; index += 3) {
+        const second = triVerts[index + 1];
+        triVerts[index + 1] = triVerts[index + 2];
+        triVerts[index + 2] = second;
+      }
+      turned = new runtime.Manifold(new runtime.Mesh({ numProp: mesh.numProp, vertProperties: mesh.vertProperties, triVerts }));
+    } finally {
+      disposeManifold(mesh);
+    }
+    created.push(turned);
+    whole = whole.subtract(turned);
+    created.push(whole);
+  }
+  return whole;
+}
+
+/** A corner of a solid's mesh, or null when it has none. */
+function firstCorner(solid: ManifoldSolid): [number, number, number] | null {
+  const mesh = solid.getMesh();
+  try {
+    if (mesh.vertProperties.length < 3) return null;
+    return [mesh.vertProperties[0], mesh.vertProperties[1], mesh.vertProperties[2]];
+  } finally {
+    disposeManifold(mesh);
+  }
+}
+
+/** Whether `point` lies inside the closed solid, by the crossings of a ray along a slightly skewed direction. */
+function pointInsideSolid(solid: ManifoldSolid, point: readonly [number, number, number]) {
+  const mesh = solid.getMesh();
+  try {
+    const props = mesh.vertProperties;
+    const stride = mesh.numProp;
+    const tris = mesh.triVerts;
+    // Skewed off the axes so the ray does not run along an edge or through a corner of an axis-aligned mesh.
+    const dir = [0.8726, 0.3412, 0.3496];
+    let crossings = 0;
+    for (let t = 0; t < tris.length; t += 3) {
+      const a = tris[t] * stride, b = tris[t + 1] * stride, c = tris[t + 2] * stride;
+      const e1 = [props[b] - props[a], props[b + 1] - props[a + 1], props[b + 2] - props[a + 2]];
+      const e2 = [props[c] - props[a], props[c + 1] - props[a + 1], props[c + 2] - props[a + 2]];
+      const p = [dir[1] * e2[2] - dir[2] * e2[1], dir[2] * e2[0] - dir[0] * e2[2], dir[0] * e2[1] - dir[1] * e2[0]];
+      const det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+      if (Math.abs(det) < 1e-12) continue;
+      const s = [point[0] - props[a], point[1] - props[a + 1], point[2] - props[a + 2]];
+      const u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det;
+      if (u < 0 || u > 1) continue;
+      const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+      const v = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) / det;
+      if (v < 0 || u + v > 1) continue;
+      if ((e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det > 1e-9) crossings += 1;
+    }
+    return crossings % 2 === 1;
   } finally {
     disposeManifold(mesh);
   }
@@ -215,30 +328,41 @@ export function closestPointGeometry(solid: ManifoldSolid) {
  */
 export function separateParts(runtime: ManifoldToplevel, solid: ManifoldSolid, created: ManifoldSolid[]): ManifoldSolid[] {
   const components = solid.decompose();
-  created.push(...components);
-  const bodies = components.filter((component) => component.volume() > 0);
-  const cavities = components.filter((component) => component.volume() < 0);
-  if (bodies.length <= 1) return [solid];
+  // One by one: a scan in hundreds of thousands of pieces is past what a spread call takes as arguments.
+  for (const component of components) created.push(component);
+  // Skins thinner than a micrometre in an imported mesh are no parts (#2510): checked against the body they hung the page.
+  const pieces = components.filter(hasThickness);
+  const bodies = pieces.filter((component) => component.volume() > 0);
+  const cavities = pieces.filter((component) => component.volume() < 0);
+  if (bodies.length === 0) return [solid];
+  if (bodies.length === 1) {
+    if (pieces.length === components.length) return [solid];
+    // The one body with its cavities, without the skins thinner than a micrometre it came with.
+    return [bodyWithCavities(runtime, bodies[0], cavities, created)];
+  }
   if (!cavities.length) return bodies;
   const holes = new Map<ManifoldSolid, ManifoldSolid[]>();
   for (const cavity of cavities) {
     const box = cavity.boundingBox();
-    // The smallest skin round the cavity's box holds it.
-    const holder = bodies
+    // The smallest skin round the cavity's box holds it; where the boxes of several skins hold it (an L-shaped body
+    // beside a hollow box), the smallest one a corner of the cavity lies in.
+    const candidates = bodies
       .filter((body) => {
         const outer = body.boundingBox();
         return [0, 1, 2].every((k) => outer.min[k] <= box.min[k] + 1e-9 && outer.max[k] >= box.max[k] - 1e-9);
       })
-      .sort((p, q) => p.volume() - q.volume())[0];
+      .sort((p, q) => p.volume() - q.volume());
+    let holder = candidates[0];
+    if (candidates.length > 1) {
+      const corner = firstCorner(cavity);
+      if (corner) holder = candidates.find((body) => pointInsideSolid(body, corner)) ?? holder;
+    }
     if (holder) holes.set(holder, [...(holes.get(holder) ?? []), cavity]);
   }
   return bodies.map((body) => {
     const inside = holes.get(body);
     if (!inside) return body;
-    // A cavity is a skin facing inward: joined with its body it is the body with the cavity in it.
-    const whole = runtime.Manifold.compose([body, ...inside]);
-    created.push(whole);
-    return whole;
+    return bodyWithCavities(runtime, body, inside, created);
   });
 }
 
@@ -249,7 +373,7 @@ export function separateParts(runtime: ManifoldToplevel, solid: ManifoldSolid, c
  */
 export async function checkClearance(source: readonly WorkplaneShape[], given: Partial<ClearanceOptions> = {}, partLabel: (n: number) => string = (n) => t("clearance.part", { number: n })): Promise<ClearanceResult> {
   const options = normalizeClearanceOptions(given);
-  const shapes = clearanceSourceShapes(source);
+  const shapes = await clearanceCheckShapes(source);
   const empty: ClearanceResult = { parts: [], overlaps: [], touching: [], tight: [], fine: [], clearCount: 0, unchecked: [], tooFew: true };
   if (!shapes.length) return empty;
   const runtime = await getManifoldRuntime();
@@ -257,7 +381,14 @@ export async function checkClearance(source: readonly WorkplaneShape[], given: P
   const parts: Part[] = [];
   try {
     for (const shape of shapes) {
-      const solid = shapeToManifoldSolid(runtime, shape, created);
+      // An open mesh too large to cap is refused as "Not manifold" (#1711, as in checkPrint): skip that body like
+      // one the kernel cannot read, instead of the whole check failing.
+      let solid: ManifoldSolid | null = null;
+      try {
+        solid = shapeToManifoldSolid(runtime, shape, created);
+      } catch {
+        solid = null;
+      }
       if (!solid) continue;
       created.push(solid);
       if (solid.status() !== "NoError" || solid.numTri() === 0) continue;
@@ -267,7 +398,7 @@ export async function checkClearance(source: readonly WorkplaneShape[], given: P
         parts.push({
           key: part === null ? shape.id : `${shape.id}#${part}`,
           id: shape.id,
-          name: clearancePartName(shape.name, part, partLabel),
+          name: clearancePartName(displayShapeName(shape), part, partLabel),
           part,
           box: boxOf(piece),
           triangles: piece.numTri(),
@@ -319,8 +450,8 @@ export async function checkClearance(source: readonly WorkplaneShape[], given: P
           const hitA = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 };
           const hitB = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 };
           const bvh = partGeometry(a).boundsTree as MeshBVH;
-          const found = bvh.closestPointToGeometry(partGeometry(b), identity, hitA, hitB, 0, options.searchLength);
-          if (!found && volume <= 0) {
+          const found = bvh.closestPointToGeometry(partGeometry(b), identity, hitA, hitB, 1e-9, options.searchLength);
+          if ((!found || hitA.distance > options.searchLength) && volume <= 0) {
             result.clearCount += 1;
             continue;
           }

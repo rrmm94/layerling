@@ -1,4 +1,8 @@
 import * as THREE from "three";
+import { shaftBore, shaftBoreCornerAngles, shaftBoreRadiusAt, type ShaftBore, type ShaftBoreFields } from "@/lib/shaftBore";
+import { MIN_HIRTH_TEETH, MAX_HIRTH_TEETH, MIN_HIRTH_TOOTH_HEIGHT, MIN_HIRTH_STEEP_FLANK, MAX_HIRTH_STEEP_FLANK } from "@/lib/shapeSettingLimits";
+
+export { MIN_HIRTH_TEETH, MAX_HIRTH_TEETH, MIN_HIRTH_TOOTH_HEIGHT, MIN_HIRTH_STEEP_FLANK, MAX_HIRTH_STEEP_FLANK } from "@/lib/shapeSettingLimits";
 
 /*
  * A Hirth joint (#1016): a disc whose top is a ring of V-shaped teeth running
@@ -28,8 +32,6 @@ import * as THREE from "three";
  */
 
 export const DEFAULT_HIRTH_TEETH = 24;
-export const MIN_HIRTH_TEETH = 6;
-export const MAX_HIRTH_TEETH = 90;
 export const DEFAULT_HIRTH_DIAMETER = 40;
 export const DEFAULT_HIRTH_HEIGHT = 10;
 export const DEFAULT_HIRTH_BORE = 10;
@@ -37,10 +39,6 @@ export const DEFAULT_HIRTH_BORE = 10;
 export const MIN_HIRTH_BASE = 0.4;
 /** The narrowest ring between the bore and the outside, in mm. */
 export const MIN_HIRTH_WALL = 1;
-export const MIN_HIRTH_TOOTH_HEIGHT = 0.2;
-/** Saw teeth: the steep flank's angle to the face, in degrees. */
-export const MIN_HIRTH_STEEP_FLANK = 45;
-export const MAX_HIRTH_STEEP_FLANK = 90;
 export const DEFAULT_HIRTH_STEEP_FLANK = 90;
 /** A flank narrower than this share of a tooth is a step (a wall through the axis). */
 const STEP_SPLIT = 1e-6;
@@ -53,15 +51,17 @@ export type HirthMeasures = {
   teeth: number;
   /** Crest over root at the rim. */
   toothHeight: number;
-  /** 0 for none. */
+  /** 0 for none; the round part of the bore, its clearance included. */
   boreRadius: number;
+  /** The bore as it is cut, round or with the flats of a motor shaft (Discussion #2436); null for none. In mm, round on any rim. */
+  bore: ShaftBore | null;
   /** Where every crest and root line meets the axis. */
   apexY: number;
   /** How far past its crest a tooth's root lies, as a share of one tooth: 0.5 for symmetric teeth, 0 or 1 for a step. */
   split: number;
 };
 
-type HirthSource = { teeth?: number; toothSize?: number; centerHoleSize?: number; hirthSteepFlank?: number; hirthReverse?: boolean; height: number };
+type HirthSource = { teeth?: number; toothSize?: number; centerHoleSize?: number; hirthSteepFlank?: number; hirthReverse?: boolean; height: number } & ShaftBoreFields;
 
 export function normalizeHirthTeeth(value?: number) {
   const teeth = Math.round(Number.isFinite(value) ? (value as number) : DEFAULT_HIRTH_TEETH);
@@ -109,7 +109,7 @@ export function normalizeHirthSteepFlank(value: number | undefined | null) {
 export function hirthSplit(width: number, depth: number, teeth: number, toothHeight: number, steepFlank?: number, reverse?: boolean) {
   const angle = normalizeHirthSteepFlank(steepFlank);
   if (angle === undefined) return 0.5;
-  const pitch = (Math.PI * Math.min(width, depth)) / normalizeHirthTeeth(teeth);
+  const pitch = (Math.PI * Math.max(0.01, Math.min(width, depth))) / normalizeHirthTeeth(teeth);
   const run = angle >= MAX_HIRTH_STEEP_FLANK ? 0 : toothHeight / Math.tan(THREE.MathUtils.degToRad(angle));
   let steep = Math.min(0.5, Math.max(0, run / pitch));
   if (steep < STEP_SPLIT) steep = 0;
@@ -118,7 +118,7 @@ export function hirthSplit(width: number, depth: number, teeth: number, toothHei
 
 /** Saw teeth's gentle flank: its angle to the face at the rim, in degrees (on a round joint). */
 export function hirthGentleFlankAngle(width: number, depth: number, teeth: number, toothHeight: number, split: number) {
-  const pitch = (Math.PI * Math.min(width, depth)) / normalizeHirthTeeth(teeth);
+  const pitch = (Math.PI * Math.max(0.01, Math.min(width, depth))) / normalizeHirthTeeth(teeth);
   const run = Math.max(1e-9, Math.max(split, 1 - split) * pitch);
   return THREE.MathUtils.radToDeg(Math.atan2(toothHeight, run));
 }
@@ -131,18 +131,23 @@ export function hirthFlankAngle(width: number, depth: number, teeth: number, too
 }
 
 export function hirthMeasures(shape: HirthSource, width: number, depth: number): HirthMeasures {
+  const safeWidth = Math.max(0.01, Number.isFinite(width) ? width : 0.01);
+  const safeDepth = Math.max(0.01, Number.isFinite(depth) ? depth : 0.01);
   const teeth = normalizeHirthTeeth(shape.teeth);
-  const height = Math.max(MIN_HIRTH_BASE + MIN_HIRTH_TOOTH_HEIGHT, shape.height);
-  const toothHeight = normalizeHirthToothHeight(shape.toothSize, width, depth, height, teeth);
+  const height = Math.max(MIN_HIRTH_BASE + MIN_HIRTH_TOOTH_HEIGHT, Number.isFinite(shape.height) ? shape.height : MIN_HIRTH_BASE + MIN_HIRTH_TOOTH_HEIGHT);
+  const toothHeight = normalizeHirthToothHeight(shape.toothSize, safeWidth, safeDepth, height, teeth);
+  // Round, or with the flats of a motor shaft (Discussion #2436), the clearance on top within the ring's limit.
+  const bore = shaftBore(normalizeHirthBore(shape.centerHoleSize, safeWidth, safeDepth), shape, hirthBoreLimit(safeWidth, safeDepth));
   return {
-    rx: width / 2,
-    rz: depth / 2,
+    rx: safeWidth / 2,
+    rz: safeDepth / 2,
     height,
     teeth,
     toothHeight,
-    boreRadius: normalizeHirthBore(shape.centerHoleSize, width, depth) / 2,
+    boreRadius: bore?.radius ?? 0,
+    bore,
     apexY: height - toothHeight / 2,
-    split: hirthSplit(width, depth, teeth, toothHeight, shape.hirthSteepFlank, shape.hirthReverse),
+    split: hirthSplit(safeWidth, safeDepth, teeth, toothHeight, shape.hirthSteepFlank, shape.hirthReverse),
   };
 }
 
@@ -202,8 +207,9 @@ export function hirthSurfaceY(measures: HirthMeasures, x: number, z: number) {
  */
 export function createHirthGeometry(width: number, height: number, depth: number, shape: Omit<HirthSource, "height">) {
   const measures = hirthMeasures({ ...shape, height }, width, depth);
-  const { rx, rz, teeth, boreRadius, apexY, toothHeight, split } = measures;
+  const { rx, rz, teeth, boreRadius, bore, apexY, toothHeight, split } = measures;
   const flanks = flankCoefficients(teeth, split);
+  const shapedBore = bore?.flat ? bore : null;
   // At least 128 corners round the rim, two on every flank, and every crest and root among them.
   const raysFor = (flank: Flank) => Math.max(2, Math.ceil(((flank.to - flank.from) * 128) / (2 * Math.PI)));
   const positions: number[] = [];
@@ -213,33 +219,83 @@ export function createHirthGeometry(width: number, height: number, depth: number
     const count = raysFor(flank);
     for (let step = 0; step < count; step += 1) rays.push({ flank: index, angle: flank.from + ((flank.to - flank.from) * step) / count });
   });
+  // A bore with flats (Discussion #2436) gets a ray through every corner, so its flats stay straight and its corners sharp.
+  if (shapedBore) {
+    const start = flanks[0].from;
+    for (const corner of shaftBoreCornerAngles(shapedBore)) {
+      // The corner's direction in the unit frame the rays are counted in.
+      let angle = Math.atan2(Math.sin(corner) / rz, Math.cos(corner) / rx) - start;
+      angle = (((angle % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) + start;
+      // A ray already there, also across the seam where the turn starts again.
+      if (rays.some((ray) => Math.abs(ray.angle - angle) < 1e-9 || Math.abs(ray.angle + 2 * Math.PI - angle) < 1e-9)) continue;
+      const flank = flanks.findIndex((candidate) => angle >= candidate.from && angle < candidate.to);
+      rays.push({ flank: flank >= 0 ? flank : flanks.length - 1, angle });
+    }
+    rays.sort((a, b) => a.angle - b.angle);
+  }
   const surfaceY = (flank: number, u: number, v: number) => apexY + (toothHeight / 2) * (flanks[flank].a * u + flanks[flank].b * v);
   // A ray's points in the unit frame: on the rim, and where it crosses the round bore.
   const outer = (angle: number) => ({ u: Math.cos(angle), v: Math.sin(angle) });
   const inner = (angle: number) => {
     if (boreRadius <= 0) return { u: 0, v: 0 };
-    const along = boreRadius / Math.hypot(rx * Math.cos(angle), rz * Math.sin(angle));
+    // In mm the bore is round, or flat towards x where a flat lies.
+    const reach = shapedBore ? shaftBoreRadiusAt(shapedBore, Math.atan2(rz * Math.sin(angle), rx * Math.cos(angle))) : boreRadius;
+    const along = reach / Math.hypot(rx * Math.cos(angle), rz * Math.sin(angle));
     return { u: Math.cos(angle) * along, v: Math.sin(angle) * along };
   };
   const at = (point: { u: number; v: number }, y: number): [number, number, number] => [point.u * rx, y, point.v * rz];
-  const push = (points: Array<[number, number, number]>, normal: (point: [number, number, number]) => [number, number, number]) => {
-    for (const point of points) {
-      positions.push(...point);
-      normals.push(...normal(point));
-    }
-  };
+  const rx2 = rx * rx;
+  const rz2 = rz * rz;
   const flat = (a: [number, number, number], b: [number, number, number], c: [number, number, number], outward: [number, number, number]) => {
-    const n = new THREE.Vector3().crossVectors(new THREE.Vector3(...b).sub(new THREE.Vector3(...a)), new THREE.Vector3(...c).sub(new THREE.Vector3(...a)));
-    if (n.lengthSq() < 1e-24) return;
-    const flip = n.dot(new THREE.Vector3(...outward)) < 0;
-    n.normalize().multiplyScalar(flip ? -1 : 1);
-    push(flip ? [a, c, b] : [a, b, c], () => [n.x, n.y, n.z]);
+    const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+    const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+    let nx = aby * acz - abz * acy;
+    let ny = abz * acx - abx * acz;
+    let nz = abx * acy - aby * acx;
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (lenSq < 1e-24) return;
+    const flip = nx * outward[0] + ny * outward[1] + nz * outward[2] < 0;
+    const invLen = (flip ? -1 : 1) / Math.sqrt(lenSq);
+    nx *= invLen;
+    ny *= invLen;
+    nz *= invLen;
+    if (flip) {
+      positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+    } else {
+      positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    }
+    normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
   };
-  const radial = (point: [number, number, number], sign: number): [number, number, number] => {
-    const n = new THREE.Vector3((point[0] / (rx * rx)) * sign, 0, (point[2] / (rz * rz)) * sign);
-    if (n.lengthSq() < 1e-24) return [0, 0, 0];
-    n.normalize();
-    return [n.x, n.y, n.z];
+  // Which flat of a bore with flats a piece of its wall between two bottom points lies on: 1 on +x, -1 on -x,
+  // 0 on the round part. Both ends decide, so the round part's ends at a corner stay round.
+  const flatSide = (b1: [number, number, number], b2: [number, number, number]) => {
+    const flat = shapedBore?.flat;
+    if (!flat) return 0;
+    if (b1[0] >= flat.offset - 1e-6 && b2[0] >= flat.offset - 1e-6) return 1;
+    if (flat.double && b1[0] <= -flat.offset + 1e-6 && b2[0] <= -flat.offset + 1e-6) return -1;
+    return 0;
+  };
+  const pushRadial = (px: number, pz: number, sign: number, side: number) => {
+    // The wall of a bore with flats faces in from the flat, or from the round part as a true circle.
+    if (shapedBore && sign < 0) {
+      if (side !== 0) {
+        normals.push(-side, 0, 0);
+        return;
+      }
+      const length = Math.hypot(px, pz);
+      if (length > 1e-12) normals.push(-px / length, 0, -pz / length);
+      else normals.push(0, 0, 0);
+      return;
+    }
+    const nx = (px / rx2) * sign;
+    const nz = (pz / rz2) * sign;
+    const lenSq = nx * nx + nz * nz;
+    if (lenSq < 1e-24) {
+      normals.push(0, 0, 0);
+      return;
+    }
+    const invLen = 1 / Math.sqrt(lenSq);
+    normals.push(nx * invLen, 0, nz * invLen);
   };
   type P = [number, number, number];
   // A piece of the outer wall (sign 1) or the bore's (-1) between two rays, from the bottom b1, b2 up to
@@ -247,14 +303,51 @@ export function createHirthGeometry(width: number, height: number, depth: number
   // has to pass through. Fanned from the bottom corner across from that side.
   const wall = (b1: P, b2: P, t1: P, t2: P, sign: number, low1?: P, low2?: P) => {
     const polygon: P[] = low1 ? [b2, t2, t1, low1, b1] : low2 ? [b1, b2, low2, t2, t1] : [b1, b2, t2, t1];
+    const side = sign < 0 ? flatSide(b1, b2) : 0;
+    const a = polygon[0];
     for (let corner = 1; corner + 1 < polygon.length; corner += 1) {
-      const a = polygon[0];
       const b = polygon[corner];
       const c = polygon[corner + 1];
-      const n = new THREE.Vector3().crossVectors(new THREE.Vector3(...b).sub(new THREE.Vector3(...a)), new THREE.Vector3(...c).sub(new THREE.Vector3(...a)));
-      if (n.lengthSq() < 1e-24) continue;
-      const facing = new THREE.Vector3(...radial([(a[0] + b[0] + c[0]) / 3, 0, (a[2] + b[2] + c[2]) / 3], sign));
-      push(n.dot(facing) >= 0 ? [a, b, c] : [a, c, b], (point) => radial(point, sign));
+      const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+      const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      if (nx * nx + ny * ny + nz * nz < 1e-24) continue;
+      const mx = (a[0] + b[0] + c[0]) / 3;
+      const mz = (a[2] + b[2] + c[2]) / 3;
+      let fx = 0, fz = 0;
+      if (shapedBore && sign < 0) {
+        if (side !== 0) {
+          fx = -side;
+        } else {
+          const length = Math.hypot(mx, mz);
+          if (length > 1e-12) {
+            fx = -mx / length;
+            fz = -mz / length;
+          }
+        }
+      } else {
+        const rnx = (mx / rx2) * sign;
+        const rnz = (mz / rz2) * sign;
+        const rLenSq = rnx * rnx + rnz * rnz;
+        if (rLenSq >= 1e-24) {
+          const inv = 1 / Math.sqrt(rLenSq);
+          fx = rnx * inv;
+          fz = rnz * inv;
+        }
+      }
+      if (nx * fx + nz * fz >= 0) {
+        positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+        pushRadial(a[0], a[2], sign, side);
+        pushRadial(b[0], b[2], sign, side);
+        pushRadial(c[0], c[2], sign, side);
+      } else {
+        positions.push(a[0], a[1], a[2], c[0], c[1], c[2], b[0], b[1], b[2]);
+        pushRadial(a[0], a[2], sign, side);
+        pushRadial(c[0], c[2], sign, side);
+        pushRadial(b[0], b[2], sign, side);
+      }
     }
   };
   const tops = (flank: number, i: { u: number; v: number }, o: { u: number; v: number }): [P, P] => [at(i, surfaceY(flank, i.u, i.v)), at(o, surfaceY(flank, o.u, o.v))];
@@ -274,8 +367,17 @@ export function createHirthGeometry(width: number, height: number, depth: number
     const [inner2, outer2] = tops(flank, i2, o2);
     const top: P[] = [inner1, outer1, outer2, inner2];
     const up: P = [0, 1, 0];
-    flat(top[0], top[1], top[2], up);
-    if (boreRadius > 0) flat(top[0], top[2], top[3], up);
+    // A flat through the axis (a D at its deepest) puts a bore point on it: then the strip is split along its
+    // other diagonal, or one of its triangles would lie flat on a line and leave an edge open.
+    const atAxis = (point: { u: number; v: number }) => point.u === 0 && point.v === 0;
+    const across = boreRadius > 0 && atAxis(i1) && !atAxis(i2);
+    if (across) {
+      flat(top[0], top[1], top[3], up);
+      flat(top[1], top[2], top[3], up);
+    } else {
+      flat(top[0], top[1], top[2], up);
+      if (boreRadius > 0) flat(top[0], top[2], top[3], up);
+    }
     // A step at either end: the flank beside it is lower or higher there. A lower one is a corner on this
     // strip's walls; the step's own wall is drawn once, by the strip before it.
     const [prevInner, prevOuter] = tops(previous.flank, i1, o1);
@@ -297,9 +399,14 @@ export function createHirthGeometry(width: number, height: number, depth: number
     wall(at(o1, 0), at(o2, 0), outer1, outer2, 1, lowOuter1, lowOuter2);
     // The flat bottom, a ring (or a fan without a bore).
     const down: P = [0, -1, 0];
-    flat(at(i1, 0), at(o1, 0), at(o2, 0), down);
+    if (across) {
+      flat(at(i1, 0), at(o1, 0), at(i2, 0), down);
+      flat(at(o1, 0), at(o2, 0), at(i2, 0), down);
+    } else {
+      flat(at(i1, 0), at(o1, 0), at(o2, 0), down);
+      if (boreRadius > 0) flat(at(i1, 0), at(o2, 0), at(i2, 0), down);
+    }
     if (boreRadius > 0) {
-      flat(at(i1, 0), at(o2, 0), at(i2, 0), down);
       wall(at(i1, 0), at(i2, 0), inner1, inner2, -1, lowInner1, lowInner2);
     }
   });

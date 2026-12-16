@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMessages } from "./build-guide.mjs";
+import { findChromium } from "./find-chromium.mjs";
 import { scenes } from "./guide-scenes.mjs";
 
 // Takes the guide's pictures from the running program, once per language.
@@ -17,65 +18,113 @@ import { scenes } from "./guide-scenes.mjs";
 // interface changes. Scenes live in scripts/guide-scenes.mjs.
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
-const option = (name, fallback) => {
-  const at = args.indexOf(`--${name}`);
-  return at >= 0 ? args[at + 1] : fallback;
-};
+export function parseCliOption(argv, name, fallback) {
+  const at = argv.indexOf(`--${name}`);
+  const next = at >= 0 ? argv[at + 1] : undefined;
+  return next !== undefined && !next.startsWith("--") ? next : fallback;
+}
+const option = (name, fallback) => parseCliOption(args, name, fallback);
 const BASE = option("base", "http://localhost:3010");
-const only = option("only", "")?.split(",").filter(Boolean);
-const languages = option("lang", "de,en").split(",");
+const only = String(option("only", "")).split(",").filter(Boolean);
+const languages = String(option("lang", "de,en")).split(",").filter(Boolean);
 const WIDTH = Number(option("width", 1280));
 const HEIGHT = Number(option("height", 800));
-const EDGE = process.env.EDGE_PATH ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function session(language, port) {
+export function deviceMetrics(width, height) {
+  return {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+    // A screen larger than the window: the editor takes a window as big as the screen for F11 and hides its title row (focus mode).
+    screenWidth: width + 640,
+    screenHeight: height + 400,
+  };
+}
+
+export function waitForSocketOpen(socket) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      socket.removeEventListener("open", onOpen);
+      socket.removeEventListener("error", onError);
+      socket.removeEventListener("close", onClose);
+    };
+    const onOpen = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error("DevTools WebSocket failed to open")); };
+    const onClose = () => { cleanup(); reject(new Error("DevTools WebSocket closed before opening")); };
+    socket.addEventListener("open", onOpen, { once: true });
+    socket.addEventListener("error", onError, { once: true });
+    socket.addEventListener("close", onClose, { once: true });
+  });
+}
+
+export function createCdpSender(socket) {
+  let sequence = 0;
+  return (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++sequence;
+    const cleanup = () => {
+      socket.removeEventListener("message", onMessage);
+      socket.removeEventListener("error", onError);
+      socket.removeEventListener("close", onClose);
+    };
+    const onMessage = (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id !== id) return;
+      cleanup();
+      resolve(message.result ?? message);
+    };
+    const onError = () => { cleanup(); reject(new Error(`CDP ${method}: WebSocket error`)); };
+    const onClose = () => { cleanup(); reject(new Error(`CDP ${method}: WebSocket closed`)); };
+    socket.addEventListener("message", onMessage);
+    socket.addEventListener("error", onError, { once: true });
+    socket.addEventListener("close", onClose, { once: true });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
+
+async function session(edgePath, language, port) {
   const profile = mkdtempSync(join(tmpdir(), "edge-guide-"));
-  const edge = spawn(EDGE, [
+  const edge = spawn(edgePath, [
     // A fresh profile otherwise downloads about 500 MB of Edge components on every start.
     "--headless=new", "--disable-gpu", "--disable-extensions", "--no-first-run",
     "--disable-component-update", "--disable-background-networking", `--lang=${language === "de" ? "de-DE" : "en-US"}`,
     `--window-size=${WIDTH},${HEIGHT}`, `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: "ignore" });
-  for (let i = 0; i < 60; i += 1) {
-    try { if ((await fetch(`http://127.0.0.1:${port}/json/version`)).ok) break; } catch { /* still starting */ }
-    await wait(250);
-  }
-  const tab = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
-  const socket = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
-  let sequence = 0;
-  const send = (method, params = {}) => new Promise((resolve) => {
-    const id = ++sequence;
-    const listener = (event) => {
-      const message = JSON.parse(event.data);
-      if (message.id !== id) return;
-      socket.removeEventListener("message", listener);
-      resolve(message.result ?? message);
-    };
-    socket.addEventListener("message", listener);
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-  const evaluate = async (expression) => {
-    const response = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
-    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? "evaluate failed");
-    return response.result?.value;
-  };
-  await send("Page.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-  await send("Page.setWebLifecycleState", { state: "active" });
+  let socket = null;
   const close = () => {
-    try { socket.close(); } catch { /* already closed */ }
+    try { socket?.close(); } catch { /* already closed */ }
     edge.kill();
     try { rmSync(profile, { recursive: true, force: true }); } catch { /* Edge still lets go of the folder */ }
   };
-  return { send, evaluate, close };
+  try {
+    for (let i = 0; i < 60; i += 1) {
+      try { if ((await fetch(`http://127.0.0.1:${port}/json/version`)).ok) break; } catch { /* still starting */ }
+      await wait(250);
+    }
+    const tab = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+    socket = new WebSocket(tab.webSocketDebuggerUrl);
+    await waitForSocketOpen(socket);
+    const send = createCdpSender(socket);
+    const evaluate = async (expression) => {
+      const response = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+      if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? "evaluate failed");
+      return response.result?.value;
+    };
+    await send("Page.enable");
+    await send("Emulation.setDeviceMetricsOverride", deviceMetrics(WIDTH, HEIGHT));
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await send("Page.setWebLifecycleState", { state: "active" });
+    return { send, evaluate, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
 }
 
-async function run(language, port) {
+async function run(edgePath, language, port) {
   const messages = await loadMessages(language);
-  const { send, evaluate, close } = await session(language, port);
+  const { send, evaluate, close } = await session(edgePath, language, port);
   const imageDirectory = join(root, "docs", "guide", "images", language);
   mkdirSync(imageDirectory, { recursive: true });
   const editorList = async () => {
@@ -86,7 +135,10 @@ async function run(language, port) {
   let loads = 0;
 
   const ctx = {
-    language, wait, evaluate, send, BASE,
+    language, wait, evaluate, send, BASE, WIDTH, HEIGHT,
+    async setViewportSize(width = WIDTH, height = HEIGHT) {
+      await send("Emulation.setDeviceMetricsOverride", deviceMetrics(width, height));
+    },
     /** The interface's own wording, so a scene finds buttons by the name a reader sees. */
     t: (key, values = {}) => {
       const text = messages[key];
@@ -109,7 +161,15 @@ async function run(language, port) {
         await wait(1500);
         ownEditor = null;
         for (let tries = 0; tries < 60 && ownEditor === null; tries += 1) {
-          ownEditor = (await editorList()).find((editor) => editor.url?.endsWith(mark))?.editorNumber ?? null;
+          // The page puts the design it made into the address (`project=`), so the mark is looked for among its parameters.
+          ownEditor =
+            (await editorList()).find((editor) => {
+              try {
+                return new URL(editor.url ?? "").searchParams.get("guide") === `${language}-${loads}`;
+              } catch {
+                return false;
+              }
+            })?.editorNumber ?? null;
           if (ownEditor === null) await wait(500);
         }
         if (ownEditor === null) throw new Error("the editor did not report to the bridge");
@@ -252,23 +312,33 @@ async function run(language, port) {
     },
   };
 
-  await send("Page.navigate", { url: `${BASE}/` });
-  await wait(3000);
-  await evaluate(`localStorage.setItem("layerling.language", ${JSON.stringify(language)}); localStorage.setItem("layerling.theme", "light"); true`);
+  try {
+    await send("Page.navigate", { url: `${BASE}/` });
+    await wait(3000);
+    await evaluate(`localStorage.setItem("layerling.language", ${JSON.stringify(language)}); localStorage.setItem("layerling.theme", "light"); true`);
 
-  const wanted = Object.entries(scenes).filter(([name]) => !only?.length || only.includes(name));
-  for (const [name, scene] of wanted) {
-    try {
-      await scene(ctx);
-    } catch (error) {
-      console.log(`  ${language}/${name}: FAILED - ${error.message}`);
+    const wanted = Object.entries(scenes).filter(([name]) => !only?.length || only.includes(name));
+    for (const [name, scene] of wanted) {
+      try {
+        await scene(ctx);
+      } catch (error) {
+        console.log(`  ${language}/${name}: FAILED - ${error.message}`);
+      }
     }
+  } finally {
+    close();
   }
-  close();
 }
 
-// The languages run side by side, each in its own browser on its own port: a run takes about as long as one language.
-const port = 9400 + Math.floor(Math.random() * 300);
-console.log(`Languages ${languages.join(", ")}`);
-await Promise.all(languages.map((language, index) => run(language, port + index)));
-if (!existsSync(join(root, "docs", "guide", "images"))) console.log("No pictures were written.");
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const EDGE = findChromium(["EDGE_PATH", "CHROME_PATH"]);
+  if (!EDGE) {
+    console.error("[guide-screenshots] No Chromium/Edge browser found. Set EDGE_PATH or CHROME_PATH.");
+    process.exit(1);
+  }
+  // The languages run side by side, each in its own browser on its own port: a run takes about as long as one language.
+  const port = 9400 + Math.floor(Math.random() * 300);
+  console.log(`Languages ${languages.join(", ")}`);
+  await Promise.all(languages.map((language, index) => run(EDGE, language, port + index)));
+  if (!existsSync(join(root, "docs", "guide", "images"))) console.log("No pictures were written.");
+}

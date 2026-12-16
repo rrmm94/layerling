@@ -19,14 +19,21 @@ import type { BentTubeInnerProfile, BentTubeProfile, BentTubeSegment, WorkplaneS
  * horizontal plane towards -Z, and roll +90 turns it upwards (+Y). The
  * profile's own axes are carried along the path, so a square tube keeps its
  * orientation relative to the material when the bend plane is rolled.
+ *
+ * The rectangle profile (a slot for a flat ribbon, Discussion #2525) is the
+ * size high (along v, up at the start) and its own width wide (along u, the
+ * first bend's side at the start); the other profiles are regular.
  */
 
-export const BENT_TUBE_PROFILES: readonly BentTubeProfile[] = ["round", "square", "hexagon", "octagon"];
+export const BENT_TUBE_PROFILES: readonly BentTubeProfile[] = ["round", "square", "hexagon", "octagon", "rectangle"];
+// A rectangle has a width of its own, which an opening would need as well: openings keep the regular profiles.
 export const BENT_TUBE_INNER_PROFILES: readonly BentTubeInnerProfile[] = ["none", "round", "square", "hexagon", "octagon"];
 
 export const DEFAULT_BENT_TUBE_PROFILE: BentTubeProfile = "round";
 export const DEFAULT_BENT_TUBE_INNER_PROFILE: BentTubeInnerProfile = "round";
 export const DEFAULT_BENT_TUBE_SIZE = 10;
+/** The rectangle profile's width when none is given: twice its height, a flat slot. */
+export const DEFAULT_BENT_TUBE_PROFILE_WIDTH_FACTOR = 2;
 export const DEFAULT_BENT_TUBE_WALL = 1.5;
 export const DEFAULT_BENT_TUBE_QUALITY = 32;
 
@@ -60,6 +67,8 @@ export type BentTubeShapeFields = {
   bentTubeProfile?: BentTubeProfile;
   bentTubeInnerProfile?: BentTubeInnerProfile;
   bentTubeSize?: number;
+  /** The rectangle profile's width in mm (its height is the size); the other profiles have none. */
+  bentTubeProfileWidth?: number;
   bentTubeWall?: number;
   bentTubeQuality?: number;
   bentTubeSegments?: BentTubeSegment[];
@@ -69,6 +78,8 @@ export type BentTubeSettings = {
   profile: BentTubeProfile;
   innerProfile: BentTubeInnerProfile;
   size: number;
+  /** The rectangle profile's width; the size for the other profiles, which have no width of their own. */
+  width: number;
   wall: number;
   quality: number;
   segments: BentTubeSegment[];
@@ -94,13 +105,18 @@ export function normalizeBentTubeSize(value: unknown) {
   return clamp(finite(value, DEFAULT_BENT_TUBE_SIZE), MIN_BENT_TUBE_SIZE, MAX_BENT_TUBE_SIZE);
 }
 
+/** The rectangle profile's width: as the size allows, twice the size when none is given. */
+export function normalizeBentTubeProfileWidth(value: unknown, size: number) {
+  return clamp(finite(value, size * DEFAULT_BENT_TUBE_PROFILE_WIDTH_FACTOR), MIN_BENT_TUBE_SIZE, MAX_BENT_TUBE_SIZE);
+}
+
 export function normalizeBentTubeQuality(value: unknown) {
   const rounded = Math.round(clamp(finite(value, DEFAULT_BENT_TUBE_QUALITY), MIN_BENT_TUBE_QUALITY, MAX_BENT_TUBE_QUALITY) / 4) * 4;
   return clamp(rounded, MIN_BENT_TUBE_QUALITY, MAX_BENT_TUBE_QUALITY);
 }
 
 function profileSides(profile: BentTubeProfile, quality: number) {
-  if (profile === "square") return 4;
+  if (profile === "square" || profile === "rectangle") return 4;
   if (profile === "hexagon") return 6;
   if (profile === "octagon") return 8;
   return quality;
@@ -111,14 +127,16 @@ function profileSides(profile: BentTubeProfile, quality: number) {
  * of a polygonal one. A round tube is drawn with its corners on that circle,
  * so its flats lie slightly inside it.
  */
-function outerInradius(profile: BentTubeProfile, size: number, quality: number) {
+function outerInradius(profile: BentTubeProfile, size: number, quality: number, width = size) {
   const half = size / 2;
+  if (profile === "rectangle") return Math.min(size, width) / 2;
   return profile === "round" ? half * Math.cos(Math.PI / quality) : half;
 }
 
-/** Distance from the centre line to the outermost profile corner. */
-export function bentTubeOuterCircumradius(profile: BentTubeProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY) {
+/** Distance from the centre line to the outermost profile corner. `width` is the rectangle's, ignored otherwise. */
+export function bentTubeOuterCircumradius(profile: BentTubeProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY, width = size) {
   const half = size / 2;
+  if (profile === "rectangle") return Math.hypot(size, width) / 2;
   return profile === "round" ? half : half / Math.cos(Math.PI / profileSides(profile, normalizeBentTubeQuality(quality)));
 }
 
@@ -128,23 +146,23 @@ export function bentTubeOuterCircumradius(profile: BentTubeProfile, size: number
  * thinnest point of the wall: the inner profile's corners stay that far inside
  * the outer profile's flats, so the inner profile can never break through.
  */
-export function bentTubeWallLimits(profile: BentTubeProfile, innerProfile: BentTubeInnerProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY) {
+export function bentTubeWallLimits(profile: BentTubeProfile, innerProfile: BentTubeInnerProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY, width = size) {
   const q = normalizeBentTubeQuality(quality);
   const available = innerProfile === profile
     ? (profile === "round" ? size / 2 : outerInradius(profile, size, q))
-    : outerInradius(profile, size, q);
+    : outerInradius(profile, size, q, width);
   const max = Math.max(MIN_BENT_TUBE_WALL, available - MIN_BENT_TUBE_INNER_RADIUS);
   return { min: MIN_BENT_TUBE_WALL, max };
 }
 
-export function normalizeBentTubeWall(value: unknown, profile: BentTubeProfile, innerProfile: BentTubeInnerProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY) {
-  const limits = bentTubeWallLimits(profile, innerProfile, size, quality);
+export function normalizeBentTubeWall(value: unknown, profile: BentTubeProfile, innerProfile: BentTubeInnerProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY, width = size) {
+  const limits = bentTubeWallLimits(profile, innerProfile, size, quality, width);
   return clamp(finite(value, DEFAULT_BENT_TUBE_WALL), limits.min, limits.max);
 }
 
 /** The tightest bend the outer profile allows without folding into itself. */
-export function minBentTubeBendRadius(profile: BentTubeProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY) {
-  return bentTubeOuterCircumradius(profile, size, quality) + BENT_TUBE_BEND_RADIUS_CLEARANCE;
+export function minBentTubeBendRadius(profile: BentTubeProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY, width = size) {
+  return bentTubeOuterCircumradius(profile, size, quality, width) + BENT_TUBE_BEND_RADIUS_CLEARANCE;
 }
 
 /** Wraps an angle into [-180, 180] so a typed 270 means the same as -90. */
@@ -163,8 +181,8 @@ export function normalizeBentTubeSegment(segment: Partial<BentTubeSegment> | und
   };
 }
 
-export function normalizeBentTubeSegments(value: unknown, profile: BentTubeProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY): BentTubeSegment[] {
-  const minRadius = minBentTubeBendRadius(profile, size, quality);
+export function normalizeBentTubeSegments(value: unknown, profile: BentTubeProfile, size: number, quality = DEFAULT_BENT_TUBE_QUALITY, width = size): BentTubeSegment[] {
+  const minRadius = minBentTubeBendRadius(profile, size, quality, width);
   const source = Array.isArray(value) && value.length > 0 ? value : DEFAULT_BENT_TUBE_SEGMENTS;
   const segments = source
     .slice(0, MAX_BENT_TUBE_SEGMENTS)
@@ -181,23 +199,29 @@ export function bentTubeSettings(shape: BentTubeShapeFields): BentTubeSettings {
   const innerProfile = normalizeBentTubeInnerProfile(shape.bentTubeInnerProfile);
   const size = normalizeBentTubeSize(shape.bentTubeSize);
   const quality = normalizeBentTubeQuality(shape.bentTubeQuality);
+  const width = profile === "rectangle" ? normalizeBentTubeProfileWidth(shape.bentTubeProfileWidth, size) : size;
   return {
     profile,
     innerProfile,
     size,
+    width,
     quality,
-    wall: normalizeBentTubeWall(shape.bentTubeWall, profile, innerProfile, size, quality),
-    segments: normalizeBentTubeSegments(shape.bentTubeSegments, profile, size, quality),
+    wall: normalizeBentTubeWall(shape.bentTubeWall, profile, innerProfile, size, quality, width),
+    segments: normalizeBentTubeSegments(shape.bentTubeSegments, profile, size, quality, width),
   };
 }
 
-/** The stored fields exactly as the geometry will read them. */
-export function normalizedBentTubeFields(shape: BentTubeShapeFields): Required<BentTubeShapeFields> {
+/**
+ * The stored fields exactly as the geometry will read them. The rectangle's width only for a rectangle, so the other
+ * tubes are stored as before; a width kept from a rectangle stays, should the profile become a rectangle again.
+ */
+export function normalizedBentTubeFields(shape: BentTubeShapeFields): Required<Omit<BentTubeShapeFields, "bentTubeProfileWidth">> & Pick<BentTubeShapeFields, "bentTubeProfileWidth"> {
   const settings = bentTubeSettings(shape);
   return {
     bentTubeProfile: settings.profile,
     bentTubeInnerProfile: settings.innerProfile,
     bentTubeSize: settings.size,
+    ...(settings.profile === "rectangle" ? { bentTubeProfileWidth: settings.width } : shape.bentTubeProfileWidth !== undefined ? { bentTubeProfileWidth: shape.bentTubeProfileWidth } : {}),
     bentTubeWall: settings.wall,
     bentTubeQuality: settings.quality,
     bentTubeSegments: settings.segments,
@@ -346,12 +370,22 @@ export function profilePoints(profile: BentTubeProfile, circumradius: number, qu
   return points;
 }
 
+/**
+ * The outer profile, `margin` mm larger all round: a regular polygon (or the round one) on its corner circle, or the
+ * rectangle, its width along u and its size along v, counter-clockwise like profilePoints.
+ */
+export function bentTubeOuterProfilePoints(settings: BentTubeSettings, margin = 0): Profile2D {
+  if (settings.profile !== "rectangle") return profilePoints(settings.profile, bentTubeProfileRadii(settings).outer + margin, settings.quality);
+  const a = settings.width / 2 + margin, b = settings.size / 2 + margin;
+  return [[a, b], [-a, b], [-a, -b], [a, -b]];
+}
+
 export type BentTubeProfiles = { outer: Profile2D; inner: Profile2D | null };
 
 export function bentTubeProfiles(settings: BentTubeSettings): BentTubeProfiles {
-  const { profile, innerProfile, quality } = settings;
+  const { innerProfile, quality } = settings;
   const radii = bentTubeProfileRadii(settings);
-  const outer = profilePoints(profile, radii.outer, quality);
+  const outer = bentTubeOuterProfilePoints(settings);
   if (innerProfile === "none" || radii.inner === null) return { outer, inner: null };
   return { outer, inner: profilePoints(innerProfile, radii.inner, quality) };
 }
@@ -362,8 +396,8 @@ export function bentTubeProfiles(settings: BentTubeSettings): BentTubeProfiles {
  * that circle - the display draws it with `quality` corners on it.
  */
 export function bentTubeProfileRadii(settings: BentTubeSettings): { outer: number; inner: number | null } {
-  const { profile, innerProfile, size, wall, quality } = settings;
-  const outer = bentTubeOuterCircumradius(profile, size, quality);
+  const { profile, innerProfile, size, width, wall, quality } = settings;
+  const outer = bentTubeOuterCircumradius(profile, size, quality, width);
   if (innerProfile === "none") return { outer, inner: null };
   let innerCircumradius: number;
   if (innerProfile === profile) {
@@ -374,7 +408,7 @@ export function bentTubeProfileRadii(settings: BentTubeSettings): { outer: numbe
       : (size / 2 - wall) / Math.cos(Math.PI / profileSides(profile, quality));
   } else {
     // Different profiles: the wall is its thinnest point, at the inner corners.
-    innerCircumradius = outerInradius(profile, size, quality) - wall;
+    innerCircumradius = outerInradius(profile, size, quality, width) - wall;
   }
   return { outer, inner: Math.max(MIN_BENT_TUBE_INNER_RADIUS, innerCircumradius) };
 }
@@ -432,14 +466,43 @@ export function bentTubePathPieces(settings: BentTubeSettings): BentTubePathPiec
 }
 
 /**
+ * Outer bounding box in the tube's own frame, computed from outer rings only
+ * (skipping inner wall rings, indices and cap triangulation).
+ */
+export function bentTubeOuterBounds(settings: BentTubeSettings): BentTubeBounds {
+  const stations = bentTubeStations(settings);
+  const outer = bentTubeOuterProfilePoints(settings);
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let s = 0; s < stations.length; s += 1) {
+    const { point, u, v } = stations[s];
+    const px = point[0], py = point[1], pz = point[2];
+    const ux = u[0], uy = u[1], uz = u[2];
+    const vx = v[0], vy = v[1], vz = v[2];
+    for (let i = 0; i < outer.length; i += 1) {
+      const a = outer[i][0], b = outer[i][1];
+      const x = px + ux * a + vx * b;
+      const y = py + uy * a + vy * b;
+      const z = pz + uz * a + vz * b;
+      if (x < min[0]) min[0] = x;
+      if (x > max[0]) max[0] = x;
+      if (y < min[1]) min[1] = y;
+      if (y > max[1]) max[1] = y;
+      if (z < min[2]) min[2] = z;
+      if (z > max[2]) max[2] = z;
+    }
+  }
+  return { min, max };
+}
+
+/**
  * How the body built in its own frame (path from the origin) is placed in the
  * shape's local frame: moved so the box is centred in X and Z and rests on
  * y = 0, and stretched to the shape's width, height and depth - exactly what
  * createBentTubeGeometry does to the display mesh.
  */
 export function bentTubeLocalPlacement(options: BentTubeGeometryOptions) {
-  const mesh = buildBentTubeMesh(bentTubeSettings(options));
-  const { min, max } = boundsOf(mesh.positions, mesh.outerVertexCount);
+  const { min, max } = bentTubeOuterBounds(bentTubeSettings(options));
   const natural: Vec3 = [Math.max(1e-6, max[0] - min[0]), Math.max(1e-6, max[1] - min[1]), Math.max(1e-6, max[2] - min[2])];
   return {
     centre: [(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2] as Vec3,
@@ -463,7 +526,7 @@ function signedArea(points: Profile2D) {
  * with the walls. Returns index pairs into the outer ring (>= 0) and the inner
  * ring (encoded as -1 - index), each triangle counter-clockwise in (u, v).
  */
-function capTriangles(profiles: BentTubeProfiles): Array<[number, number, number]> {
+export function capTriangles(profiles: BentTubeProfiles): Array<[number, number, number]> {
   const outer = profiles.outer.map(([x, y]) => new THREE.Vector2(x, y));
   const refs: number[] = profiles.outer.map((_point, index) => index);
   const holes: THREE.Vector2[][] = [];
@@ -562,12 +625,18 @@ function boundsOf(positions: number[], count: number, transform?: (point: Vec3) 
  * shape's width, depth and height when it is made; a changed parameter keeps a stretch the handles gave it.
  */
 export function bentTubeNaturalDimensions(shape: BentTubeShapeFields) {
-  const mesh = buildBentTubeMesh(bentTubeSettings(shape));
-  const { min, max } = boundsOf(mesh.positions, mesh.outerVertexCount);
+  return naturalDimensionsFromBounds(bentTubeOuterBounds(bentTubeSettings(shape)));
+}
+
+function naturalDimensionsFromBounds({ min, max }: BentTubeBounds) {
   const width = max[0] - min[0];
   const height = max[1] - min[1];
   const depth = max[2] - min[2];
   return { width, depth, height, size: Math.max(width, depth) };
+}
+
+function naturalDimensionsOf(mesh: BentTubeMesh) {
+  return naturalDimensionsFromBounds(boundsOf(mesh.positions, mesh.outerVertexCount));
 }
 
 export type BentTubeGeometryOptions = BentTubeShapeFields & {
@@ -580,9 +649,8 @@ export type BentTubeGeometryOptions = BentTubeShapeFields & {
  * Local frame of the finished geometry: centred in X and Z, resting on Y = 0
  * and stretched to the shape's box (1:1 as long as the box is the natural size).
  */
-function localFrame(mesh: BentTubeMesh, width: number, depth: number, height: number) {
+function localFrameFromBounds({ min, max }: BentTubeBounds, width: number, depth: number, height: number) {
   // bentTubeLocalPlacement computes the same centre and factor for the exact body.
-  const { min, max } = boundsOf(mesh.positions, mesh.outerVertexCount);
   const natural: Vec3 = [Math.max(1e-6, max[0] - min[0]), Math.max(1e-6, max[1] - min[1]), Math.max(1e-6, max[2] - min[2])];
   const factor: Vec3 = [Math.max(0.01, width) / natural[0], Math.max(0.01, height) / natural[1], Math.max(0.01, depth) / natural[2]];
   const centre: Vec3 = [(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2];
@@ -591,6 +659,10 @@ function localFrame(mesh: BentTubeMesh, width: number, depth: number, height: nu
     (point[1] - centre[1]) * factor[1],
     (point[2] - centre[2]) * factor[2],
   ];
+}
+
+function localFrame(mesh: BentTubeMesh, width: number, depth: number, height: number) {
+  return localFrameFromBounds(boundsOf(mesh.positions, mesh.outerVertexCount), width, depth, height);
 }
 
 export function createBentTubeGeometry(options: BentTubeGeometryOptions) {
@@ -621,13 +693,13 @@ export function createBentTubeGeometry(options: BentTubeGeometryOptions) {
 export function createBentTubeSegmentGeometry(options: BentTubeGeometryOptions, segmentIndex: number, margin = 0.4) {
   const settings = bentTubeSettings(options);
   if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= settings.segments.length) return null;
-  const toLocal = localFrame(buildBentTubeMesh(settings), options.width, options.depth, options.height);
+  const toLocal = localFrameFromBounds(bentTubeOuterBounds(settings), options.width, options.depth, options.height);
   const before = bentTubeStations({ ...settings, segments: settings.segments.slice(0, segmentIndex) });
   const through = bentTubeStations({ ...settings, segments: settings.segments.slice(0, segmentIndex + 1) });
   // The stations of a shorter chain are the first stations of a longer one.
   const stations = through.slice(before.length - 1);
   if (stations.length < 2) return null;
-  const ring = profilePoints(settings.profile, bentTubeProfileRadii(settings).outer + margin, settings.quality);
+  const ring = bentTubeOuterProfilePoints(settings, margin);
   const positions: number[] = [];
   stations.forEach((station) => ring.forEach(([a, b]) => {
     const local = toLocal([
@@ -663,12 +735,41 @@ export function createBentTubeSegmentGeometry(options: BentTubeGeometryOptions, 
  */
 export function bentTubeSelfIntersects(shape: BentTubeShapeFields) {
   const settings = bentTubeSettings(shape);
-  const radius = bentTubeOuterCircumradius(settings.profile, settings.size, settings.quality);
-  const stations = bentTubeStations(settings, radius).slice(0, 800);
-  for (let i = 0; i < stations.length; i += 1) {
-    for (let j = i + 1; j < stations.length; j += 1) {
-      if (sectionsOverlap(stations[i], stations[j], radius)) return true;
+  const radius = bentTubeOuterCircumradius(settings.profile, settings.size, settings.quality, settings.width);
+  const stations = bentTubeStations(settings, radius);
+  // Two sections only overlap when their centres are closer than two radii, so the centres go in
+  // cubes of that size and each section is held only against those in its own cube and the 26
+  // round it. Every section is checked: only the first 800 were before, which let a long tube
+  // cross its own start unreported.
+  const size = radius * 2;
+  // A cube is a number within the stations' box and one cube round it, not a text: 27 texts per section before
+  // (Antigravity, 04.12.2026; the same answer).
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (const station of stations) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      const at = Math.floor(station.point[axis] / size);
+      if (at < low[axis]) low[axis] = at;
+      if (at > high[axis]) high[axis] = at;
     }
+  }
+  const spanY = high[1] - low[1] + 3, spanZ = high[2] - low[2] + 3;
+  const cubeKey = (x: number, y: number, z: number) => ((x - low[0] + 1) * spanY + (y - low[1] + 1)) * spanZ + (z - low[2] + 1);
+  const cubes = new Map<number, number[]>();
+  for (let index = 0; index < stations.length; index += 1) {
+    const [x, y, z] = stations[index].point.map((value) => Math.floor(value / size));
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          for (const other of cubes.get(cubeKey(x + dx, y + dy, z + dz)) ?? []) {
+            if (sectionsOverlap(stations[other], stations[index], radius)) return true;
+          }
+        }
+      }
+    }
+    const key = cubeKey(x, y, z);
+    const cube = cubes.get(key);
+    if (cube) cube.push(index);
+    else cubes.set(key, [index]);
   }
   return false;
 }
@@ -714,9 +815,8 @@ type Placement = Pick<WorkplaneShape, "x" | "z" | "elevation" | "width" | "depth
  * baked, and then the position is the centre of the rotated body's bounds -
  * that case is measured the same way here.
  */
-function startOffset(shape: Placement & BentTubeShapeFields, fitted: { width: number; depth: number; height: number }) {
-  const settings = bentTubeSettings(shape);
-  const mesh = buildBentTubeMesh(settings);
+function startOffset(shape: Placement & BentTubeShapeFields, fitted: { width: number; depth: number; height: number }, meshFor: (fields: BentTubeShapeFields) => BentTubeMesh = (fields) => buildBentTubeMesh(bentTubeSettings(fields))) {
+  const mesh = meshFor(shape);
   const toLocal = localFrame(mesh, fitted.width, fitted.depth, fitted.height);
   const source = shape.parametricSource;
   const baked = Boolean(source);
@@ -756,8 +856,20 @@ function startOffset(shape: Placement & BentTubeShapeFields, fitted: { width: nu
 export function bentTubeParameterPatch(shape: Placement & BentTubeShapeFields, changes: BentTubeShapeFields): Partial<WorkplaneShape> {
   const current = normalizedBentTubeFields(shape);
   const nextFields = normalizedBentTubeFields({ ...current, ...changes });
-  const naturalNow = bentTubeNaturalDimensions(current);
-  const natural = bentTubeNaturalDimensions(nextFields);
+  // Each tube built once: its size and where it starts were worked out from two builds of the same settings each.
+  const built = new Map<string, BentTubeMesh>();
+  const meshFor = (fields: BentTubeShapeFields) => {
+    const settings = bentTubeSettings(fields);
+    const key = JSON.stringify(settings);
+    let mesh = built.get(key);
+    if (!mesh) {
+      mesh = buildBentTubeMesh(settings);
+      built.set(key, mesh);
+    }
+    return mesh;
+  };
+  const naturalNow = naturalDimensionsOf(meshFor(current));
+  const natural = naturalDimensionsOf(meshFor(nextFields));
   // A tube pulled larger or smaller by its handles keeps that stretch: the new size is the new natural size by the
   // factor it had before, so changing the inner profile or the wall does not put it back to its natural size (#737).
   const stretch = (now: number, natural0: number) => (now > 0 && natural0 > 0 && Number.isFinite(now / natural0) ? now / natural0 : 1);
@@ -766,8 +878,8 @@ export function bentTubeParameterPatch(shape: Placement & BentTubeShapeFields, c
     depth: natural.depth * stretch(shape.depth, naturalNow.depth),
     height: natural.height * stretch(shape.height, naturalNow.height),
   };
-  const beforeStart = startOffset(shape, { width: shape.width, depth: shape.depth, height: shape.height });
-  const afterStart = startOffset({ ...shape, ...nextFields }, stretched);
+  const beforeStart = startOffset(shape, { width: shape.width, depth: shape.depth, height: shape.height }, meshFor);
+  const afterStart = startOffset({ ...shape, ...nextFields }, stretched, meshFor);
   const before = beforeStart.offset;
   const after = afterStart.offset;
   // The start's height: the body's floor, half its height up to its centre, and the start's offset from that centre.

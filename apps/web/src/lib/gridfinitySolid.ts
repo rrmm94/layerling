@@ -15,24 +15,32 @@ import {
   GRIDFINITY_LEDGE_INSET,
   GRIDFINITY_MAGNET_DEPTH,
   GRIDFINITY_MAGNET_DIAMETER,
-  GRIDFINITY_SOCKET,
-  GRIDFINITY_SWALLOWTAIL_FLOOR,
   type GridfinityCompartmentPieces,
   type GridfinityLabelCornerShape,
   type GridfinityLabelPieces,
+  type GridfinityLabelPocket,
   type GridfinityLabelProfile,
   type GridfinityNotch,
   type GridfinityOpeningInside,
+  type GridfinityOverhangBox,
+  type GridfinityOverhangHole,
+  type GridfinityOverhangPieces,
+  type GridfinityOverhangSection,
   type GridfinityPlan,
   type GridfinityScoopPieces,
   type GridfinityStep,
+  type GridfinityWall,
   gridfinityCompartmentCutBound,
   gridfinityCompartmentFloorBound,
   gridfinityCompartmentPieces,
   gridfinityDividerBound,
+  gridfinityFloorInRimFoot,
+  gridfinityRimOpen,
   gridfinityLabelCornerOutline,
+  gridfinityLabelOutsidePieces,
   gridfinityLabelPieces,
   gridfinityLabelProfileEnds,
+  gridfinityLabelSlotCuts,
   gridfinityOpenCorners,
   gridfinityOpenGrown,
   gridfinityOpeningFloorCut,
@@ -40,11 +48,18 @@ import {
   gridfinityOpeningInside,
   gridfinityOpeningOutline,
   gridfinityOpeningSection,
+  gridfinityOverhangPieces,
+  overhangTrim,
+  OVERHANG_SIDE_FRAME,
   gridfinityPlan,
   gridfinityScoopPieces,
   gridfinityScoopPoint,
   gridfinityScoopSection,
+  gridfinityClipCuts,
+  gridfinityPuzzleParts,
+  gridfinitySocketSteps,
   gridfinitySwallowtailCuts,
+  type GridfinityPuzzlePart,
   gridfinityWallProfile,
 } from "@/lib/gridfinityGeometry";
 
@@ -55,7 +70,7 @@ import {
  * bin is the feet joined to the block above them, the inside cut out by a
  * loft through the wall's inner steps (the lip, its support, the floor), and
  * the magnet holes drilled into the feet. The baseplate is a slab with the
- * sockets cut through it.
+ * sockets cut through it, or down to its floor and the magnet holes into that.
  *
  * Built with z up (the kernel's loft frame) and stood up on y at the end. The
  * label shelves are joined after that, in the shape's own frame, from the same
@@ -86,9 +101,19 @@ import {
  * is cut the same way. Its dividers run up to its top, and the box above their
  * cutter is what joins the compartments to a notch cut into the wall.
  *
+ * A tray with the stacking rim (Discussion #2399) stands on one foot of its own
+ * size, rounded all round as a bin's feet are, also under an open side, and its
+ * inside's loft takes the foot's inner steps on down to the floor. Its wall is at
+ * most 1.4 mm, so it has no ledge. While its floor lies in the foot, the label
+ * shelves are cut to the inside's loft, which narrows down the foot, and under
+ * an open side, where the floor stands back on the foot, to the block too.
+ *
  * The letters on the shelves (#1308) come made on the page, each glyph with the
  * font's own curves: each is pushed up from 0.05 mm inside its shelf to 0.4 mm
  * over its top and fused with the finished bin, last, so no cut takes them.
+ *
+ * Dividers set lower (#1560) are cut the same way, with the box above them
+ * always added (see compartmentCutter).
  */
 
 /** z up to y up: (x, y, z) -> (x, z, -y). */
@@ -155,6 +180,7 @@ function prism(cad: OcctKernel, hx: number, hz: number, radius: number, from: nu
   return cad.extrude(cad.makeFace(roundedWire(cad, cx, cz, hx, hz, radius, from, square)), 0, 0, to - from);
 }
 
+/** The bin, and its whole inside's loft and its block before the cut, which a rim tray's label shelves are cut to (Discussion #2399). */
 function binSolid(cad: OcctKernel, plan: GridfinityPlan, scoops: GridfinityScoopPieces | null, compartments: GridfinityCompartmentPieces | null) {
   const hx = plan.size.width / 2;
   const hz = plan.size.depth / 2;
@@ -162,9 +188,10 @@ function binSolid(cad: OcctKernel, plan: GridfinityPlan, scoops: GridfinityScoop
   // The inside is built with a sharp floor edge; a rounding is filleted on it afterwards, with true arcs. The lip's top is sharp too, and a chamfer is cut on it afterwards.
   const wall = gridfinityWallProfile(plan, 0, 0);
   const wallTop = wall[1][1];
-  const feet = plan.cells.map((cell) => steppedSolid(cad, cell.x, cell.z, cellHalf, cellHalf, GRIDFINITY_BIN_RADIUS, GRIDFINITY_FOOT));
+  const feet = plan.rim ? [steppedSolid(cad, 0, 0, hx, hz, GRIDFINITY_BIN_RADIUS, GRIDFINITY_FOOT)] : plan.cells.map((cell) => steppedSolid(cad, cell.x, cell.z, cellHalf, cellHalf, GRIDFINITY_BIN_RADIUS, GRIDFINITY_FOOT));
   const { open } = plan;
-  // The corners touching an open side are square from the feet up, so the floor runs flat out to the edge there too.
+  // The corners touching an open side are square from the feet up, so the floor runs flat out to the edge there too; a
+  // rim's foot stays rounded under them.
   const square = gridfinityOpenCorners(open);
   const opened = Object.values(square).some(Boolean);
   // Corners rounded less (#856) start 0.5 mm over the feet, on the feet's rounding; joined into one face along the sides.
@@ -188,7 +215,7 @@ function binSolid(cad: OcctKernel, plan: GridfinityPlan, scoops: GridfinityScoop
     ? prism(cad, grown.hx - plan.wallThickness, grown.hz - plan.wallThickness, plan.innerRadius, inside[0][1], inside[1][1] + into, grown.x, grown.z)
     : steppedSolid(cad, grown.x, grown.z, grown.hx, grown.hz, GRIDFINITY_BIN_RADIUS, inside);
   const below = cutter;
-  if (compartments) cutter = compartmentCutter(cad, below, compartments, hx, hz, wallTop, !upper);
+  if (compartments) cutter = compartmentCutter(cad, below, compartments, hx, hz, wallTop, !upper || compartments.top < plan.dividerTop);
   else if (plan.floorRounding > 0) {
     const floor = inside[0][1];
     const floorEdges = cad.getSubShapes(cutter, "edge").filter((edge) => {
@@ -211,7 +238,7 @@ function binSolid(cad: OcctKernel, plan: GridfinityPlan, scoops: GridfinityScoop
     if (solids.length === 1) cutter = solids[0];
     else apart = notches;
   }
-  // The whole inside without the compartments, the floor's rounding or the scoops, for the dividers' check.
+  // The whole inside without the compartments, the floor's rounding or the scoops, for the dividers' check and a rim tray's shelves.
   const loft = upper ? oneSolid(cad, cad.fuse(below, upper), "bin's inside") : below;
   const block = body;
   // A bin whose floor is raised to the top (with the lip, the lip's top; #1126) is one solid block, with no inside to cut.
@@ -230,7 +257,7 @@ function binSolid(cad: OcctKernel, plan: GridfinityPlan, scoops: GridfinityScoop
     const holes = plan.magnetHoles.map((hole) => cad.translate(cad.makeCylinder(GRIDFINITY_MAGNET_DIAMETER / 2, GRIDFINITY_MAGNET_DEPTH + PAST), hole.x, -hole.z, -PAST));
     body = oneSolid(cad, cad.cutAll(body, holes), "bin");
   }
-  return body;
+  return { body, inside: loft, block };
 }
 
 /** A notch's section (#455) run along it, in the kernel's frame: x as the shape's, y as its -z, z up. */
@@ -269,7 +296,8 @@ function lipChamferKeeper(cad: OcctKernel, plan: GridfinityPlan, hx: number, hz:
  * The cutter for a bin with dividers (#554): the inside above the dividers' top and a rounded prism for each
  * compartment, its floor edges filleted and its scoops taken out, fused into one and kept to the inside, so the bin
  * is cut once. Cutting the compartments one by one took 7 to 15 times as long. Under a ledge the loft over it is the
- * inside above the dividers' top, so no box is added (`withAbove` false).
+ * inside above the dividers' top, so no box is added (`withAbove` false), unless the dividers are set lower (#1560):
+ * the box then takes the inside between their top and the ledge.
  */
 function compartmentCutter(cad: OcctKernel, loft: ShapeHandle, pieces: GridfinityCompartmentPieces, hx: number, hz: number, wallTop: number, withAbove = true) {
   const above = withAbove ? cad.makeBoxFromCorners({ x: -hx - 1, y: -hz - 1, z: pieces.top }, { x: hx + 1, y: hz + 1, z: wallTop + 1 }) : null;
@@ -301,16 +329,46 @@ function baseplateSolid(cad: OcctKernel, plan: GridfinityPlan) {
   // A plate fitted into an outline (#1061) is that outline's slab; the shape's depth (z) is the kernel's -y, as in roundedWire.
   const slab = plan.outline
     ? cad.extrude(polygonFace(cad, plan.outline.map((p) => ({ x: p.x, y: -p.z, z: 0 }))), 0, 0, GRIDFINITY_BASEPLATE_HEIGHT)
-    : prism(cad, plan.size.width / 2, plan.size.depth / 2, plan.cornerRadius, 0, plan.size.height);
-  // A Swallowtail plate (#1061) stands on its floor: its sockets end on it, and its pockets are cut up into it from below.
-  const floor = plan.swallowtail ? GRIDFINITY_SWALLOWTAIL_FLOOR : 0;
-  const last = GRIDFINITY_SOCKET[GRIDFINITY_SOCKET.length - 1];
-  const socket = GRIDFINITY_SOCKET.map(([inset, y]): GridfinityStep => [inset, y + floor]);
-  const top: GridfinityStep = [last[0], last[1] + floor + PAST];
-  const steps: GridfinityStep[] = floor > 0 ? [...socket, top] : [[GRIDFINITY_SOCKET[0][0], -PAST], ...socket, top];
+    : prism(cad, plan.size.width / 2, plan.size.depth / 2, plan.cornerRadius, 0, plan.size.height, 0, 0, plan.stripJoined ? gridfinityOpenCorners(plan.stripJoined) : undefined);
+  // A plate with a floor (Swallowtail's, #1061, or for magnets, Discussion #2236) stands on it: its sockets end on it, its
+  // pockets are cut up into it from below, and its magnets' holes down into it from the sockets.
+  const steps = gridfinitySocketSteps(plan.plateFloor, PAST);
   const sockets = plan.cells.map((cell) => steppedSolid(cad, cell.x, cell.z, half, half, GRIDFINITY_BASEPLATE_RADIUS, steps));
-  const pockets = gridfinitySwallowtailCuts(plan, PAST).map(({ outline, y0, y1 }) => cad.extrude(polygonFace(cad, outline.map((p) => ({ x: p.x, y: -p.z, z: y0 }))), 0, 0, y1 - y0));
-  return oneSolid(cad, cad.cutAll(slab, [...sockets, ...pockets]), "baseplate");
+  // Half cells in the padding (Discussion #2078): the same socket in a cell of 21 mm.
+  const halfSockets = plan.halfCells.map((cell) => steppedSolid(cad, cell.x, cell.z, half / 2, half / 2, GRIDFINITY_BASEPLATE_RADIUS, steps));
+  const prismOf = ({ outline, y0, y1 }: ReturnType<typeof gridfinitySwallowtailCuts>[number]) => cad.extrude(polygonFace(cad, outline.map((p) => ({ x: p.x, y: -p.z, z: y0 }))), 0, 0, y1 - y0);
+  const pockets = gridfinitySwallowtailCuts(plan, PAST).map(prismOf);
+  // A clip notch's two cutters as one, so the notch's sides are single faces without a seam where the two overlap.
+  const clipCuts = gridfinityClipCuts(plan, PAST);
+  const notches = plan.clips.map((_, k) => cad.unifySameDomain(cad.fuse(prismOf(clipCuts[2 * k]), prismOf(clipCuts[2 * k + 1]))));
+  // The GridFlock puzzle (gridfinityPuzzleParts), as the display mesh has it: the corners beside its sides made square, the
+  // room for the tabs' necks and the sockets cut with the rest, the tabs and the sockets' fingers joined last.
+  const puzzle = gridfinityPuzzleParts(plan);
+  const height = plan.size.height;
+  const puzzleSolid = ({ outline, round, along }: GridfinityPuzzlePart, from: number, to: number) => {
+    // A mirrored half runs clockwise, and a face that does makes a solid turned inside out, which a cut takes as all but itself.
+    const area = outline.reduce((sum, [x, y], k) => sum + x * outline[(k + 1) % outline.length][1] - outline[(k + 1) % outline.length][0] * y, 0);
+    const turned = area < 0 ? [...outline].reverse() : outline;
+    let made = cad.extrude(polygonFace(cad, turned.map(([x, y]) => ({ x, y, z: from }))), 0, 0, to - from);
+    if (round) made = cad.cut(made, cad.translate(cad.makeCylinder(round.r, to - from + 2), round.x, round.y, from - 1));
+    if (along) {
+      const far = 1e3;
+      const [low, high] = along.axis === 0 ? [{ x: along.from, y: -far }, { x: along.to, y: far }] : [{ x: -far, y: along.from }, { x: far, y: along.to }];
+      made = cad.common(made, cad.makeBoxFromCorners({ ...low, z: from - 1 }, { ...high, z: to + 1 }));
+    }
+    return made;
+  };
+  // Within the plate a tab, and a socket's fingers, are the plate's own: what is cut is the room less them, and they are
+  // joined only where they reach out past its sides. The kernel loses a join where a socket's round touches the plate's end.
+  const body = puzzle.fills.length > 0 ? cad.fuseAll([slab, ...puzzle.fills.map((part) => puzzleSolid(part, 0, height))]) : slab;
+  const adds = puzzle.adds.map((part) => puzzleSolid(part, -PAST, height + PAST));
+  const room = puzzle.cuts.map((part) => cad.cutAll(puzzleSolid(part, -PAST, height + PAST), adds));
+  const holes = plan.magnetHoles.map((hole) => cad.translate(cad.makeCylinder(GRIDFINITY_MAGNET_DIAMETER / 2, GRIDFINITY_MAGNET_DEPTH + PAST), hole.x, -hole.z, plan.plateFloor - GRIDFINITY_MAGNET_DEPTH));
+  const cut = cad.cutAll(body, [...sockets, ...halfSockets, ...pockets, ...notches, ...room, ...holes]);
+  const within = cad.makeBoxFromCorners({ x: -plan.size.width / 2, y: -plan.size.depth / 2, z: -1 }, { x: plan.size.width / 2, y: plan.size.depth / 2, z: height + 1 });
+  const out = adds.map((add) => cad.cut(cad.common(add, cad.makeBoxFromCorners({ x: -1e3, y: -1e3, z: 0 }, { x: 1e3, y: 1e3, z: height })), within)).filter((made) => Math.abs(cad.getVolume(made)) > 1e-9);
+  const joined = out.length > 0 ? cad.unifySameDomain(cad.fuseAll([cut, ...out])) : cut;
+  return oneSolid(cad, joined, "baseplate");
 }
 
 /** A closed polygon of points (x, y, z) as a face. */
@@ -327,11 +385,8 @@ function labelSolids(cad: OcctKernel, pieces: GridfinityLabelPieces) {
   // in the corners at an open side, so a shelf beside it ends flush with the wall's end.
   const grown = gridfinityOpenGrown(hx, hz, open, wallThickness);
   const inside = cad.transform(prism(cad, grown.hx, grown.hz, radius, y0, y1, grown.x, grown.z, gridfinityOpenCorners(open)), Z_TO_Y_UP);
-  const profile = (p: GridfinityLabelProfile) => {
-    const { start, end } = gridfinityLabelProfileEnds(pieces, p);
-    const face = polygonFace(cad, start.map(([x, y, z]) => ({ x, y, z })));
-    return cad.extrude(face, end[0][0] - start[0][0], 0, end[0][2] - start[0][2]);
-  };
+  const pushed = ({ start, end }: ReturnType<typeof gridfinityLabelProfileEnds>) => cad.extrude(polygonFace(cad, start.map(([x, y, z]) => ({ x, y, z }))), end[0][0] - start[0][0], 0, end[0][2] - start[0][2]);
+  const profile = (p: GridfinityLabelProfile) => pushed(gridfinityLabelProfileEnds(pieces, p));
   const cornerShape = (c: GridfinityLabelCornerShape) => {
     const { outline, circle } = gridfinityLabelCornerOutline(c);
     const block = cad.extrude(polygonFace(cad, outline.map((p) => ({ x: p.x, y: y0 - PAST, z: p.z }))), 0, y1 - y0 + 2 * PAST, 0);
@@ -339,7 +394,13 @@ function labelSolids(cad: OcctKernel, pieces: GridfinityLabelPieces) {
     const post = cad.translate(cad.transform(cad.makeCylinder(circle.radius, y1 - y0 + 4 * PAST), Z_TO_Y_UP), circle.centre.x, y0 - 2 * PAST, circle.centre.z);
     return cad.cut(block, post);
   };
-  const shelves = pieces.shelves.map(({ profile: p, notches }) => cad.common(notches.reduce((solid, notch) => cad.cut(solid, cornerShape(notch)), profile(p)), inside));
+  const shelves = pieces.shelves.map((shelf) => {
+    const notched = shelf.notches.reduce((solid, notch) => cad.cut(solid, cornerShape(notch)), profile(shelf.profile));
+    // A swappable label's slot (Discussion #2509), cut from its shelf alone in the shape's frame (y up) as the shelf is
+    // built: its two pieces as one cutter, so the slot's faces are single faces without a seam under the lips' edges.
+    const cuts = gridfinityLabelSlotCuts(pieces, shelf).map(pushed);
+    return cad.common(cuts.length > 0 ? cad.cut(notched, cad.unifySameDomain(cad.fuseAll(cuts))) : notched, inside);
+  });
   const corners = pieces.corners.map((c) => cad.common(cad.common(cornerShape(c), c.under.length === 1 ? profile(c.under[0]) : cad.fuseAll(c.under.map(profile))), inside));
   return [...shelves, ...corners];
 }
@@ -376,8 +437,11 @@ function scoopedCutter(cad: OcctKernel, cutter: ShapeHandle, pieces: GridfinityS
 }
 
 /** The bin with dividers joined to its compartments' labels, each cut to its compartment and moved into place. */
-function labelledCompartments(cad: OcctKernel, standing: ShapeHandle, pieces: GridfinityCompartmentPieces) {
-  const solids = pieces.cells.flatMap((cell) => (cell.labels ? labelSolids(cad, cell.labels).map((solid, i) => ({ solid: cad.translate(solid, cell.centre.x, 0, cell.centre.z), shelf: i < cell.labels!.shelves.length })) : []));
+function labelledCompartments(cad: OcctKernel, standing: ShapeHandle, pieces: GridfinityCompartmentPieces, within: ShapeHandle | null) {
+  const solids = pieces.cells.flatMap((cell) => (cell.labels ? labelSolids(cad, cell.labels).map((solid, i) => {
+    const placed = cad.translate(solid, cell.centre.x, 0, cell.centre.z);
+    return { solid: within ? cad.common(placed, within) : placed, shelf: i < cell.labels!.shelves.length };
+  }) : []));
   if (solids.length === 0) return standing;
   // A shelf the kernel's cut to its compartment lost, or a fuse that dropped them all, would leave a label out without a word.
   if (solids.some(({ solid, shelf }) => shelf && !(cad.getVolume(solid) > PIECE_MISSED))) throw new Error("The Gridfinity bin's labels could not be joined");
@@ -406,20 +470,123 @@ function letteredSolid(cad: OcctKernel, body: ShapeHandle, part: CadModifierGrid
   return joined;
 }
 
+
+/** A section across a side (u out from the middle along its normal, y up) pushed `along` it, in the shape's frame. */
+function sideSection(cad: OcctKernel, side: GridfinityWall, polygon: Array<[number, number]>, [a0, a1]: [number, number]) {
+  const { normal, along } = OVERHANG_SIDE_FRAME[side];
+  const points = polygon.map(([u, y]) => ({ x: normal[0] * u + along[0] * a0, y, z: normal[1] * u + along[1] * a0 }));
+  return cad.extrude(polygonFace(cad, points), along[0] * (a1 - a0), 0, along[1] * (a1 - a0));
+}
+
+/**
+ * A bin with the pockets for its labels on the outside (Discussion #2509), as the display mesh has it
+ * (gridfinityInnerLabelledTriangles): the pads joined to the walls behind them, then each pocket and the lip over it cut.
+ * A cut the kernel misses throws, as the STEP export would lose the pockets without a word.
+ */
+function withOutsideLabels(cad: OcctKernel, pockets: GridfinityLabelPocket[], body: ShapeHandle) {
+  const standing = (outline: Array<{ x: number; z: number }>, from: number, to: number) => cad.extrude(polygonFace(cad, outline.map(({ x, z }) => ({ x, y: from, z }))), 0, to - from, 0);
+  const pads = pockets.flatMap(({ wall, pad }) => (pad ? [sideSection(cad, wall, pad.section, pad.along)] : []));
+  const padded = pads.length > 0 ? oneSolid(cad, cad.fuseAll([body, ...pads]), "bin with its label pads") : body;
+  let volume = cad.getVolume(padded);
+  if (pads.length > 0 && volume - cad.getVolume(body) < PIECE_MISSED) throw new Error("The Gridfinity bin's label pads could not be joined");
+  // One pocket at a time, so that one the kernel misses is not hidden by the others.
+  const result = pockets.reduce((solid, { outline, bottom, above, notch }) => {
+    const cut = oneSolid(cad, cad.cutAll(solid, [standing(outline, bottom, above), ...(notch ? [standing(notch.outline, notch.from, above)] : [])]), "bin with its label pockets");
+    const after = cad.getVolume(cut);
+    if (volume - after < PIECE_MISSED) throw new Error("The Gridfinity bin's label pockets could not be cut");
+    volume = after;
+    return cut;
+  }, padded);
+  const unified = cad.unifySameDomain(result);
+  if (!cad.isValid(unified)) throw new Error("The Gridfinity body is not a valid solid");
+  return unified;
+}
+
+/**
+ * A bin's overhang on its body, in the shape's own frame (y up), as the display mesh has it
+ * (gridfinityOverhangTriangles): in ring mode the body moved to its place in the box and the solid ring joined round
+ * it, then the wedges under a chamfer cut away and the skins over them joined, kept within the box.
+ */
+function withOverhang(cad: OcctKernel, plan: GridfinityPlan, pieces: GridfinityOverhangPieces, body: ShapeHandle) {
+  const standingPrism = (hx: number, hz: number, radius: number, from: number, to: number, cx = 0, cz = 0) => cad.transform(prism(cad, hx, hz, Math.min(radius, hx, hz), from, to, cx, cz), Z_TO_Y_UP);
+  const block = (b: GridfinityOverhangBox) => cad.translate(cad.makeBox(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0), b.x0, b.y0, b.z0);
+  const section = (piece: GridfinityOverhangSection, polygon: Array<[number, number]>) => sideSection(cad, piece.side, polygon, piece.along);
+  let result = body;
+  const { envelope, skinClip, ring } = pieces;
+  if (ring && plan.overhang) {
+    result = cad.translate(result, plan.overhang.offset.x, 0, plan.overhang.offset.z);
+    const zones = ring.zones.map(block);
+    const zone = zones.length === 1 ? zones[0] : cad.fuseAll(zones);
+    const layer = (inner: GridfinityOverhangHole, from: number, to: number) => {
+      const outer = standingPrism(envelope.hx, envelope.hz, envelope.radius, from, to);
+      const hole = standingPrism(inner.hx, inner.hz, inner.radius, from - 1, to + 1, inner.cx, inner.cz);
+      return cad.cut(cad.common(outer, zone), hole);
+    };
+    let solid = layer(ring.inner, ring.from, ring.to);
+    if (ring.cap) solid = cad.fuse(solid, layer(ring.cap.inner, ring.cap.from, ring.cap.to));
+    if (ring.open.length > 0) solid = cad.cutAll(solid, ring.open.map(block));
+    result = cad.fuse(result, solid);
+    if (ring.trim !== null) result = cad.cut(result, block(overhangTrim(envelope, ring.trim)));
+    if (ring.keeper) {
+      const { radius, steps, foot } = ring.keeper;
+      let keeper = cad.transform(steppedSolid(cad, 0, 0, envelope.hx, envelope.hz, radius, steps), Z_TO_Y_UP);
+      if (foot !== null) keeper = oneSolid(cad, cad.fuse(keeper, block({ x0: -envelope.hx - 1, x1: envelope.hx + 1, z0: -envelope.hz - 1, z1: envelope.hz + 1, y0: steps[0][1], y1: foot })), "overhang chamfer keeper");
+      result = cad.common(result, keeper);
+    }
+    result = oneSolid(cad, result, "bin with its overhang");
+  }
+  if (pieces.wedges.length > 0) {
+    const wedges = pieces.wedges.map((wedge) => section(wedge, wedge.section));
+    // The skins joined first and every wedge cut once after, so one cut makes the slope, under a corner the higher. A
+    // solid overhang has nothing to keep closed but a side switched open, and elsewhere a skin would stand up through
+    // its trimmed top and chamfered edge.
+    const { skinZones } = pieces;
+    if (skinZones === null || skinZones.length > 0) {
+      // Kept within the outer wall (skinClip), which is solid over the slope there; a side switched open has no outer
+      // wall, and its floor over the slope runs out to the outline.
+      const clip = skinZones === null ? standingPrism(skinClip.hx, skinClip.hz, skinClip.radius, skinClip.from, skinClip.to) : standingPrism(envelope.hx, envelope.hz, envelope.radius, skinClip.from, skinClip.to);
+      const lifted = pieces.wedges.map((wedge) => section(wedge, wedge.skin));
+      let kept = cad.common(lifted.length === 1 ? lifted[0] : cad.fuseAll(lifted), clip);
+      if (skinZones !== null) kept = cad.common(kept, skinZones.length === 1 ? block(skinZones[0]) : cad.fuseAll(skinZones.map(block)));
+      result = cad.fuseAll([result, kept]);
+    }
+    result = oneSolid(cad, cad.cutAll(result, wedges), "bin with its overhang chamfered");
+  }
+  return cad.unifySameDomain(result);
+}
+
 /** The Gridfinity part's exact solid in the shape's own frame, y up. Throws when the kernel cannot build it. */
 export function gridfinityPartSolid(cad: OcctKernel, part: CadModifierGridfinityPart): ShapeHandle {
   const plan = gridfinityPlan(part);
+  const overhang = gridfinityOverhangPieces(plan);
+  const outside = gridfinityLabelOutsidePieces(part);
+  const built = gridfinityInnerPartSolid(cad, part, plan);
+  const inner = outside ? withOutsideLabels(cad, outside.pockets, built) : built;
+  if (!overhang || (!overhang.ring && overhang.wedges.length === 0)) return inner;
+  const solid = withOverhang(cad, plan, overhang, inner);
+  if (!cad.isValid(solid)) throw new Error("The Gridfinity body is not a valid solid");
+  return solid;
+}
+
+function gridfinityInnerPartSolid(cad: OcctKernel, part: CadModifierGridfinityPart, plan: GridfinityPlan): ShapeHandle {
   const scoopPieces = gridfinityScoopPieces(part);
   const compartments = gridfinityCompartmentPieces(part);
   // A bin with dividers has its scoops in its compartments.
   // A tray (#837) is built as a bin, standing on y = 0.
-  const solid = plan.type === "baseplate" ? baseplateSolid(cad, plan) : binSolid(cad, plan, compartments ? null : scoopPieces, compartments);
+  const { body: solid, inside, block } = plan.type === "baseplate" ? { body: baseplateSolid(cad, plan), inside: null, block: null } : binSolid(cad, plan, compartments ? null : scoopPieces, compartments);
   if (!cad.isValid(solid) || !(cad.getVolume(solid) > 0)) throw new Error("The Gridfinity body is not a valid solid");
-  const standing = cad.transform(solid, Z_TO_Y_UP);
-  if (compartments) return letteredSolid(cad, labelledCompartments(cad, standing, compartments), part);
+  // A plate with the GridFlock puzzle is built round its body's middle and set off in its box, which takes the tabs in.
+  const turned = cad.transform(solid, Z_TO_Y_UP);
+  const standing = plan.offset.x !== 0 || plan.offset.z !== 0 ? cad.translate(turned, plan.offset.x, 0, plan.offset.z) : turned;
+  // A rim's foot narrows the inside down to a floor in it: the label shelves are cut to the inside's loft too, and under an
+  // open side, where the floor stands back on the foot, to the block (Discussion #2399).
+  const within = () => (inside && block && gridfinityFloorInRimFoot(plan) ? cad.transform(gridfinityRimOpen(plan) ? cad.common(inside, block) : inside, Z_TO_Y_UP) : null);
+  if (compartments) return letteredSolid(cad, labelledCompartments(cad, standing, compartments, compartments.cells.some((cell) => cell.labels) ? within() : null), part);
   const pieces = gridfinityLabelPieces(part);
   if (!pieces) return standing;
-  const labelled = oneSolid(cad, cad.fuseAll([standing, ...labelSolids(cad, pieces)]), "bin with label shelves");
+  const cut = within();
+  const shelves = labelSolids(cad, pieces).map((solid) => (cut ? cad.common(solid, cut) : solid));
+  const labelled = oneSolid(cad, cad.fuseAll([standing, ...shelves]), "bin with label shelves");
   if (!cad.isValid(labelled)) throw new Error("The Gridfinity body is not a valid solid");
   return letteredSolid(cad, labelled, part);
 }

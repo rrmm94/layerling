@@ -3,9 +3,9 @@ title: Bližnjice na tipkovnici
 summary: Vse tipke na prvi pogled – prevzete neposredno iz programa, da je seznam vedno pravilen.
 ---
 
-Bližnjice delujejo, dokler ima delovna površina fokus. Pri vpisovanju v polje se ne vmešavajo. Na Macu povsod tam, kjer tu piše [[Ctrl]], velja [[Cmd]].
+Bližnjice delujejo, dokler ima delovna površina fokus. Pri vpisovanju v polje se ne vmešavajo. Na Macu povsod tam, kjer tu piše [[Ctrl]], velja [[Cmd]]. Tipke se imenujejo tako kot na tipkovnici vašega jezika. Črka je črka na vaši tipkovnici; na tipkovnici z drugo pisavo (cirilica, grška, arabska, hebrejska) šteje tipka na mestu latinične črke.
 
-V urejevalniku {{ui:editor.keyboardShortcuts}} v področju {{ui:editor.group.help}} odpre isti seznam kot okno. Gumb s tiskalnikom v oknu ({{ui:shortcuts.print}}) natisne samo seznam, črno na belem in z veliko pisavo; pogovorno okno za tiskanje v brskalniku ponuja tudi shranjevanje v PDF.
+V urejevalniku {{ui:editor.keyboardShortcuts}} v področju {{ui:editor.group.help}} odpre isti seznam kot okno. Gumb s tiskalnikom v oknu ({{ui:shortcuts.print}}) natisne samo seznam, črno na belem, ves seznam na eni strani lista A4 ali Letter v treh stolpcih, da ga imaš pri roki kot hiter pregled; pogovorno okno za tiskanje v brskalniku ponuja tudi shranjevanje v PDF.
 
 Polje na vrhu okna išče po seznamu: obdrži le bližnjice, katerih stavek, skupina ali tipke vsebujejo vsako vtipkano besedo, tako da "ctrl+z" pusti le te vrstice. Velike in male črke ter naglasi niso pomembni, ena sama črka ali števka pa najde to tipko in besede, ki se z njo začnejo. X na koncu polja ga izprazni; s praznim poljem je spet viden ves seznam. Gumb s tiskalnikom natisne, kar kaže okno, zato po iskanju natisne le najdene bližnjice.
 
@@ -15,17 +15,16 @@ Polje na vrhu okna išče po seznamu: obdrži le bližnjice, katerih stavek, sku
 
 Ne najdeš orodja? Pritisni [[Ctrl]]+[[K]] ali klikni povečevalno steklo v področju {{ui:editor.group.help}} in vpiši, kaj iščeš: orodje (»Zaokroži«, »Zrcali«), obliko (»Valj«) ali ukaz (»Izvozi«, »Razveljavi«). S smernimi tipkami izbereš, [[Enter]] izvede; deluje tudi klik na vnos.
 
-- Iskanje razume slovensko in angleško besedo ter ne razlikuje velikih in malih črk in šumnikov: »izdolbi« najde {{ui:editor.tool.hollow}}.
+- Iskanje razume slovensko in angleško besedo ter ne razlikuje velikih in malih črk in šumnikov: »izdolbi« najde {{ui:editor.tool.hollow}}. Iskanje deluje v vsaki pisavi: ime se najde tako, kot piše v jeziku vmesnika (»円柱« v japonščini). Znaki polne in polovične širine, katakana in hiragana ter naglasi veljajo za enake.
 - Vsak vnos pokaže tipke, ki naredijo isto, in področje vrstice, v katerem leži, tako se naučiš, kje je.
 - Zasivljenih vnosov trenutno ni mogoče izvesti, običajno zato, ker ni nič izbrano. Ostanejo na seznamu, da iskanje vseeno izda, kje orodje leži.
-
-Navodila, ki jih bereš, imajo tudi iskalno polje, na vrhu vsake strani: vpiši eno ali dve besedi in pokaže razdelke, ki vsebujejo vse, z označenimi iskanimi besedami. Klikni enega ali pritisni [[Enter]] za prvega, da skočiš naravnost tja. Stran, ki se odpre, označi vsako mesto, kjer stojijo tvoje besede, in se pomakne do prvega v izbranem razdelku; [[Esc]] ali klik na oznako jih odstrani.
-
 - Ime oblike vstavi to obliko na delovno površino, popolnoma tako kot klik v meniju oblik.
 - Pri praznem polju so zadnje uporabljeni ukazi zgoraj.
 - Ime telesa v tvojem načrtu najde to telo in ga izbere, praktično pri načrtih z mnogimi deli. Telesa se pokažejo šele, ko začneš tipkati.
 - Shranjeno obliko po meri najdeš tudi po imenu, takoj ko začneš tipkati, klik pa jo vstavi v načrt kot v podoknu oblik.
 - Deluje tudi v skicirnem načinu, tam s skicirnimi orodji.
+
+Navodila, ki jih bereš, imajo tudi iskalno polje, na vrhu vsake strani: vpiši eno ali dve besedi in pokaže razdelke, ki vsebujejo vse, z označenimi iskanimi besedami. Klikni enega ali pritisni [[Enter]] za prvega, da skočiš naravnost tja. Stran, ki se odpre, označi vsako mesto, kjer stojijo tvoje besede, in se pomakne do prvega v izbranem razdelku; [[Esc]] ali klik na oznako jih odstrani. Besede v narekovajih išče kot natančno besedno zvezo: pokaže samo razdelke, kjer stojijo skupaj v tem vrstnem redu, ena sama beseda v narekovajih pa se najde le kot cela beseda, ne kot del daljše.
 
 ## Lastne tipke
 

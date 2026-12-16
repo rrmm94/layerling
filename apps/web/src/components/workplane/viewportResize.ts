@@ -4,20 +4,69 @@ import * as THREE from "three";
 import { type ShapeInspectorUpdateOptions } from "@/components/workplane/ShapeInspector";
 import { cadModifierPrimitiveForBakedShape, cadTransformFromMatrix, cadTransformToMatrix } from "@/lib/cadBakeMetadata";
 import { starSettingsForSize } from "@/lib/starGeometry";
-import { gridfinityFootprintPatch } from "@/lib/gridfinityGeometry";
+import { gridfinityFootprintPatch, normalizeGridfinityOutline, normalizeGridfinityType } from "@/lib/gridfinityGeometry";
 import { pulleyFootprint, pulleyFromSize, pulleySizedPatch } from "@/lib/pulleyGeometry";
+import { pipeClampPlan } from "@/lib/pipeClamp";
 import { type SelectionFrame } from "@/lib/liftGeometry";
-import type { SnapBox } from "@/lib/objectSnap";
-import { scaledHorizontalShapePatch } from "@/lib/scaleByPercent";
+import { edgeSnapGuide, snapResizeEdge, type EdgeSnapTarget, type MoveWallSnap, type ObjectSnapGuide, type SnapBox } from "@/lib/objectSnap";
+import { footprintFollowerPatch, scaledHorizontalShapePatch, worldBoxOfShapes } from "@/lib/scaleByPercent";
+import { boxFrameHeightFollowerPatch } from "@/lib/boxFrame";
 import { POSITION_TYPED_LIMIT } from "@/lib/workplaneSettings";
 import { heightPatchKeepingBase, shapeIsTurned } from "@/lib/rotationPivot";
-import { cleanNearZero, proportionalResizeScale, resizedImportedMeshPositions, resizedShapeSize, shapeDepth, shapeHasTaper, shapeWidth } from "@/lib/workplaneShapes";
+import { MIN_SKADIS_EDGE_JOINER_HEIGHT, MIN_SKADIS_EDGE_JOINER_WIDTH, MIN_SKADIS_JOINER, MIN_SKADIS_JOINER_PLATE, normalizeSkadisBoard, normalizeSkadisPart, skadisEdgeJoinerDepth } from "@/lib/skadisGeometry";
+import { canonicalizeShape, cleanNearZero, keepsRoundFootprint, mirroredAxisCount, mirrorSign, proportionalResizeScale, resizedImportedMeshPositions, resizedShapeSize, shapeDepth, shapeHasTaper, shapeWidth } from "@/lib/workplaneShapes";
 import { type DimensionMark, type RotationAxis, type RotationPlaneView, type RotationWheelView, type TransformHandleKind } from "@/components/workplane/TransformOverlay";
 import type { WorkplaneShape } from "@/types/layerling";
 import { directionIsOwnShapeAxis } from "@/lib/geometryRotation";
 import { quaternionForShape, shapeCenter } from "@/components/workplane/ViewportOverlays";
 import { MIN_SHAPE_SIZE, boxDimensionsAlongAxes, clamp, selectionFrameForShapes } from "./viewportShapeObjects";
 import { framePoint, frameLocalPoint, selectionFrameCorners } from "./viewportTransformOverlays";
+
+/** A pipe clamp built from its settings (Discussion #2523): canonicalizeShape keeps its width and depth and its least height. */
+function isParametricPipeClamp(shape: WorkplaneShape) {
+  return shape.kind === "pipeClamp" && !shape.importedMesh && !shape.cadBrep && !shape.groupedShapes?.length;
+}
+
+/** Which of a body's own measures runs along `axis`, when one does; null for a slant. */
+function isParametricJoiner(shape: WorkplaneShape) {
+  if (shape.kind !== "skadis") return false;
+  const part = normalizeSkadisPart(shape.skadisPart);
+  return (part === "joiner" || part === "edgeJoiner") && !shape.importedMesh && !shape.cadBrep && !shape.groupedShapes?.length;
+}
+
+/**
+ * The least own sizes a body is built at, where canonicalizeShape holds them: the Nordic Joiner (PR #2551). A handle
+ * that pulls it smaller stops there, or the middle moved for a size that was put back and the joiner slid or rose off
+ * the plate (Antigravity round 33).
+ */
+function leastOwnSizes(shape: WorkplaneShape): { width: number; height: number; depth: number } | null {
+  if (!isParametricJoiner(shape)) return null;
+  if (normalizeSkadisPart(shape.skadisPart) === "edgeJoiner") {
+    return { width: MIN_SKADIS_EDGE_JOINER_WIDTH, height: MIN_SKADIS_EDGE_JOINER_HEIGHT, depth: skadisEdgeJoinerDepth(MIN_SKADIS_JOINER_PLATE, shape.skadisBoard, shape.skadisClearance) };
+  }
+  return { width: MIN_SKADIS_JOINER, height: MIN_SKADIS_JOINER, depth: normalizeSkadisBoard(shape.skadisBoard) + MIN_SKADIS_JOINER_PLATE };
+}
+
+/**
+ * The body as it will be built after a change, for measuring where it then stands: canonicalizeShape puts back a pipe
+ * clamp's or a joiner's sizes, so a frame measured from the size asked placed it off the plate (Antigravity round 33).
+ * Other bodies are measured as asked, as before.
+ */
+export function builtDraft(shape: WorkplaneShape, patch: Partial<WorkplaneShape>): WorkplaneShape {
+  const draft = { ...shape, ...patch } as WorkplaneShape;
+  return isParametricPipeClamp(shape) || isParametricJoiner(shape) ? canonicalizeShape(draft) : draft;
+}
+
+function ownMeasureAlong(shape: WorkplaneShape, axis: THREE.Vector3): "width" | "height" | "depth" | null {
+  const turn = quaternionForShape(shape);
+  const direction = axis.clone().normalize();
+  const own = [
+    { name: "width" as const, vector: new THREE.Vector3(1, 0, 0) },
+    { name: "height" as const, vector: new THREE.Vector3(0, 1, 0) },
+    { name: "depth" as const, vector: new THREE.Vector3(0, 0, 1) },
+  ];
+  return own.find((entry) => Math.abs(entry.vector.applyQuaternion(turn).dot(direction)) > 0.999)?.name ?? null;
+}
 
 export const MIN_ELEVATION = -POSITION_TYPED_LIMIT;
 export const MAX_ELEVATION = POSITION_TYPED_LIMIT;
@@ -27,6 +76,20 @@ export type ResizeAnchorMemory = {
   handleKey: string;
   signs: ResizeSigns;
   pressedY: "top" | "bottom" | null;
+};
+/**
+ * One dragged side of a side or corner handle: it stops at the edges and middles of other bodies and at the walls it
+ * runs into. `frameAxis` is the selection's own axis the side moves along, `worldAxis` the scene axis it lies on and
+ * `worldDirection` the way the side moves along it as the body grows; `movingFrom`/`movingTo` its stretch across, for a
+ * side handle's guide line.
+ */
+export type ResizeSnapSide = {
+  frameAxis: "x" | "z";
+  worldAxis: "x" | "z";
+  worldDirection: 1 | -1;
+  targets: EdgeSnapTarget[];
+  movingFrom: number;
+  movingTo: number;
 };
 export type TransformDragState = {
   id: string;
@@ -43,6 +106,8 @@ export type TransformDragState = {
   startClientY: number;
   scalePlaneY: number;
   scalePlane?: THREE.Plane;
+  /** Set when the drag runs on a plane facing the camera (#2301): the footprint's plane its points are laid onto. */
+  scaleFootPlane?: THREE.Plane;
   scaleSigns?: ResizeSigns;
   scaleAnchorPoint?: THREE.Vector3;
   scaleStartPoint?: THREE.Vector3;
@@ -51,10 +116,26 @@ export type TransformDragState = {
   liftStartPoint?: THREE.Vector3;
   liftHandlePoint?: THREE.Vector3;
   liftStartValue?: number;
-  /** Alt was held when a lift began: the shapes stand in for a copy that is made on release (#865). */
-  duplicate?: { standIns: THREE.Object3D[] };
-  /** An X or Y arrow on the flat workplane (Discussion #1434): the footprints it snaps to, as a drag does; guideY: where its lines are drawn. */
-  slideSnap?: { moving: SnapBox; targets: SnapBox[]; guideY: number };
+  /** A lift or slide arrow along the shape's own axes (J held, or the setting): whole grid steps from the start. */
+  alongShape?: boolean;
+  /**
+   * Alt was held when a lift or slide arrow began: the shapes stand in for a copy that is made on release (#865).
+   * `last` is where the move last put the first shape; the copy goes by it, not by the editor's shapes, which may
+   * not have taken that move yet (#2302).
+   */
+  duplicate?: {
+    standIns: THREE.Object3D[];
+    last?: { x: number; z: number; elevation: number };
+    /** A rotate handle dragged with Alt (#2403): what the last turn made of each shape, which the copy gets. */
+    rotated?: Record<string, Partial<WorkplaneShape>>;
+  };
+  /**
+   * An X or Y arrow on the flat workplane (Discussion #1434): the footprints and walls it snaps to, as a drag does;
+   * guideY: where its lines are drawn.
+   */
+  slideSnap?: { moving: SnapBox; targets: SnapBox[]; walls?: MoveWallSnap; guideY: number };
+  /** A side or corner handle on the flat workplane (Discussion #1647): one side for a side handle, two for a corner; guideY: where its lines are drawn. */
+  resizeSnap?: { sides: ResizeSnapSide[]; guideY: number };
   rotationAxisVector?: THREE.Vector3;
   rotationPivot?: THREE.Vector3;
   /** A pivot the user set; the shapes then move around it instead of spinning in place. */
@@ -73,7 +154,20 @@ export type TransformDragState = {
   rotationWheelSnapDegrees?: number;
   wheelCenter?: RotationWheelView;
   hasMoved?: boolean;
+  /** The height a drag on a height handle last gave the shapes (heightDragHasNewHeight). */
+  lastFrameHeight?: number;
 };
+
+/**
+ * Whether a drag on a height handle has a height to give that it did not give last time, which is then remembered.
+ * The pointer moves many times within one step of the grid, and every time a tilted import was baked anew: a new mesh
+ * with the same numbers, for which the viewport built its geometry and search tree again.
+ */
+export function heightDragHasNewHeight(transform: Pick<TransformDragState, "lastFrameHeight">, nextFrameHeight: number) {
+  if (transform.lastFrameHeight === nextFrameHeight) return false;
+  transform.lastFrameHeight = nextFrameHeight;
+  return true;
+}
 
 export type TransformDragItem = {
   id: string;
@@ -137,9 +231,12 @@ export function resizedShapePatchFromFrame(shape: WorkplaneShape, center: THREE.
     width,
     depth,
     size: resizedShapeSize(width, depth),
+    // A cone's top radius, a pyramid's top face and a lean stretch with the footprint, as with scale by percent.
+    ...footprintFollowerPatch(shape, width / Math.max(MIN_SHAPE_SIZE, shapeWidth(shape)), depth / Math.max(MIN_SHAPE_SIZE, shapeDepth(shape))),
   };
   if (shape.kind === "cone") {
-    patch.baseRadius = width / 2;
+    // A cone on its tip (base radius 0, from MCP or a script) stays on its tip: its top radius follows the width.
+    patch.baseRadius = shape.baseRadius === 0 ? 0 : width / 2;
   }
   if (shape.kind === "star") {
     Object.assign(patch, starSettingsForSize({ ...shape, width: shapeWidth(shape), depth: shapeDepth(shape) }, width, depth));
@@ -153,7 +250,7 @@ export function patchWithPreservedWorldYEdge(shape: WorkplaneShape, patch: Parti
     return patch;
   }
   const startBounds = selectionWorldYBounds(startFrame);
-  const draftShape = { ...shape, ...patch };
+  const draftShape = builtDraft(shape, patch);
   const draftFrame = selectionFrameForShapes([draftShape], [shape.id]);
   if (!draftFrame) {
     return patch;
@@ -164,6 +261,73 @@ export function patchWithPreservedWorldYEdge(shape: WorkplaneShape, patch: Parti
     ...patch,
     elevation: cleanNearZero(clamp((draftShape.elevation ?? 0) + delta, MIN_ELEVATION, MAX_ELEVATION), 0.0005),
   };
+}
+
+/**
+ * Alt+Enter on a size (Discussion #2000): the body grows round its middle in all three directions. Keeping only the
+ * bottom edge made a hole lying on its side climb as it got wider.
+ */
+export function patchKeepingWorldCenter(shape: WorkplaneShape, patch: Partial<WorkplaneShape>) {
+  const startFrame = selectionFrameForShapes([shape], [shape.id]);
+  const draftShape = builtDraft(shape, patch);
+  const draftFrame = selectionFrameForShapes([draftShape], [shape.id]);
+  if (!startFrame || !draftFrame) {
+    return patch;
+  }
+  const delta = startFrame.center.clone().sub(draftFrame.center);
+  return {
+    ...patch,
+    x: cleanNearZero(draftShape.x + delta.x, 0.0005),
+    z: cleanNearZero(draftShape.z + delta.z, 0.0005),
+    elevation: cleanNearZero(clamp((draftShape.elevation ?? 0) + delta.y, MIN_ELEVATION, MAX_ELEVATION), 0.0005),
+  };
+}
+
+/**
+ * `patchKeepingWorldCenter` for a change of an unknown kind: only when it changes the body's extent, and not when it moves
+ * the body itself. Null when the patch is to go on as it is.
+ */
+export function patchKeepingWorldCenterWhenResized(shape: WorkplaneShape, patch: Partial<WorkplaneShape>): Partial<WorkplaneShape> | null {
+  if ("x" in patch || "z" in patch || "elevation" in patch) return null;
+  // Twist and lean swing the sketch body round its own axis and base: they are not a size (Antigravity, round 2).
+  if ("extrudeTwist" in patch || "extrudeTopOffsetX" in patch || "extrudeTopOffsetZ" in patch || "rotationPivot" in patch) return null;
+  const startFrame = selectionFrameForShapes([shape], [shape.id]);
+  const draftFrame = selectionFrameForShapes([builtDraft(shape, patch)], [shape.id]);
+  if (!startFrame || !draftFrame) return null;
+  const grew = Math.abs(startFrame.width - draftFrame.width) > 1e-6 || Math.abs(startFrame.depth - draftFrame.depth) > 1e-6 || Math.abs(startFrame.height - draftFrame.height) > 1e-6;
+  return grew ? patchKeepingWorldCenter(shape, patch) : null;
+}
+
+/** Round bodies whose width and depth are a diameter round their own axis. */
+const AXIS_ROUND_KINDS = new Set<string>(["cylinder", "tube", "cone", "ellipse"]);
+
+/**
+ * Whether a size typed for this body only changes its diameter while it lies tilted, so it should grow round its axis.
+ * Only a tilted axis counts: a body standing up and turned about the vertical, or upside down, keeps the side picked
+ * at the handles (Antigravity, round 1). One resting on the plate or on the level workplane stays on it rather than
+ * sinking through.
+ */
+export function diameterKeepsAxis(shape: WorkplaneShape, patch: Partial<WorkplaneShape>, axis: string | undefined, restHeights: readonly number[] = [0]) {
+  if (axis !== "width" && axis !== "depth") return false;
+  if (!AXIS_ROUND_KINDS.has(shape.kind)) return false;
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternionForShape(shape));
+  if (Math.abs(up.y) >= 1 - 1e-6) return false;
+  // With the proportions kept the length changes too: that goes on from the bottom, as for any other body.
+  if ("height" in patch && patch.height !== shape.height) return false;
+  const frame = selectionFrameForShapes([shape], [shape.id]);
+  if (!frame) return true;
+  // The plate, and a level workplane raised onto another body (Antigravity, round 2).
+  const bottom = selectionWorldYBounds(frame).min;
+  return restHeights.every((height) => Math.abs(bottom - height) > 1e-3);
+}
+
+/** A turned body whose length is typed with the proportions kept: the length grows from its base, the diameter changes too, and the lowest point stays where it was (Discussion #2624, Antigravity round 1). */
+export function turnedLengthKeepingBottom(shape: WorkplaneShape, patch: Partial<WorkplaneShape>, keep: "base" | "top" = "base") {
+  if (!shapeIsTurned(shape)) return patch;
+  // Standing upright and only turned about the vertical: the side picked at the handles is held by patchWithResizeAnchor.
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternionForShape(shape));
+  if (Math.abs(up.y) >= 1 - 1e-6) return patch;
+  return patchWithPreservedWorldBottom(shape, heightPatchKeepingBase(shape, patch, keep));
 }
 
 export function patchWithPreservedWorldBottom(shape: WorkplaneShape, patch: Partial<WorkplaneShape>) {
@@ -180,6 +344,18 @@ export function patchWithResizeAnchor(
   axis: ShapeInspectorUpdateOptions["resizeAxis"] | DimensionMark["axis"],
   anchor: ResizeAnchorMemory | null,
 ) {
+  // A pipe clamp's sizes as it will be built, before the side that stays is worked out: canonicalizeShape puts back its
+  // width and depth and its least height, and the anchor was placed for the size asked (Antigravity, round 32).
+  if (isParametricPipeClamp(shape) && ("width" in patch || "depth" in patch || "height" in patch)) {
+    const plan = pipeClampPlan({ ...shape, ...patch });
+    patch = {
+      ...patch,
+      ...("width" in patch ? { width: plan.width } : {}),
+      ...("depth" in patch ? { depth: plan.depth } : {}),
+      ...("height" in patch ? { height: plan.height } : {}),
+      ...("size" in patch ? { size: resizedShapeSize(plan.width, plan.depth) } : {}),
+    };
+  }
   // Eine eingetippte Position ist selbst der Wunsch; die Unterkante
   // festzuhalten wuerde die neue Hoehe gleich wieder zuruecksetzen.
   if ("elevation" in patch || "x" in patch || "z" in patch) {
@@ -215,7 +391,7 @@ export function patchWithResizeAnchor(
     return patchWithPreservedWorldBottom(shape, patch);
   }
 
-  const draftShape = { ...shape, ...patch };
+  const draftShape = builtDraft(shape, patch);
   const draftFrame = selectionFrameForShapes([draftShape], [shape.id]);
   const width = Math.max(MIN_SHAPE_SIZE, draftFrame?.width ?? patch.width ?? shapeWidth(shape));
   const depth = Math.max(MIN_SHAPE_SIZE, draftFrame?.depth ?? patch.depth ?? shapeDepth(shape));
@@ -240,6 +416,10 @@ export function patchWithUniformHeightScale(
   patch: Partial<WorkplaneShape>,
   scale: number,
   anchorY: number,
+  // Where the lowest point was before `patch` touched anything. Without it the patched shape is the start, which is right
+  // for a drag whose patch already placed the body, but not for a size typed on a body lying on its side: its diameter is
+  // its height in the world, so the patch alone had moved the lowest point (Discussion #2624).
+  fromBottom?: number,
 ): Partial<WorkplaneShape> {
   if (!Number.isFinite(scale) || Math.abs(scale - 1) < 1e-6) {
     return patch;
@@ -249,7 +429,7 @@ export function patchWithUniformHeightScale(
   if (!frame) {
     return patch;
   }
-  const startBottom = selectionWorldYBounds(frame).min;
+  const startBottom = fromBottom ?? selectionWorldYBounds(frame).min;
   const merged: Partial<WorkplaneShape> = {
     ...patch,
     ...resizeShapeAlongFrameNormal(base, frame, Math.max(MIN_SHAPE_SIZE, frame.height * scale), false),
@@ -274,9 +454,10 @@ export function resizeShapeFromFrameHandle(
   altKey: boolean,
   step: number,
   maxSize: number,
+  freeAxes: readonly ("x" | "z")[] = [],
 ): Partial<WorkplaneShape> {
   // A GT2 pulley (Discussion #1319) takes the size as teeth and belt width.
-  return pulleySizedPatch(transform.startShape, resizeShapeFromFrameHandleBox(transform, point, handleKey, shiftKey, altKey, step, maxSize));
+  return pulleySizedPatch(transform.startShape, resizeShapeFromFrameHandleBox(transform, point, handleKey, shiftKey, altKey, step, maxSize, freeAxes));
 }
 
 function resizeShapeFromFrameHandleBox(
@@ -287,6 +468,7 @@ function resizeShapeFromFrameHandleBox(
   altKey: boolean,
   step: number,
   maxSize: number,
+  freeAxes: readonly ("x" | "z")[] = [],
 ): Partial<WorkplaneShape> {
   const shape = transform.startShape;
   const frame = transform.selectionFrame;
@@ -297,16 +479,17 @@ function resizeShapeFromFrameHandleBox(
   const signs = transform.scaleSigns ?? resizeSignsForHandle(handleKey);
   // A handle dragged past the opposite side keeps growing there, as in Tinkercad: the size is the
   // distance from that side and the body stands on the other side of it.
-  const axisResize = (current: number, delta: number, sign: number) => {
+  // A side that snapped to another body (Discussion #1647) keeps that size off the grid.
+  const axisResize = (current: number, delta: number, sign: number, free: boolean) => {
     if (!sign) {
       return { size: current, flipped: false };
     }
     const raw = current + sign * delta * (altKey ? 2 : 1);
-    return { size: snapDimension(Math.abs(raw), step, MIN_SHAPE_SIZE, maxSize), flipped: raw < 0 && !altKey };
+    return { size: snapDimension(Math.abs(raw), free ? 0 : step, MIN_SHAPE_SIZE, maxSize), flipped: raw < 0 && !altKey };
   };
 
-  const resizedX = axisResize(width, localDelta.x, signs.x);
-  const resizedZ = axisResize(depth, localDelta.z, signs.z);
+  const resizedX = axisResize(width, localDelta.x, signs.x, freeAxes.includes("x"));
+  const resizedZ = axisResize(depth, localDelta.z, signs.z, freeAxes.includes("z"));
   let nextWidth = resizedX.size;
   let nextDepth = resizedZ.size;
   let flipX = resizedX.flipped;
@@ -316,13 +499,16 @@ function resizeShapeFromFrameHandleBox(
   // drives the one shared diameter instead of stretching width and depth
   // independently into an ellipse.
   // A Hirth joint too: stretched, its teeth no longer interlock all round (#1016).
-  if ((shape.kind === "cylinder" || shape.kind === "star" || shape.kind === "hirth" || shape.kind === "pulley" || shape.kind === "finishingWasher") && (signs.x || signs.z)) {
+  // Not for a body lying on its side (Discussion #1838): its footprint is then its length and one diameter (see below).
+  const lying = Boolean(frame.lying);
+  // A knurl and a round gear as well: canonicalizeShape makes them round again, and the body slid off its handle.
+  if (!lying && keepsRoundFootprint(shape) && (signs.x || signs.z)) {
     const diameter = signs.x && signs.z ? (nextWidth + nextDepth) / 2 : signs.x ? nextWidth : nextDepth;
     nextWidth = diameter;
     nextDepth = diameter;
   }
   // A GT2 pulley is whole teeth: its width is rounded to them before the middle is placed.
-  if (shape.kind === "pulley" && (signs.x || signs.z)) {
+  if (!lying && shape.kind === "pulley" && (signs.x || signs.z)) {
     nextWidth = pulleyFootprint({ ...shape, ...pulleyFromSize(shape, { width: nextWidth }) }).width;
     nextDepth = nextWidth;
   }
@@ -331,7 +517,9 @@ function resizeShapeFromFrameHandleBox(
   let uniformScale = 1;
   if (shiftKey && signs.x && signs.z) {
     const scale = proportionalResizeScale(width, depth, nextWidth, nextDepth);
-    const limitedScale = clamp(scale, MIN_SHAPE_SIZE / Math.max(MIN_SHAPE_SIZE, Math.min(width, depth)), maxSize / Math.max(width, depth));
+    const minScale = MIN_SHAPE_SIZE / Math.max(MIN_SHAPE_SIZE, Math.min(width, depth));
+    const maxScale = maxSize / Math.max(MIN_SHAPE_SIZE, width, depth);
+    const limitedScale = clamp(scale, Math.min(minScale, maxScale), maxScale);
     nextWidth = snapDimension(width * limitedScale, step, MIN_SHAPE_SIZE, maxSize);
     nextDepth = snapDimension(depth * limitedScale, step, MIN_SHAPE_SIZE, maxSize);
     uniformScale = nextWidth / Math.max(MIN_SHAPE_SIZE, width);
@@ -340,10 +528,52 @@ function resizeShapeFromFrameHandleBox(
   }
   // A Gridfinity bin or baseplate is whole grid units (a tray's size is free): the box is rounded to them before the
   // middle is placed, so the side that is not dragged stays where it is.
-  if (shape.kind === "gridfinity" && (signs.x || signs.z)) {
+  if (!lying && shape.kind === "gridfinity" && (signs.x || signs.z)) {
     const footprint = gridfinityFootprintPatch({ ...shape, width: nextWidth, depth: nextDepth });
     nextWidth = footprint.width;
     nextDepth = footprint.depth;
+  }
+  // A pipe clamp's width and depth come from its pipe, wall, gap and screw settings (Discussion #2523): keep them
+  // fixed before placing the middle so dragging a corner handle neither stretches the frame nor slides the clamp.
+  if (!lying && shape.kind === "pipeClamp" && !shape.importedMesh && !shape.cadBrep && !shape.groupedShapes?.length && (signs.x || signs.z)) {
+    const clamp = pipeClampPlan(shape);
+    nextWidth = clamp.width;
+    nextDepth = clamp.depth;
+    flipX = false;
+    flipZ = false;
+    // Shift on a corner must not grow its height either (the clamp's width along the pipe), as the frame stays put.
+    uniformScale = 1;
+  }
+  // Lying on its side (a pipe that runs across), the same: a handle along its fixed width or depth keeps the size it has,
+  // one along its own height is held at the least height. Before, the middle was placed for the stretched size,
+  // canonicalizeShape put the size back, and the clamp slid across the plate (Antigravity, round 32).
+  if (lying && isParametricPipeClamp(shape) && (signs.x || signs.z)) {
+    const fitted = (axis: THREE.Vector3, current: number, next: number) => {
+      const own = ownMeasureAlong(shape, axis);
+      if (own === "height") return { size: pipeClampPlan({ ...shape, height: next }).height, fixed: false };
+      if (own) return { size: current, fixed: true };
+      return { size: next, fixed: false };
+    };
+    if (signs.x) {
+      const x = fitted(frame.xAxis, width, nextWidth);
+      nextWidth = x.size;
+      if (x.fixed) flipX = false;
+    }
+    if (signs.z) {
+      const z = fitted(frame.zAxis, depth, nextDepth);
+      nextDepth = z.size;
+      if (z.fixed) flipZ = false;
+    }
+    uniformScale = 1;
+  }
+  const least = leastOwnSizes(shape);
+  if (least && (signs.x || signs.z)) {
+    const held = (axis: THREE.Vector3, next: number) => {
+      const own = ownMeasureAlong(shape, axis);
+      return own ? Math.max(least[own], next) : next;
+    };
+    if (signs.x) nextWidth = held(frame.xAxis, nextWidth);
+    if (signs.z) nextDepth = held(frame.zAxis, nextDepth);
   }
   const heightAnchorY = altKey ? frame.center.y : selectionWorldYBounds(frame).min;
 
@@ -364,6 +594,14 @@ function resizeShapeFromFrameHandleBox(
       dims[boxDimensions.y] = Math.max(MIN_SHAPE_SIZE, frame.height * uniformScale);
       if (!altKey) center.addScaledVector(frame.yAxis, (dims[boxDimensions.y] - frame.height) / 2);
     }
+    // An open box frame's openings follow the box's own sides (width, depth, height), whichever way they lie.
+    const frameFollow: Partial<WorkplaneShape> = shape.kind === "box" && shape.boxFrame
+      ? {
+          ...(shape.boxFrameX ? { boxFrameX: shape.boxFrameX * (dims.width / Math.max(MIN_SHAPE_SIZE, shapeWidth(shape))) } : {}),
+          ...(shape.boxFrameY ? { boxFrameY: shape.boxFrameY * (dims.depth / Math.max(MIN_SHAPE_SIZE, shapeDepth(shape))) } : {}),
+          ...boxFrameHeightFollowerPatch(shape, dims.height),
+        }
+      : {};
     return {
       x: cleanNearZero(center.x, 0.0005),
       z: cleanNearZero(center.z, 0.0005),
@@ -372,7 +610,24 @@ function resizeShapeFromFrameHandleBox(
       depth: dims.depth,
       height: dims.height,
       size: resizedShapeSize(dims.width, dims.depth),
+      ...frameFollow,
     };
+  }
+  // A body lying on its side on a level workplane (Discussion #1838): its handles stand upright on the workplane,
+  // so each size goes to the body's own measure that runs along the handle's axis, as for a turned body of a
+  // selection (#1645). The side that is not dragged and the bottom stay where they are.
+  if (lying) {
+    return turnedItemScalePatch(
+      shape,
+      frame,
+      nextWidth / Math.max(MIN_SHAPE_SIZE, width),
+      nextDepth / Math.max(MIN_SHAPE_SIZE, depth),
+      uniformScale,
+      nextCenter,
+      heightAnchorY,
+      // Rounded, for the frame is measured from the turned body and 38 came out as 37.99999999999999.
+      (size) => Math.round(clamp(size, MIN_SHAPE_SIZE, maxSize) * 1e6) / 1e6,
+    );
   }
   if (shapeHasTaper(shape)) {
     const scaleX = nextWidth / Math.max(MIN_SHAPE_SIZE, width);
@@ -439,9 +694,14 @@ export function resizeImportedShapeAlongFrameNormal(
   const min = new THREE.Vector3(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
   const max = new THREE.Vector3(Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY);
 
+  // The mirror is baked in with the turn (it sits between the turn and the mesh, as the view draws it); an odd
+  // number of mirrored axes turns the triangles inside out, so their second and third corners swap.
+  const mirrorX = mirrorSign(shape.mirrorX);
+  const mirrorY = mirrorSign(shape.mirrorY);
+  const mirrorZ = mirrorSign(shape.mirrorZ);
   for (let index = 0; index + 2 < positions.length; index += 3) {
     point
-      .set(positions[index], positions[index + 1] - shape.height / 2, positions[index + 2])
+      .set(positions[index] * mirrorX, (positions[index + 1] - shape.height / 2) * mirrorY, positions[index + 2] * mirrorZ)
       .applyQuaternion(quaternion)
       .add(shapeCenterWorld)
       .applyMatrix4(deformation);
@@ -452,6 +712,15 @@ export function resizeImportedShapeAlongFrameNormal(
 
   if (![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite)) {
     return null;
+  }
+  if (mirroredAxisCount(shape) % 2 === 1) {
+    for (let start = 0; start + 8 < worldPositions.length; start += 9) {
+      for (let axis = 0; axis < 3; axis += 1) {
+        const second = worldPositions[start + 3 + axis];
+        worldPositions[start + 3 + axis] = worldPositions[start + 6 + axis];
+        worldPositions[start + 6 + axis] = second;
+      }
+    }
   }
 
   const centerX = (min.x + max.x) / 2;
@@ -476,6 +745,14 @@ export function resizeImportedShapeAlongFrameNormal(
         height: primitive.height,
         ...(primitive.kind === "cylinder" ? { radius: primitive.radius } : {}),
         ...(primitive.kind === "cone" ? { baseRadius: primitive.baseRadius, topRadius: primitive.topRadius } : {}),
+        ...(primitive.kind === "box" && primitive.frame ? { boxFrame: primitive.frame } : {}),
+        ...(primitive.kind === "torus" ? {
+          majorRadius: primitive.majorRadius,
+          minorRadius: primitive.minorRadius,
+          ...(primitive.sectionAngle !== undefined ? { sectionAngle: primitive.sectionAngle } : {}),
+          ...(primitive.ringAngle !== undefined ? { ringAngle: primitive.ringAngle } : {}),
+          ...(primitive.cavityRadius !== undefined ? { cavityRadius: primitive.cavityRadius } : {}),
+        } : {}),
         frame: {
           x: centerX,
           z: centerZ,
@@ -525,6 +802,13 @@ export function resizeImportedShapeAlongFrameNormal(
     sketchProfile: undefined,
     sketchOperation: undefined,
     sketchRevolve: undefined,
+    // A group stretched aslant is a mesh now: its parts, unstretched, would come back on opening it.
+    groupedShapes: undefined,
+    groupOperation: undefined,
+    groupedBaseWidth: undefined,
+    groupedBaseDepth: undefined,
+    groupedBaseHeight: undefined,
+    groupResize: undefined,
   };
 }
 
@@ -554,10 +838,21 @@ function resizeShapeAlongFrameNormalBox(
     return importedPatch;
   }
 
+  // A pipe clamp keeps its width and depth whichever way it lies: the handle along one of them changes nothing, or the
+  // middle moved for a size canonicalizeShape puts back and the clamp rose off the plate (Antigravity, round 32).
+  const pipeClampMeasure = isParametricPipeClamp(shape) ? ownMeasureAlong(shape, frame.yAxis) : null;
+  if (pipeClampMeasure === "width" || pipeClampMeasure === "depth") return {};
   // A Gridfinity bin is whole height units (a tray's height is free): the height is rounded before the fixed face is kept.
+  // A pipe clamp's height never drops below what its screw hole and pockets need (Discussion #2523), turned or not.
+  const least = leastOwnSizes(shape);
+  const leastMeasure = least ? ownMeasureAlong(shape, frame.yAxis) : null;
   const frameHeight = shape.kind === "gridfinity" && !shape.rotationX && !shape.rotationZ
     ? gridfinityFootprintPatch({ ...shape, height: Math.abs(nextFrameHeight) }).height
-    : nextFrameHeight;
+    : pipeClampMeasure === "height"
+      ? pipeClampPlan({ ...shape, height: Math.abs(nextFrameHeight) }).height
+      : least && leastMeasure
+        ? Math.max(least[leastMeasure], Math.abs(nextFrameHeight))
+        : nextFrameHeight;
   // Negative past the other face: the centre crosses the fixed face, the sizes stay positive.
   const scale = frameHeight / Math.max(MIN_SHAPE_SIZE, frame.height);
   const currentCenter = shapeCenter(shape);
@@ -578,18 +873,28 @@ function resizeShapeAlongFrameNormalBox(
     x: cleanNearZero(nextCenter.x, 0.0005),
     z: cleanNearZero(nextCenter.z, 0.0005),
   };
-  if (dimensionAxis.axis === "width") {
-    patch.width = Math.max(MIN_SHAPE_SIZE, shapeWidth(shape) * Math.abs(scale));
-    patch.size = resizedShapeSize(patch.width, shapeDepth(shape));
-    patch.elevation = cleanNearZero(nextCenter.y - shape.height / 2, 0.0005);
-  } else if (dimensionAxis.axis === "depth") {
-    patch.depth = Math.max(MIN_SHAPE_SIZE, shapeDepth(shape) * Math.abs(scale));
-    patch.size = resizedShapeSize(shapeWidth(shape), patch.depth);
-    patch.elevation = cleanNearZero(nextCenter.y - shape.height / 2, 0.0005);
-  } else {
-    patch.height = Math.max(MIN_SHAPE_SIZE, shape.height * Math.abs(scale));
-    patch.elevation = cleanNearZero(nextCenter.y - patch.height / 2, 0.0005);
+  // A body lying on its side (Discussion #1838): the height handle pulls one of its sideways measures. A round body
+  // keeps its diameter round, and a cone, a star or a tapered body the settings that follow its width and length.
+  // Not only alone: in a selection with others the frame is not the lying body's own, but its axis is still sideways.
+  if (dimensionAxis.axis !== "height") {
+    const round = keepsRoundFootprint(shape);
+    const scaleX = dimensionAxis.axis === "width" || round ? Math.abs(scale) : 1;
+    const scaleZ = dimensionAxis.axis === "depth" || round ? Math.abs(scale) : 1;
+    // The frame is measured from the turned body: without rounding a height of 21 came out as 20.999999999999993.
+    const tidy = (value: number) => Math.round(value * 1e6) / 1e6;
+    const sized = scaledHorizontalShapePatch(shape, scaleX, scaleZ);
+    return {
+      ...patch,
+      ...sized,
+      ...(typeof sized.width === "number" ? { width: tidy(sized.width) } : {}),
+      ...(typeof sized.depth === "number" ? { depth: tidy(sized.depth) } : {}),
+      ...(typeof sized.size === "number" ? { size: tidy(sized.size) } : {}),
+      elevation: cleanNearZero(tidy(nextCenter.y - shape.height / 2), 0.0005),
+    };
   }
+  patch.height = Math.max(MIN_SHAPE_SIZE, shape.height * Math.abs(scale));
+  Object.assign(patch, boxFrameHeightFollowerPatch(shape, patch.height));
+  patch.elevation = cleanNearZero(nextCenter.y - patch.height / 2, 0.0005);
   return patch;
 }
 
@@ -601,22 +906,25 @@ export function resizeSelectionFromHandle(
   altKey: boolean,
   step: number,
   maxSize: number,
+  freeAxes: readonly ("x" | "z")[] = [],
 ) {
   const frame = transform.selectionFrame;
   const localDelta = transform.scaleStartPoint ? frameLocalDelta(frame, transform.scaleStartPoint, point) : new THREE.Vector3();
   const signs = transform.scaleSigns ?? resizeSignsForHandle(handleKey);
   // Past the opposite side the selection keeps growing there, mirrored: its scale is negative then
   // and the bodies in it change sides with it.
-  const axisResize = (current: number, delta: number, sign: number) => {
+  const axisResize = (current: number, delta: number, sign: number, free: boolean) => {
     if (!sign) {
       return { size: current, scale: 1, flipped: false };
     }
+    // A side that snapped to another body (Discussion #1647) keeps that size off the grid.
+    const grid = free ? 0 : step;
     if (altKey) {
-      const size = snapDimension(Math.abs(current + sign * delta * 2), step, MIN_SHAPE_SIZE, maxSize);
+      const size = snapDimension(Math.abs(current + sign * delta * 2), grid, MIN_SHAPE_SIZE, maxSize);
       return { size, scale: size / Math.max(MIN_SHAPE_SIZE, current), flipped: false };
     }
     const rawSize = current + sign * delta;
-    const size = snapDimension(Math.abs(rawSize), step, MIN_SHAPE_SIZE, maxSize);
+    const size = snapDimension(Math.abs(rawSize), grid, MIN_SHAPE_SIZE, maxSize);
     const flipped = rawSize < 0;
     return {
       size,
@@ -625,12 +933,14 @@ export function resizeSelectionFromHandle(
     };
   };
 
-  let nextX = axisResize(frame.width, localDelta.x, signs.x);
-  let nextZ = axisResize(frame.depth, localDelta.z, signs.z);
+  let nextX = axisResize(frame.width, localDelta.x, signs.x, freeAxes.includes("x"));
+  let nextZ = axisResize(frame.depth, localDelta.z, signs.z, freeAxes.includes("z"));
   let uniformScale = 1;
   if (shiftKey && signs.x && signs.z) {
     const scale = proportionalResizeScale(frame.width, frame.depth, nextX.size, nextZ.size);
-    const limitedScale = clamp(scale, MIN_SHAPE_SIZE / Math.max(MIN_SHAPE_SIZE, Math.min(frame.width, frame.depth)), maxSize / Math.max(frame.width, frame.depth));
+    const minScale = MIN_SHAPE_SIZE / Math.max(MIN_SHAPE_SIZE, Math.min(frame.width, frame.depth));
+    const maxScale = maxSize / Math.max(MIN_SHAPE_SIZE, frame.width, frame.depth);
+    const limitedScale = clamp(scale, Math.min(minScale, maxScale), maxScale);
     const width = snapDimension(frame.width * limitedScale, step, MIN_SHAPE_SIZE, maxSize);
     const depth = snapDimension(frame.depth * limitedScale, step, MIN_SHAPE_SIZE, maxSize);
     // Past the opposite corner both sides cross together.
@@ -680,19 +990,151 @@ export function scaleSelectionItems(
     // Only the selection as a whole lies on the grid. A body of several is not snapped on its own: each would round
     // to a different factor and the layers of an imported drawing no longer fitted into one another (Discussion #1416).
     const sized = (size: number) => (items.length === 1 ? snapDimension(size, step, MIN_SHAPE_SIZE, maxSize) : clamp(size, MIN_SHAPE_SIZE, maxSize));
+    // A turned body (a cylinder laid on its side) grows along its own axes as far as the selection grows along them,
+    // or the stretch along X went to its own width while its length ran along X (#1645).
+    if (shapeIsTurned(item.startShape)) {
+      return {
+        id: item.id,
+        patch: turnedItemScalePatch(item.startShape, frame, Math.abs(nextX.scale), Math.abs(nextZ.scale), uniformScale, nextItemCenter, heightAnchorY, sized),
+      };
+    }
     const width = sized(shapeWidth(item.startShape) * Math.abs(nextX.scale));
     const depth = sized(shapeDepth(item.startShape) * Math.abs(nextZ.scale));
     const actualScaleX = width / Math.max(MIN_SHAPE_SIZE, shapeWidth(item.startShape));
     const actualScaleZ = depth / Math.max(MIN_SHAPE_SIZE, shapeDepth(item.startShape));
-    const patch = {
+    // A GT2 pulley (Discussion #1319) takes its new size as teeth before a Shift scale sets its belt width from them.
+    const patch = pulleySizedPatch(item.startShape, {
       ...scaledHorizontalShapePatch(item.startShape, actualScaleX, actualScaleZ),
       x: nextItemCenter.x,
       z: nextItemCenter.z,
       elevation: cleanNearZero(nextItemCenter.y - item.startShape.height / 2, 0.0005),
-    } satisfies Partial<WorkplaneShape>;
+    });
     return {
       id: item.id,
       patch: patchWithUniformHeightScale(item.startShape, patch, uniformScale, heightAnchorY),
     };
   });
+}
+
+/**
+ * Whether a body keeps both sizes a corner handle pulls its sides to: not one that keeps one diameter, a thread, a
+ * Gridfinity bin or a baseplate in whole units, or a text whose box can be rebuilt round its letters (only a straight,
+ * stretched one fills its box), as gridfinityFootprintPatch and textFitScale decide.
+ */
+export function cornerKeepsBothSides(shape: WorkplaneShape) {
+  // A pipe clamp keeps its width and depth (Discussion #2523).
+  if (keepsRoundFootprint(shape) || shape.kind === "thread" || isParametricPipeClamp(shape)) return false;
+  if (shape.kind === "gridfinity") {
+    const type = normalizeGridfinityType(shape.gridfinityType);
+    return type === "tray" || (type === "baseplate" && Boolean(normalizeGridfinityOutline(shape.gridfinityOutline)));
+  }
+  if (shape.kind === "text") return Boolean(shape.textStretch) && !shape.textCurved;
+  return true;
+}
+
+/**
+ * Where the dragged sides of a side or corner handle snap to (Discussion #1647), each on its own along its frame axis:
+ * the axes are square to each other, so pulling one side does not move the other. `pull` is the pointer's way from
+ * where the drag began, `shape` the body when it is resized on its own. Gives the shift to add to the pointer, the axes
+ * whose size goes off the grid, and a guide for each snapped side.
+ */
+export function snapResizeSides(
+  snaps: readonly ResizeSnapSide[],
+  frame: SelectionFrame,
+  signs: ResizeSigns,
+  pull: THREE.Vector3 | null,
+  anchorPoint: THREE.Vector3,
+  altKey: boolean,
+  step: number,
+  maxSize: number,
+  threshold: number,
+  shape?: WorkplaneShape,
+) {
+  const factor = altKey ? 2 : 1;
+  const sides = snaps.map((side) => {
+    const axisVector = side.frameAxis === "x" ? frame.xAxis : frame.zAxis;
+    const sign = side.frameAxis === "x" ? signs.x : signs.z;
+    const current = side.frameAxis === "x" ? frame.width : frame.depth;
+    const delta = pull ? pull.dot(axisVector) : 0;
+    const rawSize = current + sign * delta * factor;
+    const hit = sign !== 0 && rawSize > 0
+      ? snapResizeEdge({ anchor: anchorPoint[side.worldAxis], direction: side.worldDirection, size: rawSize, symmetric: altKey }, side.targets, threshold, MIN_SHAPE_SIZE)
+      : null;
+    // On a corner the other side's guide reaches over this side where the resize lands it: on the grid unless it snapped,
+    // within the size limit, past its anchor too as the body flips, and a Gridfinity tray or outlined baseplate on its own
+    // within its own limits, as resizeShapeFromFrameHandle keeps it.
+    const limited = snapDimension(Math.abs(hit ? hit.size : rawSize), hit ? 0 : step, MIN_SHAPE_SIZE, maxSize);
+    const dimension = side.frameAxis === "x" ? "width" : "depth";
+    const kept = shape?.kind === "gridfinity" ? gridfinityFootprintPatch({ ...shape, [dimension]: limited })[dimension] : limited;
+    const size = (rawSize < 0 ? -1 : 1) * kept;
+    return { side, axisVector, hit, size, along: hit ? (hit.size - current) / (sign * factor) - delta : 0 };
+  });
+  const shift = new THREE.Vector3();
+  const freeAxes: ("x" | "z")[] = [];
+  const guides: ObjectSnapGuide[] = [];
+  for (const { side, axisVector, hit, along } of sides) {
+    if (!hit) continue;
+    shift.addScaledVector(axisVector, along);
+    freeAxes.push(side.frameAxis);
+    const other = sides.find((candidate) => candidate.side !== side);
+    let reach = [side.movingFrom, side.movingTo];
+    if (other) {
+      const at = anchorPoint[other.side.worldAxis];
+      reach = altKey ? [at - other.size / 2, at + other.size / 2] : [at, at + other.side.worldDirection * other.size];
+    }
+    guides.push(edgeSnapGuide(side.worldAxis, hit.target, Math.min(...reach), Math.max(...reach)));
+  }
+  return { shift, freeAxes, guides };
+}
+
+/**
+ * A turned body of a selection that is stretched along the selection's sideways axes (#1645). Each of its own sizes
+ * grows by as much as the stretch lengthens the axis it runs along: a cylinder laid along X grows longer with the
+ * handles on X and thicker with those on Z. A body turned at a slant gets the nearest it can: a slanting stretch
+ * would be a shear, which no size of its own can show. It keeps its bottom where it was, so nothing sinks into the plate;
+ * with Shift (`uniformScale`) the selection grows in height too and its bottom moves with it.
+ */
+export function turnedItemScalePatch(
+  shape: WorkplaneShape,
+  frame: SelectionFrame,
+  scaleX: number,
+  scaleZ: number,
+  uniformScale: number,
+  center: THREE.Vector3,
+  heightAnchorY: number,
+  sized: (size: number) => number,
+): Partial<WorkplaneShape> {
+  const turn = quaternionForShape(shape);
+  const stretch = (own: THREE.Vector3) => {
+    const axis = own.applyQuaternion(turn);
+    return Math.hypot(axis.dot(frame.xAxis) * scaleX, axis.dot(frame.yAxis) * uniformScale, axis.dot(frame.zAxis) * scaleZ);
+  };
+  let widthScale = stretch(new THREE.Vector3(1, 0, 0));
+  const heightScale = stretch(new THREE.Vector3(0, 1, 0));
+  let depthScale = stretch(new THREE.Vector3(0, 0, 1));
+  if (keepsRoundFootprint(shape)) {
+    // The diameter takes the side that changes the most; the other one, across the stretch, keeps its size otherwise.
+    const diameterScale = Math.abs(Math.log(widthScale)) >= Math.abs(Math.log(depthScale)) ? widthScale : depthScale;
+    widthScale = depthScale = diameterScale;
+  }
+  const width = sized(shapeWidth(shape) * widthScale);
+  const depth = sized(shapeDepth(shape) * depthScale);
+  const height = Math.abs(heightScale - 1) < 1e-9 ? shape.height : sized(shape.height * heightScale);
+  // A GT2 pulley (Discussion #1319) takes the sizes as teeth and belt width; its bottom is set below from what they give.
+  const patch: Partial<WorkplaneShape> = pulleySizedPatch(shape, {
+    ...scaledHorizontalShapePatch(shape, width / Math.max(MIN_SHAPE_SIZE, shapeWidth(shape)), depth / Math.max(MIN_SHAPE_SIZE, shapeDepth(shape))),
+    ...(height !== shape.height ? { height, ...boxFrameHeightFollowerPatch(shape, height) } : {}),
+    x: center.x,
+    z: center.z,
+    elevation: center.y - height / 2,
+  });
+  const startBottom = worldBoxOfShapes([shape]).min.y;
+  const wantedBottom = heightAnchorY + (startBottom - heightAnchorY) * uniformScale;
+  const delta = wantedBottom - worldBoxOfShapes([builtDraft(shape, patch)]).min.y;
+  return {
+    ...patch,
+    x: cleanNearZero(center.x, 0.0005),
+    z: cleanNearZero(center.z, 0.0005),
+    elevation: cleanNearZero(clamp((patch.elevation ?? 0) + delta, MIN_ELEVATION, MAX_ELEVATION), 0.0005),
+  };
 }

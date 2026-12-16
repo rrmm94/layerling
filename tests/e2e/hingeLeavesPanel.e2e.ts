@@ -150,4 +150,41 @@ describe("the hinge's leaves in its settings", () => {
     expect(row(liftOff, "Pin diameter")).toBeTruthy();
     expect(liftOff.textContent).toContain("the upper one is a sleeve that lifts off it");
   });
+
+  it("has a snap-on style with a grip that says how wide the opening is, and the pin's own diameter (#1520)", () => {
+    const patches: Partial<WorkplaneShape>[] = [];
+    const panel = mount({}, (patch) => patches.push(patch));
+    expect([...select(panel, "snap").options].map((option) => option.value)).toEqual(["pin", "pinless", "cone", "liftOff", "snap"]);
+    expect(row(panel, "Snap grip")).toBeUndefined();
+    choose(select(panel, "snap"), "snap");
+    const snap = mount({ hingeStyle: "snap" }, (patch) => patches.push(patch));
+    expect(select(snap, "snap").value).toBe("snap");
+    expect(snap.textContent).toContain("the other's are clips open on top");
+    expect(row(snap, "Knuckles")).toBeTruthy();
+    expect(row(snap, "Pin diameter")).toBeTruthy();
+    expect(field(snap, "Snap grip").value).toBe("0.30");
+    expect(row(snap, "Snap grip")!.nextElementSibling?.textContent).toBe("How much narrower the clips' opening is than the pin. Now 2.7 mm for a 3 mm pin. More holds tighter but takes more force to click in.");
+    type(field(snap, "Snap grip"), "0.5");
+    expect(patches).toEqual([{ hingeStyle: "snap", hingePinless: undefined }, { hingeSnapGrip: 0.5 }]);
+  });
+
+  it("has the lid hinge's teardrop bores and, without the pin, a tight piece of filament (Discussion #2405)", () => {
+    const checkbox = (panel: HTMLElement, name: string) => [...panel.querySelectorAll<HTMLLabelElement>("label")]
+      .find((label) => label.textContent?.trim().startsWith(name))?.querySelector<HTMLInputElement>("input[type=checkbox]") ?? null;
+    const patches: Partial<WorkplaneShape>[] = [];
+    const pin = mount({}, (patch) => patches.push(patch));
+    expect(checkbox(pin, "Teardrop pin holes")!.checked).toBe(false);
+    expect(checkbox(pin, "Pin sits tight")).toBeNull();
+    act(() => checkbox(pin, "Teardrop pin holes")!.click());
+    // Cones have no bore, and the snap clips are open on top.
+    expect(checkbox(mount({ hingeStyle: "cone" }), "Teardrop pin holes")).toBeNull();
+    expect(checkbox(mount({ hingeStyle: "snap" }), "Teardrop pin holes")).toBeNull();
+    const pinless = mount({ hingeStyle: "pinless", hingeTeardrop: true }, (patch) => patches.push(patch));
+    expect(checkbox(pinless, "Teardrop pin holes")!.checked).toBe(true);
+    expect(checkbox(pinless, "Pin sits tight")!.checked).toBe(false);
+    expect(pinless.textContent).toContain("the back leaf's bores are only 0.2 mm per side larger than the pin, so it stays put, and the front leaf turns on it with 0.4 mm");
+    act(() => checkbox(pinless, "Pin sits tight")!.click());
+    act(() => checkbox(pinless, "Teardrop pin holes")!.click());
+    expect(patches).toEqual([{ hingeTeardrop: true }, { hingePinTight: true }, { hingeTeardrop: undefined }]);
+  });
 });

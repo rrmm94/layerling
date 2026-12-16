@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { SelectionInspector, ShapeInspector } from "@/components/workplane/ShapeInspector";
+import { gridfinityPlan } from "@/lib/gridfinityGeometry";
 import { makeShapeFromAsset, toolbarShapeAssets } from "@/lib/shapeCatalog";
 import { DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 import type { WorkplaneShape } from "@/types/layerling";
@@ -15,9 +16,15 @@ import type { WorkplaneShape } from "@/types/layerling";
  * drawer rows show the drawer a baseplate fills and fit it to one typed in. The corner radius
  * row (#856) rounds the plate's outer corners less, down to square. The large plate switch
  * (#1061) lets a baseplate take up to 12 units, and the Swallowtail switch (#1061) puts it on a floor
- * with pockets for keys, which Add keys lays out beside it with the clearance set under the switch.
+ * with pockets for keys, which Add keys lays out beside it with the clearance set under the switch. The Magnet holes
+ * switch above it (Discussion #2236) puts the plate on a floor with a hole in each corner of every socket.
+ * A plate larger than the chosen printer's bed is offered a split into plates that fit it (#1388), joined by
+ * clips when it has clip notches, or by GridFlock's puzzle when that is switched on, its fit set under the switch.
  * A plate fitted into an outline (#1061) has its size in mm and a switch to take the outline away; a
- * baseplate and another shape selected together offer the fit.
+ * baseplate and another shape selected together offer the fit. A padded plate's buttons put all the padding
+ * of one direction on one side in one change, the plate keeping its size and its place, and a switch puts half cells
+ * into any padding of 21 mm or more (Discussion #2078). With Keep the drawer size switched on (Discussion #2242), a
+ * padding typed in is taken from or given to the opposite side, so the plate keeps its size.
  */
 beforeAll(() => {
   // jsdom lays nothing out; the panel only scrolls itself back to the top.
@@ -49,6 +56,7 @@ function mount(fields: Partial<WorkplaneShape>, onUpdate: (patch: Partial<Workpl
 
 const rowNamed = (panel: HTMLElement, name: string) => [...panel.querySelectorAll<HTMLLabelElement>("label.range-property")].find((row) => row.querySelector(".range-property-name")?.textContent === name);
 const toggleNamed = (panel: HTMLElement, name: string) => [...panel.querySelectorAll<HTMLLabelElement>("label.check-property")].find((row) => row.textContent === name);
+const buttonNamed = (panel: HTMLElement, name: string) => [...panel.querySelectorAll<HTMLButtonElement>("button.property-subheading-action")].find((button) => button.textContent === name);
 const hintOf = (panel: HTMLElement, name: string) => rowNamed(panel, name)!.nextElementSibling!.textContent;
 
 function type(input: HTMLInputElement, value: string) {
@@ -117,6 +125,52 @@ describe("a Gridfinity baseplate's padding in its settings", () => {
     const panel = mount({ ...plate, gridfinityCornerRadius: 1.5 }, (patch) => updates.push(patch));
     type(rowNamed(panel, "Corner radius")!.querySelector<HTMLInputElement>("input:not([type=range])")!, "7");
     expect(updates).toEqual([{ gridfinityCornerRadius: 4 }]);
+  });
+});
+
+describe("a Gridfinity baseplate's padding moved to one side (Discussion #2078)", () => {
+  const moves = ["All at the back", "All at the front", "All on the left", "All on the right"];
+  // A drawer 230 mm deep: 5 units and 9.75 mm at the back and the front.
+  const even = { ...plate, depth: 229.5, gridfinityPaddingBack: 9.75, gridfinityPaddingFront: 9.75 };
+
+  it("offers the four buttons on a padded baseplate only, not without padding, on a bin or on a plate fitted to an outline", () => {
+    const padded = mount(even);
+    moves.forEach((move) => expect(buttonNamed(padded, move), move).toBeDefined());
+    // An outline plate keeps the padding settings it had before the fit, but has no padding.
+    const square = [{ x: -84, z: -84 }, { x: 84, z: -84 }, { x: 84, z: 84 }, { x: -84, z: 84 }];
+    for (const fields of [plate, { gridfinityType: "bin" as const, gridfinityPaddingBack: 9.75 }, { ...plate, width: 168, depth: 168, gridfinityOutline: square, gridfinityPaddingBack: 9.75 }]) {
+      act(() => root?.unmount());
+      const panel = mount(fields);
+      moves.forEach((move) => expect(buttonNamed(panel, move), move).toBeUndefined());
+    }
+  });
+
+  it("moves the padding of that direction to the side in one change, the plate keeping its size and its place", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount(even, (patch) => updates.push(patch));
+    act(() => buttonNamed(panel, "All at the front")!.click());
+    // Nothing else in the change: the plate is not moved.
+    expect(updates).toEqual([{ gridfinityPaddingFront: 19.5, gridfinityPaddingBack: 0, width: 252, depth: 229.5, size: 252 }]);
+  });
+
+  it("moves the padding across to the side its button names", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount({ ...plate, width: 267, gridfinityPaddingLeft: 10, gridfinityPaddingRight: 5 }, (patch) => updates.push(patch));
+    act(() => buttonNamed(panel, "All on the left")!.click());
+    expect(updates).toEqual([{ gridfinityPaddingLeft: 15, gridfinityPaddingRight: 0, width: 267, depth: 42, size: 267 }]);
+  });
+
+  it("greys out a button that would change nothing", () => {
+    const panel = mount({ ...even, gridfinityPaddingBack: 0, gridfinityPaddingFront: 19.5 });
+    expect(moves.map((move) => buttonNamed(panel, move)!.disabled)).toEqual([false, true, true, true]);
+  });
+
+  it("is greyed out on a locked plate or one with its shape locked", () => {
+    for (const lock of [{ locked: true }, { shapeLocked: true }]) {
+      act(() => root?.unmount());
+      const panel = mount({ ...even, ...lock });
+      moves.forEach((move) => expect(buttonNamed(panel, move)!.disabled, move).toBe(true));
+    }
   });
 });
 
@@ -201,6 +255,23 @@ describe("a Gridfinity baseplate's Swallowtail switch (#1061)", () => {
     expect(rowNamed(mount(plate), "Key clearance")).toBeUndefined();
   });
 
+  it("shows Corner pockets only right under the Swallowtail switch while that is on, and a click on it changes that setting alone", () => {
+    const corners = "Corner pockets only";
+    const updates: Partial<WorkplaneShape>[] = [];
+    expect(toggleNamed(mount(plate), corners)).toBeUndefined();
+    act(() => root?.unmount());
+    const on = mount({ ...plate, height: 7.4, gridfinitySwallowtail: true }, (patch) => updates.push(patch));
+    const row = toggleNamed(on, corners)!;
+    expect(toggleNamed(on, swallowtail)!.nextElementSibling).toBe(row);
+    expect(row.querySelector("input")!.checked).toBe(false);
+    act(() => row.querySelector("input")!.click());
+    act(() => root?.unmount());
+    const set = mount({ ...plate, height: 7.4, gridfinitySwallowtail: true, gridfinitySwallowtailCorners: true }, (patch) => updates.push(patch));
+    expect(toggleNamed(set, corners)!.querySelector("input")!.checked).toBe(true);
+    act(() => toggleNamed(set, corners)!.querySelector("input")!.click());
+    expect(updates).toEqual([{ gridfinitySwallowtailCorners: true }, { gridfinitySwallowtailCorners: false }]);
+  });
+
   it("says what the plate becomes, and offers Add keys when the editor hands it in and hands the click on", () => {
     let made = 0;
     const on = { ...plate, height: 7.4, gridfinitySwallowtail: true };
@@ -216,6 +287,281 @@ describe("a Gridfinity baseplate's Swallowtail switch (#1061)", () => {
     expect(addKeys(bare)).toBeUndefined();
     act(() => root?.unmount());
     expect(mount(plate).textContent).not.toContain("7.4 mm tall");
+  });
+});
+
+describe("a Gridfinity baseplate's Magnet holes switch (Discussion #2236)", () => {
+  const magnets = "Magnet holes";
+  const hint = "Magnet holes: the plate stands on a 3.6 mm floor";
+
+  it("shows the switch on a baseplate, off and right above Swallowtail, and none on a plate fitted to an outline", () => {
+    const panel = mount(plate);
+    const toggle = toggleNamed(panel, magnets)!;
+    expect(toggle.querySelector("input")!.checked).toBe(false);
+    expect(toggle.nextElementSibling).toBe(toggleNamed(panel, "Swallowtail"));
+    act(() => root?.unmount());
+    const l = [{ x: -84, z: -84 }, { x: 84, z: -84 }, { x: 84, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 84 }, { x: -84, z: 84 }];
+    expect(toggleNamed(mount({ ...plate, width: 168, depth: 168, gridfinityOutline: l }), magnets)).toBeUndefined();
+  });
+
+  it("switching it on or off is one change with the plate's height, 8.6 or 5 mm, and 7.4 with Swallowtail", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const off = mount(plate, (patch) => updates.push(patch));
+    act(() => toggleNamed(off, magnets)!.querySelector("input")!.click());
+    act(() => root?.unmount());
+    const on = mount({ ...plate, height: 8.6, gridfinityMagnets: true, gridfinitySwallowtail: true }, (patch) => updates.push(patch));
+    act(() => toggleNamed(on, magnets)!.querySelector("input")!.click());
+    act(() => root?.unmount());
+    const alone = mount({ ...plate, height: 8.6, gridfinityMagnets: true }, (patch) => updates.push(patch));
+    act(() => toggleNamed(alone, magnets)!.querySelector("input")!.click());
+    expect(updates).toHaveLength(3);
+    expect(updates[0]).toMatchObject({ gridfinityMagnets: true, width: 252, depth: 42, height: 8.6 });
+    expect(updates[1]).toMatchObject({ gridfinityMagnets: false, width: 252, depth: 42, height: 7.4 });
+    expect(updates[2]).toMatchObject({ gridfinityMagnets: false, width: 252, depth: 42, height: 5 });
+  });
+
+  it("says under the settings what the switch does while it is on, and not on a bin with magnet holes or a plate fitted to an outline", () => {
+    expect(mount({ ...plate, height: 8.6, gridfinityMagnets: true }).textContent).toContain(hint);
+    act(() => root?.unmount());
+    expect(mount(plate).textContent).not.toContain(hint);
+    act(() => root?.unmount());
+    expect(mount({ gridfinityType: "bin", gridfinityMagnets: true }).textContent).not.toContain(hint);
+    act(() => root?.unmount());
+    const l = [{ x: -84, z: -84 }, { x: 84, z: -84 }, { x: 84, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 84 }, { x: -84, z: 84 }];
+    expect(mount({ ...plate, width: 168, depth: 168, gridfinityOutline: l, gridfinityMagnets: true }).textContent).not.toContain(hint);
+  });
+});
+
+describe("a Gridfinity baseplate's split to fit the printer (#1388)", () => {
+  const splitButton = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLButtonElement>("button.inspector-action-button")].find((button) => button.textContent === "Split to fit the printer");
+  const coreOne = { ...DEFAULT_WORKPLANE_WORKSPACE, printer: "prusa-core-one", width: 250, depth: 220 };
+  /** 10 x 8 units with 20 mm of padding on every side, 460 x 376 mm: four plates on the CORE One. */
+  const large = { ...plate, width: 460, depth: 376, gridfinityLargePlate: true, gridfinityPaddingBack: 20, gridfinityPaddingFront: 20, gridfinityPaddingLeft: 20, gridfinityPaddingRight: 20 };
+  const actions = { onGridfinitySplit: () => {} };
+
+  it("says how many plates fit the chosen printer, and hands the click on", () => {
+    let made = 0;
+    const panel = mount(large, undefined, coreOne, { onGridfinitySplit: () => { made += 1; } });
+    expect(panel.textContent).toContain("into 4 plates that fit the Prusa CORE One");
+    act(() => splitButton(panel)!.click());
+    expect(made).toBe(1);
+  });
+
+  it("offers staggered seams where four plates would meet, counts the plates it takes, and hands the choice on", () => {
+    const made: boolean[] = [];
+    const panel = mount(large, undefined, coreOne, { onGridfinitySplit: (staggered: boolean) => { made.push(staggered); } });
+    const box = panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-staggered"]')!;
+    expect(box.checked).toBe(false);
+    expect(box.closest("label")!.textContent).toBe("Staggered seams");
+    act(() => splitButton(panel)!.click());
+    // Staggered, the right column of 8 cells takes 2 + 4 + 2 rather than 4 + 4: one plate more.
+    act(() => box.click());
+    expect(panel.textContent).toContain("into 5 plates that fit the Prusa CORE One");
+    act(() => splitButton(panel)!.click());
+    expect(made).toEqual([false, true]);
+    act(() => root?.unmount());
+    // 8 x 4 units in two plates side by side: no four meet.
+    const side = mount({ ...plate, width: 336, depth: 168, gridfinityLargePlate: true }, undefined, coreOne, actions);
+    expect(side.textContent).toContain("into 2 plates");
+    expect(side.querySelector('[data-testid="gridfinity-split-staggered"]')).toBeNull();
+  });
+
+  it("offers one piece per plate where the editor hands in free plates, greys it out where there are too few, and hands the choice on", () => {
+    const made: boolean[][] = [];
+    const onGridfinitySplit = (staggered: boolean, strips: boolean, ownPlates: boolean) => { made.push([staggered, strips, ownPlates]); };
+    expect(mount(large, undefined, coreOne, { onGridfinitySplit }).querySelector('[data-testid="gridfinity-split-own-plates"]')).toBeNull();
+    act(() => root?.unmount());
+    const panel = mount(large, undefined, coreOne, { onGridfinitySplit, gridfinityFreePlates: 12 });
+    const box = panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-own-plates"]')!;
+    expect(box.closest("label")!.textContent).toBe("One piece per build plate");
+    expect(box.checked).toBe(false);
+    act(() => box.click());
+    expect(panel.textContent).toContain("Each piece goes in the middle of a build plate of its own");
+    act(() => splitButton(panel)!.click());
+    expect(made).toEqual([[false, false, true]]);
+    act(() => root?.unmount());
+    // Ticked, then only three plates free for the four pieces: greyed out, and the split goes as before.
+    const asset = toolbarShapeAssets.find((entry) => entry.kind === "gridfinity")!;
+    const shape = { ...makeShapeFromAsset(asset, { x: 0, z: 0 }), ...large } as WorkplaneShape;
+    const few = mount(large, undefined, coreOne, { onGridfinitySplit, gridfinityFreePlates: 12 });
+    act(() => few.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-own-plates"]')!.click());
+    act(() => root!.render(createElement(ShapeInspector, { shape, snap: DEFAULT_SNAP_GRID, snapOpen: false, workspace: coreOne, onUpdate: () => {}, onSnapChange: () => {}, onSnapOpenChange: () => {}, onGridfinitySplit, gridfinityFreePlates: 3 })));
+    const greyed = few.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-own-plates"]')!;
+    expect(greyed.disabled).toBe(true);
+    expect(few.textContent).toContain("The 4 pieces need a build plate each, more than the design has free (3). Empty some build plates to use this switch.");
+    act(() => splitButton(few)!.click());
+    expect(made[1]).toEqual([false, false, false]);
+  });
+
+  it("offers no switch for one piece per build plate where the split has more pieces than a design holds plates", () => {
+    // 10 x 8 units on the 120 mm bed of the Voron 0.1: 2 x 2 units a piece, 20 pieces.
+    const voron = { ...DEFAULT_WORKPLANE_WORKSPACE, printer: "voron-0-1", width: 120, depth: 120 };
+    const panel = mount({ ...plate, width: 420, depth: 336, gridfinityLargePlate: true }, undefined, voron, { ...actions, gridfinityFreePlates: 12 });
+    expect(panel.textContent).toContain("into 20 plates that fit the Voron 0.1");
+    expect(panel.querySelector('[data-testid="gridfinity-split-own-plates"]')).toBeNull();
+  });
+
+  it("splits straight once another plate can no longer be staggered, though the box was ticked, and greys the box out on a locked plate", () => {
+    const made: boolean[] = [];
+    const onGridfinitySplit = (staggered: boolean) => { made.push(staggered); };
+    const panel = mount(large, undefined, coreOne, { onGridfinitySplit });
+    act(() => panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-staggered"]')!.click());
+    // The same panel shows a plate with Swallowtail and Corner pockets only, which has no staggered split.
+    const asset = toolbarShapeAssets.find((entry) => entry.kind === "gridfinity")!;
+    const corners = { ...makeShapeFromAsset(asset, { x: 0, z: 0 }), ...large, gridfinitySwallowtail: true, gridfinitySwallowtailCorners: true, height: 7.4 } as WorkplaneShape;
+    act(() => root!.render(createElement(ShapeInspector, { shape: corners, snap: DEFAULT_SNAP_GRID, snapOpen: false, workspace: coreOne, onUpdate: () => {}, onSnapChange: () => {}, onSnapOpenChange: () => {}, onGridfinitySplit })));
+    expect(panel.querySelector('[data-testid="gridfinity-split-staggered"]')).toBeNull();
+    expect(panel.textContent).toContain("into 4 plates");
+    act(() => splitButton(panel)!.click());
+    expect(made).toEqual([false]);
+    act(() => root?.unmount());
+    expect(mount({ ...large, locked: true }, undefined, coreOne, actions).querySelector<HTMLInputElement>('[data-testid="gridfinity-split-staggered"]')!.disabled).toBe(true);
+  });
+
+  it("offers the padding as separate parts where a side is wide enough, says what it does, and hands the choice on (Discussion #2236)", () => {
+    const made: Array<[boolean, boolean]> = [];
+    const panel = mount(large, undefined, coreOne, { onGridfinitySplit: (staggered: boolean, strips: boolean) => { made.push([staggered, strips]); } });
+    const box = panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-strips"]')!;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(false);
+    expect(box.closest("label")!.textContent).toBe("Padding as separate parts");
+    expect(panel.textContent).not.toContain("The padding comes off as strips");
+    act(() => box.click());
+    // Four plates of 5 x 4 cells without padding, the 20 mm of padding as strips.
+    expect(panel.textContent).toContain("into 4 plates that fit the Prusa CORE One");
+    expect(panel.textContent).toContain("The padding comes off as strips");
+    expect(panel.textContent).toContain("Padding narrower than 14.2 mm stays on the plates.");
+    act(() => splitButton(panel)!.click());
+    act(() => panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-staggered"]')!.click());
+    act(() => splitButton(panel)!.click());
+    expect(made).toEqual([[false, true], [true, true]]);
+    act(() => root?.unmount());
+    // Padding of 4 mm all round, too narrow for a strip: no switch.
+    expect(mount({ ...large, width: 428, depth: 344, gridfinityPaddingBack: 4, gridfinityPaddingFront: 4, gridfinityPaddingLeft: 4, gridfinityPaddingRight: 4 }, undefined, coreOne, actions).querySelector('[data-testid="gridfinity-split-strips"]')).toBeNull();
+  });
+
+  it("says the grid stays one plate where it fits the bed once the strips come off", () => {
+    // 6 x 6 units with 20 mm of padding, 292 mm square, on the 256 mm bed of the A1.
+    const a1 = { ...DEFAULT_WORKPLANE_WORKSPACE, printer: "bambu-lab-a1", width: 256, depth: 256 };
+    const panel = mount({ ...plate, width: 292, depth: 292, gridfinityPaddingBack: 20, gridfinityPaddingFront: 20, gridfinityPaddingLeft: 20, gridfinityPaddingRight: 20 }, undefined, a1, { ...actions, gridfinityFreePlates: 12 });
+    expect(panel.textContent).toContain("into 4 plates that fit the Bambu Lab A1");
+    act(() => panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-strips"]')!.click());
+    // One piece needs no build plate of its own: no switch for it.
+    expect(panel.querySelector('[data-testid="gridfinity-split-own-plates"]')).toBeNull();
+    expect(panel.textContent).toContain("Keeps the grid in one plate that fits the Bambu Lab A1 and cuts the padding of 14.2 mm or more off as strips");
+    expect(panel.textContent).not.toContain("into 1 plates");
+    // The hint about plates of the same size has no place where the grid is one plate.
+    expect(panel.textContent).not.toContain("The padding comes off as strips");
+  });
+
+  it("greys the padding switch out with the puzzle, says why, splits without strips though it was ticked before, and greys it out on a locked plate", () => {
+    const made: Array<[boolean, boolean]> = [];
+    const onGridfinitySplit = (staggered: boolean, strips: boolean) => { made.push([staggered, strips]); };
+    const panel = mount(large, undefined, coreOne, { onGridfinitySplit });
+    act(() => panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-strips"]')!.click());
+    // The same panel then shows the plate with the puzzle on.
+    const asset = toolbarShapeAssets.find((entry) => entry.kind === "gridfinity")!;
+    const puzzled = { ...makeShapeFromAsset(asset, { x: 0, z: 0 }), ...large, gridfinityPuzzle: true } as WorkplaneShape;
+    act(() => root!.render(createElement(ShapeInspector, { shape: puzzled, snap: DEFAULT_SNAP_GRID, snapOpen: false, workspace: coreOne, onUpdate: () => {}, onSnapChange: () => {}, onSnapOpenChange: () => {}, onGridfinitySplit })));
+    const box = panel.querySelector<HTMLInputElement>('[data-testid="gridfinity-split-strips"]')!;
+    expect(box.disabled).toBe(true);
+    expect(panel.textContent).toContain("Not with the GridFlock puzzle, with half cells in the padding, or with Corner pockets only and clip notches together.");
+    act(() => splitButton(panel)!.click());
+    expect(made).toEqual([[false, false]]);
+    act(() => root?.unmount());
+    expect(mount({ ...large, locked: true }, undefined, coreOne, actions).querySelector<HTMLInputElement>('[data-testid="gridfinity-split-strips"]')!.disabled).toBe(true);
+  });
+
+  it("shows a padding strip without units, padding, drawer or split, and says what it is", () => {
+    const strip = { ...plate, width: 20, depth: 230, height: 7.4, gridfinitySwallowtail: true, gridfinityStrip: { back: [0], right: [-94, -52, -10, 32, 74, 105] } };
+    const panel = mount(strip, undefined, coreOne, actions);
+    expect(panel.textContent).toContain("A strip of a split plate's padding");
+    for (const label of ["Units across", "Padding at the back", "Drawer width", "Large plate", "Corner pockets only", "GridFlock puzzle"]) expect(panel.textContent, label).not.toContain(label);
+    expect(splitButton(panel)).toBeUndefined();
+  });
+
+  it("says a plate with clip notches is joined by clips, with notches on the cut sides too", () => {
+    const panel = mount({ ...large, gridfinityClipNotches: true }, undefined, coreOne, actions);
+    expect(panel.textContent).toContain("into 4 plates that fit the Prusa CORE One, with clip notches on the cut sides too, and lays out the clips for the seams");
+    expect(panel.textContent).not.toContain("each with Swallowtail, and lays out their keys");
+    expect(splitButton(panel)).toBeDefined();
+  });
+
+  it("is not offered without a printer, for a plate that fits its bed, or without the editor's action", () => {
+    expect(splitButton(mount(large, undefined, undefined, actions))).toBeUndefined();
+    act(() => root?.unmount());
+    // 5 x 5 units, 210 mm a side, fit the CORE One's 250 x 220 mm.
+    expect(splitButton(mount({ ...plate, width: 210, depth: 210 }, undefined, coreOne, actions))).toBeUndefined();
+    act(() => root?.unmount());
+    expect(splitButton(mount(large, undefined, coreOne))).toBeUndefined();
+  });
+
+  it("is greyed out on a locked plate or one with its shape locked", () => {
+    expect(splitButton(mount({ ...large, locked: true }, undefined, coreOne, actions))!.disabled).toBe(true);
+    act(() => root?.unmount());
+    expect(splitButton(mount({ ...large, shapeLocked: true }, undefined, coreOne, actions))!.disabled).toBe(true);
+  });
+});
+
+describe("a Gridfinity baseplate's GridFlock puzzle switch", () => {
+  const puzzle = "GridFlock puzzle";
+  const coreOne = { ...DEFAULT_WORKPLANE_WORKSPACE, printer: "prusa-core-one", width: 250, depth: 220 };
+  const large = { ...plate, width: 460, depth: 376, gridfinityLargePlate: true, gridfinityPaddingBack: 20, gridfinityPaddingFront: 20, gridfinityPaddingLeft: 20, gridfinityPaddingRight: 20 };
+  const actions = { onGridfinitySplit: () => {} };
+
+  it("shows the switch on a baseplate, off, and none on a bin or a plate fitted to an outline", () => {
+    expect(toggleNamed(mount(plate), puzzle)!.querySelector("input")!.checked).toBe(false);
+    expect(toggleNamed(mount({ gridfinityType: "bin" }), puzzle)).toBeUndefined();
+    const l = [{ x: -84, z: -84 }, { x: 84, z: -84 }, { x: 84, z: 0 }, { x: 0, z: 0 }, { x: 0, z: 84 }, { x: -84, z: 84 }];
+    expect(toggleNamed(mount({ ...plate, width: 168, depth: 168, gridfinityOutline: l }), puzzle)).toBeUndefined();
+  });
+
+  it("switching it on or off is one change, and shows the fit, 0.7 unless set, only while it is on", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const off = mount(plate, (patch) => updates.push(patch));
+    expect(rowNamed(off, "Puzzle fit")).toBeUndefined();
+    act(() => toggleNamed(off, puzzle)!.querySelector("input")!.click());
+    act(() => root?.unmount());
+    const on = mount({ ...plate, gridfinityPuzzle: true }, (patch) => updates.push(patch));
+    const row = rowNamed(on, "Puzzle fit")!;
+    expect(row.querySelector<HTMLInputElement>("input:not([type=range])")!.value).toContain("0.7");
+    const slider = row.querySelector<HTMLInputElement>("input[type=range]")!;
+    expect([slider.min, slider.max]).toEqual(["0", "1"]);
+    expect(toggleNamed(on, puzzle)!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => toggleNamed(on, puzzle)!.querySelector("input")!.click());
+    expect(updates).toMatchObject([{ gridfinityPuzzle: true }, { gridfinityPuzzle: false }]);
+  });
+
+  it("writes a fit typed in as one change, at most 1", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount({ ...plate, gridfinityPuzzle: true, gridfinityPuzzleFit: 0.8 }, (patch) => updates.push(patch));
+    type(rowNamed(panel, "Puzzle fit")!.querySelector<HTMLInputElement>("input:not([type=range])")!, "1.7");
+    expect(updates).toMatchObject([{ gridfinityPuzzleFit: 1 }]);
+  });
+
+  it("keeps a split piece's cells where they are when the puzzle is switched off or its fit changes", () => {
+    // A piece with sockets on its left: the fingers take 0.48 mm of its box at 0.7, its body 0.24 mm right of the middle.
+    const piece = { ...plate, width: 84.48, depth: 42, x: 10, z: 5, gridfinityPuzzle: true, gridfinityPuzzleSides: ["left" as const] };
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount(piece, (patch) => updates.push(patch));
+    act(() => toggleNamed(panel, puzzle)!.querySelector("input")!.click());
+    type(rowNamed(panel, "Puzzle fit")!.querySelector<HTMLInputElement>("input:not([type=range])")!, "1");
+    expect(updates).toHaveLength(2);
+    // Off: the box shrinks to the body, and its middle moves onto the body's.
+    expect(updates[0]).toMatchObject({ gridfinityPuzzle: false, width: 84, depth: 42, z: 5 });
+    expect(updates[0].x).toBeCloseTo(10.24, 6);
+    // Tighter: the fingers reach 0.58 mm, the box grows on the left only.
+    expect(updates[1]).toMatchObject({ gridfinityPuzzleFit: 1, width: 84.58, depth: 42, z: 5 });
+    expect(updates[1].x).toBeCloseTo(9.95, 6);
+  });
+
+  it("says a split plate is joined by the puzzle, with its keys laid out as well when it has Swallowtail", () => {
+    const panel = mount({ ...large, gridfinityPuzzle: true }, undefined, coreOne, actions);
+    expect(panel.textContent).toContain("plates that fit the Prusa CORE One, joined by GridFlock's puzzle: tabs on the cut sides at the back and right, sockets at the front and left.");
+    expect(panel.textContent).not.toContain("Their Swallowtail keys");
+    expect(panel.textContent).not.toContain("each with Swallowtail, and lays out their keys");
+    act(() => root?.unmount());
+    expect(mount({ ...large, height: 7.4, gridfinityPuzzle: true, gridfinitySwallowtail: true }, undefined, coreOne, actions).textContent).toContain("Their Swallowtail keys are laid out in front of them.");
   });
 });
 
@@ -289,5 +635,198 @@ describe("a baseplate and another shape selected together (#1061)", () => {
 
   it("greys it out with a locked shape", () => {
     expect(fitButton(mountSelection([basePlate, { ...box, locked: true }]))!.disabled).toBe(true);
+  });
+});
+
+describe("a Gridfinity baseplate's clip notches in its settings", () => {
+  const notches = "Clip notches";
+  const addClips = "Add clips";
+
+  it("offers the switch on a baseplate, and Add clips with a count once it is on, each handing the count to the editor", () => {
+    const updates: Array<Partial<WorkplaneShape>> = [];
+    const counts: number[] = [];
+    const actions = { onGridfinityClips: (count: number) => { counts.push(count); } };
+    const off = mount(plate, (patch) => updates.push(patch), undefined, actions);
+    expect(toggleNamed(off, addClips)).toBeUndefined();
+    expect(toggleNamed(mount({ gridfinityType: "bin" }), notches)).toBeUndefined();
+    act(() => toggleNamed(off, notches)!.querySelector("input")!.click());
+    expect(updates).toEqual([{ gridfinityClipNotches: true }]);
+    act(() => root?.unmount());
+    // Switched on, no clips yet: Add clips lays out one, and only then is there a count to change.
+    const on = mount({ ...plate, gridfinityClipNotches: true }, undefined, undefined, actions);
+    expect(toggleNamed(on, addClips)!.querySelector("input")!.checked).toBe(false);
+    expect(rowNamed(on, "Clips")).toBeUndefined();
+    act(() => toggleNamed(on, addClips)!.querySelector("input")!.click());
+    expect(counts).toEqual([1]);
+    act(() => root?.unmount());
+    const five = mount({ ...plate, gridfinityClipNotches: true, gridfinityClipCount: 1 }, undefined, undefined, actions);
+    expect(toggleNamed(five, addClips)!.querySelector("input")!.checked).toBe(true);
+    type(rowNamed(five, "Clips")!.querySelector<HTMLInputElement>("input:not([type=range])")!, "5");
+    expect(counts).toEqual([1, 5]);
+    act(() => toggleNamed(five, addClips)!.querySelector("input")!.click());
+    expect(counts).toEqual([1, 5, 0]);
+  });
+
+  // The plate of issue #2294: 7 x 12 units filling a drawer of 295 x 520 mm, so every side has padding.
+  const filled = { ...plate, gridfinityLargePlate: true, width: 294.5, depth: 519.5, gridfinityPaddingLeft: 0.25, gridfinityPaddingRight: 0.25, gridfinityPaddingBack: 7.75, gridfinityPaddingFront: 7.75, gridfinityClipNotches: true };
+  const none = "No clip notches yet: every side of this plate has padding";
+
+  it("says under the switch why a plate with padding on every side has no notches, whatever its size, and what to do", () => {
+    const panel = mount(filled);
+    const hint = toggleNamed(panel, notches)!.nextElementSibling!;
+    expect(hint.className).toBe("property-hint");
+    expect(hint.textContent).toContain(none);
+    expect(hint.textContent).toContain("Split to fit the printer");
+    expect(hint.textContent).toContain('for example with "All on the left" further down.');
+    act(() => root?.unmount());
+    expect(mount({ ...filled, gridfinityClipNotches: false }).textContent).not.toContain(none);
+    act(() => root?.unmount());
+    // One side without padding has its notches, a plate of 12 units without any padding has them all round.
+    expect(mount({ ...filled, gridfinityPaddingBack: 0, gridfinityPaddingFront: 0, depth: 504 }).textContent).not.toContain(none);
+    act(() => root?.unmount());
+    expect(mount({ ...plate, gridfinityLargePlate: true, width: 504, depth: 504, gridfinityClipNotches: true }).textContent).not.toContain(none);
+    act(() => root?.unmount());
+    // A row of half cells reaches the side, which then has notches.
+    expect(mount({ ...plate, width: 294, depth: 84, gridfinityPaddingLeft: 21, gridfinityPaddingRight: 21, gridfinityPaddingBack: 21, gridfinityPaddingFront: 21, gridfinityHalfCells: true, gridfinityClipNotches: true }).textContent).not.toContain(none);
+  });
+
+  it("has its notches, at the same size, once the buttons the message names put the padding on one side", () => {
+    let shape: Partial<WorkplaneShape> = filled;
+    const press = (name: string) => {
+      const updates: Partial<WorkplaneShape>[] = [];
+      const panel = mount(shape, (patch) => updates.push(patch));
+      act(() => buttonNamed(panel, name)!.click());
+      act(() => root?.unmount());
+      expect(updates).toHaveLength(1);
+      shape = { ...shape, ...updates[0] };
+      const plan = gridfinityPlan({ ...shape, kind: "gridfinity" } as WorkplaneShape);
+      return { size: [shape.width, shape.depth], right: plan.clips.filter((clip) => clip.side === "right").length, front: plan.clips.filter((clip) => clip.side === "front").length, all: plan.clips.length };
+    };
+    expect(press("All on the left")).toEqual({ size: [294.5, 519.5], right: 12, front: 0, all: 12 });
+    expect(press("All at the back")).toEqual({ size: [294.5, 519.5], right: 12, front: 7, all: 19 });
+    expect(mount(shape).textContent).not.toContain(none);
+  });
+
+  it("does not offer clips for a plate without notches, but still takes away the ones it has", () => {
+    const counts: number[] = [];
+    const actions = { onGridfinityClips: (count: number) => { counts.push(count); } };
+    expect(toggleNamed(mount(filled, undefined, undefined, actions), addClips)!.querySelector("input")!.disabled).toBe(true);
+    act(() => root?.unmount());
+    const had = toggleNamed(mount({ ...filled, gridfinityClipCount: 3 }, undefined, undefined, actions), addClips)!.querySelector("input")!;
+    expect([had.checked, had.disabled]).toEqual([true, false]);
+    act(() => had.click());
+    expect(counts).toEqual([0]);
+  });
+});
+
+describe("a Gridfinity baseplate's half cells in its settings (Discussion #2078)", () => {
+  const halfCells = "Half cells in the padding (21 mm)";
+
+  it("offers the switch on a baseplate of whole units, after the padding rows, and switches it in one change of no size", () => {
+    const updates: Array<Partial<WorkplaneShape>> = [];
+    const panel = mount({ ...plate, depth: 67, gridfinityPaddingBack: 25 }, (patch) => updates.push(patch));
+    const toggle = toggleNamed(panel, halfCells)!;
+    expect(toggle.querySelector("input")!.checked).toBe(false);
+    // Below the padding rows, before the corner radius.
+    const rows = [...panel.querySelectorAll("label")];
+    expect(rows.indexOf(toggle)).toBeGreaterThan(rows.indexOf(rowNamed(panel, sides[3])!));
+    expect(rows.indexOf(toggle)).toBeLessThan(rows.indexOf(rowNamed(panel, "Corner radius")!));
+    act(() => toggle.querySelector("input")!.click());
+    expect(updates).toEqual([{ gridfinityHalfCells: true }]);
+    expect(toggleNamed(mount({ gridfinityType: "bin" }), halfCells)).toBeUndefined();
+    const outline = [{ x: -60, z: -40 }, { x: 60, z: -40 }, { x: 60, z: 40 }, { x: -60, z: 40 }];
+    expect(toggleNamed(mount({ ...plate, width: 120, depth: 80, gridfinityOutline: outline }), halfCells)).toBeUndefined();
+  });
+
+  it("says how many half cells the padding holds, or that no side has 21 mm", () => {
+    const hint = (fields: Partial<WorkplaneShape>) => toggleNamed(mount({ ...plate, gridfinityHalfCells: true, ...fields }), halfCells)!.nextElementSibling!.textContent;
+    expect(hint({ depth: 67, gridfinityPaddingBack: 25 })).toContain("Half cells: 12");
+    act(() => root?.unmount());
+    // No side with 21 mm, with some padding or none: only that sentence, which names what to do.
+    for (const fields of [{ depth: 61.5, gridfinityPaddingBack: 19.5 }, {}]) {
+      expect(hint(fields)).toBe("No side has 21 mm of padding: set a side to 21 mm or more, or move the padding of one direction to one side.");
+      act(() => root?.unmount());
+    }
+  });
+});
+
+describe("a Gridfinity baseplate's Keep the drawer size switch (Discussion #2242)", () => {
+  const keep = "Keep the drawer size";
+  const field = (panel: HTMLElement, side: string) => rowNamed(panel, side)!.querySelector<HTMLInputElement>("input:not([type=range])")!;
+  const keepHint = (panel: HTMLElement) => toggleNamed(panel, keep)!.nextElementSibling!.textContent;
+  const flip = (panel: HTMLElement) => act(() => toggleNamed(panel, keep)!.querySelector("input")!.click());
+  const puzzleHint = "Padding does not move onto a side with the GridFlock puzzle, nor off a side the puzzle would then take: that would change the plate's size.";
+  // A drawer 230 mm deep: 5 units and 9.75 mm at the back and the front.
+  const even = { ...plate, depth: 229.5, gridfinityPaddingBack: 9.75, gridfinityPaddingFront: 9.75 };
+
+  it("offers the switch, off, right after the padding rows on a baseplate, and none on a bin or a plate fitted to an outline", () => {
+    const panel = mount(even);
+    const toggle = toggleNamed(panel, keep)!;
+    expect(toggle.querySelector("input")!.checked).toBe(false);
+    const rows = [...panel.querySelectorAll("label")];
+    expect(rows.indexOf(toggle)).toBe(rows.indexOf(rowNamed(panel, sides[3])!) + 1);
+    expect(keepHint(panel)).toBe("A change of one side's padding is taken from or given to the opposite side, so Drawer width and Drawer depth stay as they are. Each side keeps between 0 and 41 mm, so a side changes only as far as the opposite one can give or take.");
+    expect(toggleNamed(mount({ gridfinityType: "bin" }), keep)).toBeUndefined();
+    const outline = [{ x: -60, z: -40 }, { x: 60, z: -40 }, { x: 60, z: 40 }, { x: -60, z: 40 }];
+    expect(toggleNamed(mount({ ...plate, width: 120, depth: 80, gridfinityOutline: outline }), keep)).toBeUndefined();
+  });
+
+  it("switched on, writes nothing itself, and a padding typed in takes the difference from the opposite side in one change", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount(even, (patch) => updates.push(patch));
+    flip(panel);
+    expect(updates).toEqual([]);
+    expect(toggleNamed(panel, keep)!.querySelector("input")!.checked).toBe(true);
+    type(field(panel, sides[0]), "5");
+    expect(updates).toEqual([{ gridfinityPaddingBack: 5, gridfinityPaddingFront: 14.5, width: 252, depth: 229.5, size: 252 }]);
+    // It stays on for the next plate the panel shows, as Staggered seams does.
+    const asset = toolbarShapeAssets.find((entry) => entry.kind === "gridfinity")!;
+    const next = { ...makeShapeFromAsset(asset, { x: 0, z: 0 }), ...plate, width: 267, gridfinityPaddingLeft: 10, gridfinityPaddingRight: 5 } as WorkplaneShape;
+    act(() => root!.render(createElement(ShapeInspector, { shape: next, snap: DEFAULT_SNAP_GRID, snapOpen: false, workspace: DEFAULT_WORKPLANE_WORKSPACE, onUpdate: (patch) => updates.push(patch), onSnapChange: () => {}, onSnapOpenChange: () => {} })));
+    expect(toggleNamed(panel, keep)!.querySelector("input")!.checked).toBe(true);
+    type(field(panel, sides[2]), "12");
+    expect(updates[1]).toMatchObject({ gridfinityPaddingLeft: 12, gridfinityPaddingRight: 3, width: 267 });
+    // Off again, a padding changes the plate's size as before.
+    flip(panel);
+    type(field(panel, sides[2]), "5");
+    expect(updates[2]).toMatchObject({ gridfinityPaddingLeft: 5, width: 262, size: 262 });
+  });
+
+  it("switched on, the fields and sliders reach only as far as the opposite side can give or take (Antigravity, PR #2445)", () => {
+    const range = (panel: HTMLElement, side: string) => { const r = rowNamed(panel, side)!.querySelector<HTMLInputElement>("input[type=range]")!; return [Number(r.min), Number(r.max)]; };
+    const panel = mount(even);
+    expect(range(panel, sides[0])).toEqual([0, 41]);
+    flip(panel);
+    // 9.75 + 9.75 = 19.5 mm in all: each side goes from 0 to 19.5.
+    expect(range(panel, sides[0])).toEqual([0, 19.5]);
+    expect(range(panel, sides[1])).toEqual([0, 19.5]);
+    // No padding on the axis: nothing to move.
+    expect(range(panel, sides[2])).toEqual([0, 0]);
+    // 30 + 20 = 50 mm across, at most 41 a side: 9 to 41.
+    act(() => root?.unmount());
+    const wide = mount({ ...plate, width: 302, gridfinityPaddingLeft: 30, gridfinityPaddingRight: 20 });
+    flip(wide);
+    expect(range(wide, sides[2])).toEqual([9, 41]);
+    expect(range(wide, sides[3])).toEqual([9, 41]);
+  });
+
+  it("on a plate with GridFlock's puzzle on its sides, says why padding does not move onto or off them, and writes nothing for it", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    // A split piece with 10 mm on the left and the puzzle's tabs on its cut side at the right.
+    const piece = { ...plate, width: 136, gridfinityPaddingLeft: 10, gridfinityPuzzle: true, gridfinityPuzzleSides: ["right" as const] };
+    expect(keepHint(mount({ ...piece, width: gridfinityPlan(piece).size.width }))).toContain(puzzleHint);
+    act(() => root?.unmount());
+    // The right listed for the puzzle but padded: emptying it would bring the tabs in.
+    const listed = { ...plate, width: 146, gridfinityPaddingLeft: 10, gridfinityPaddingRight: 10, gridfinityPuzzle: true, gridfinityPuzzleSides: ["right" as const] };
+    const panel = mount(listed, (patch) => updates.push(patch));
+    expect(keepHint(panel)).toContain(puzzleHint);
+    flip(panel);
+    type(field(panel, sides[2]), "20");
+    expect(updates).toEqual([]);
+    // No sentence on a plate without the puzzle, on a whole plate with it (no sides listed), or with sides listed and the puzzle off.
+    for (const fields of [even, { ...even, gridfinityPuzzle: true }, { ...even, gridfinityPuzzle: true, gridfinityPuzzleSides: [] }, { ...listed, gridfinityPuzzle: false }]) {
+      act(() => root?.unmount());
+      expect(keepHint(mount(fields))).not.toContain("GridFlock");
+    }
   });
 });

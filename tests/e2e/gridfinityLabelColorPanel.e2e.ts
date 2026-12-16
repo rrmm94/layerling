@@ -74,9 +74,15 @@ describe("the letters' colour on a Gridfinity bin's label shelves in its setting
     expect(resetButton(row)).toBeNull();
   });
 
-  it("has no row without a text or on a tray, as the font has none", () => {
+  it("has no row without a text, as the font has none", () => {
     expect(colorRow(mount(bin))).toBeUndefined();
-    expect(colorRow(mount({ ...bin, gridfinityType: "tray", width: 80, depth: 40, height: 20, gridfinityLabelBackText: "Screws" }))).toBeUndefined();
+  });
+
+  it("has the row on a tray with a text too, and writes the colour picked there", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount({ ...bin, gridfinityType: "tray", width: 80, depth: 40, height: 20, gridfinityLabelBackText: "Screws" }, (patch) => updates.push(patch));
+    pick(swatch(colorRow(panel)!), "#ff0000");
+    expect(updates).toEqual([{ gridfinityLabelColor: "#ff0000" }]);
   });
 
   it("shows the letters' own colour with a reset arrow, and the arrow gives them the bin's again", () => {
@@ -110,6 +116,33 @@ describe("the letters' colour on a Gridfinity bin's label shelves in its setting
     const panel = mount({ ...bin, gridfinityLabelBackText: "Screws", gridfinityLabelColor: "#f2c200" }, (patch) => updates.push(patch));
     pick(swatch(colorRow(panel)!), "#4f7fa8");
     expect(updates).toStrictEqual([{ gridfinityLabelColor: undefined }]);
+  });
+
+  it("shows the colour the letters on swappable labels come in, white on a dark bin, and keeps the bin's own colour picked for them", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    const panel = mount({ ...bin, gridfinityLabelSwap: true, gridfinityLabelBackText: "Screws" }, (patch) => updates.push(patch));
+    const row = colorRow(panel)!;
+    expect(swatch(row).value).toBe("#ffffff");
+    expect(row.textContent).toContain("White on a dark or strong colour");
+    expect(resetButton(row)).toBeNull();
+    pick(swatch(row), "#4f7fa8");
+    expect(updates).toEqual([{ gridfinityLabelColor: "#4f7fa8" }]);
+    const kept = colorRow(mount({ ...bin, gridfinityLabelSwap: true, gridfinityLabelBackText: "Screws", gridfinityLabelColor: "#4f7fa8" }))!;
+    expect(swatch(kept).value).toBe("#4f7fa8");
+    expect(resetButton(kept)).not.toBeNull();
+  });
+
+  it("says so where some shelves keep their letters and others' went to labels, and clears the bin's own colour picked there", () => {
+    const updates: Partial<WorkplaneShape>[] = [];
+    // The front shelf, 12 mm long with rounded corners, is too short for a label of 10 mm and keeps its letters.
+    const fields = { ...bin, depth: 83.5, gridfinityLabelSwap: true, gridfinityLabelBackText: "Screws", gridfinityLabelFront: true, gridfinityLabelFrontLength: 12, gridfinityLabelFrontText: "M3" };
+    const row = colorRow(mount({ ...fields, gridfinityLabelColor: "#f2c200" }, (patch) => updates.push(patch)))!;
+    pick(swatch(row), "#4f7fa8");
+    expect(updates).toStrictEqual([{ gridfinityLabelColor: undefined }]);
+    act(() => root?.unmount());
+    const mixed = colorRow(mount(fields))!;
+    expect(swatch(mixed).value).toBe("#4f7fa8");
+    expect(mixed.textContent).toContain("On the labels white or near black");
   });
 
   it("locks the row of a locked bin", () => {

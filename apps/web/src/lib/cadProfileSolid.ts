@@ -1,3 +1,4 @@
+import { shaftBoreCutter } from "@/lib/shaftBoreSolid";
 import { loftEaseShare, LOFT_SMOOTH_SECTIONS } from "@/lib/loftEase";
 import { JoinType, type OcctKernel, type ShapeHandle } from "occt-wasm";
 import type { CadModifierProfileLoop, CadModifierProfilePart, CadModifierProfileSegment } from "@/lib/cadModifierTypes";
@@ -137,6 +138,12 @@ export function validateCadProfile(profile: CadModifierProfilePart) {
       if (!alike) throw new Error("A section of the loft does not match its bottom");
       validateLoops({ ...profile, kind: "extrusion", loops: section.loops });
     });
+    if (profile.bottomLip !== undefined && (!Number.isFinite(profile.bottomLip) || profile.bottomLip < 0)) {
+      throw new Error("The loft's bottom lip is not valid");
+    }
+    if (profile.topLip !== undefined && (!Number.isFinite(profile.topLip) || profile.topLip < 0)) {
+      throw new Error("The loft's top lip is not valid");
+    }
   }
   validateLoops(profile);
 }
@@ -287,14 +294,15 @@ function sweptSolid(cad: OcctKernel, face: ShapeHandle, profile: CadModifierProf
   if (shells.length !== 1) throw new Error(`The swept pieces did not close into one shell (${shells.length})`);
   const solid = cad.makeSolid(shells[0]);
   // Merging faces that continue each other (a square tube's flat sides along
-  // a bend in their plane) is a nicety: on some tight bends the kernel's
-  // merge fails outright (occt-wasm 5.4.0 traps with "memory access out of
-  // bounds" on a hexagon tube with bends at 1.01 times the minimum radius)
-  // while the sewn solid is valid - then the solid stays as sewn.
+  // a bend in their plane) is a nicety: where the kernel refuses the merge or
+  // it comes out invalid, the solid stays as sewn. A memory fault goes on to
+  // the worker (occt-wasm 5.4.0 trapped here on a hexagon tube with bends at
+  // 1.01 times the minimum radius; 5.18.4 merges it).
   try {
     const merged = cad.unifySameDomain(solid);
     if (cad.isValid(merged)) return merged;
-  } catch {
+  } catch (error) {
+    if (isKernelMemoryFault(error)) throw error;
     // Keep the sewn solid.
   }
   return solid;
@@ -464,6 +472,53 @@ function mixLoops<T>(bottom: T, top: T, t: number): T {
 /** Degrees between two sections of a twisted loft: close enough that the smooth loft stays within 0.05 % of the true twist. */
 export const TWIST_SECTION_STEP = 7.5;
 
+/** The fewest sections a twisted outline lofted piece by piece gets, where it needs more than two (see twistedLoftSolid). */
+const PIECEWISE_TWIST_SECTIONS = 6;
+
+/** A whole circle or ellipse (a loop of one closed edge) as four quarter arcs from its start; any other loop as it is. */
+function quarteredEllipse(loop: CadModifierProfileLoop): CadModifierProfileLoop {
+  const whole = loop.segments[0];
+  if (loop.segments.length !== 1 || whole.kind !== "arc" || !isWholeEllipse(whole)) return loop;
+  const at = (quarter: number) => whole.start + ((whole.end - whole.start) * quarter) / 4;
+  return {
+    ...profileArcPoint(whole, whole.start),
+    segments: [1, 2, 3, 4].map((quarter) => ({ ...whole, ...profileArcPoint(whole, at(quarter)), start: at(quarter - 1), end: at(quarter) })),
+  };
+}
+
+/**
+ * Whether an outline runs round without a corner and without a straight piece: a circle, an ellipse, an oval of
+ * curves. The direction each piece leaves in has to be the one the piece before it arrives in.
+ */
+function roundAllTheWay(loop: CadModifierProfileLoop, tolerance: number) {
+  const ends: Array<{ start: Point; end: Point }> = [];
+  let from: Point = loop;
+  for (const segment of loop.segments) {
+    if (segment.kind === "line") return false;
+    if (segment.kind === "arc") {
+      const sign = Math.sign(segment.end - segment.start);
+      const along = (angle: number) => ({ x: -segment.rx * Math.sin(angle) * sign, z: segment.rz * Math.cos(angle) * sign });
+      ends.push({ start: along(segment.start), end: along(segment.end) });
+    } else {
+      const points = [from, ...segment.controls, segment];
+      const chord = { x: segment.x - from.x, z: segment.z - from.z };
+      const start = from;
+      // A curve whose control points lie on its chord is a straight piece.
+      if (segment.controls.every((control) => Math.abs((control.x - start.x) * chord.z - (control.z - start.z) * chord.x) <= tolerance * Math.hypot(chord.x, chord.z))) return false;
+      const leaving = points.find((point) => !samePoint(point, start, tolerance)) ?? segment;
+      const arriving = [...points].reverse().find((point) => !samePoint(point, segment, tolerance)) ?? start;
+      ends.push({ start: { x: leaving.x - start.x, z: leaving.z - start.z }, end: { x: segment.x - arriving.x, z: segment.z - arriving.z } });
+    }
+    from = segment;
+  }
+  return ends.every((piece, index) => {
+    const before = ends[(index + ends.length - 1) % ends.length].end;
+    const size = Math.hypot(before.x, before.z) * Math.hypot(piece.start.x, piece.start.z);
+    // Within a twentieth of a degree: no corner.
+    return size > 0 && before.x * piece.start.x + before.z * piece.start.z > 0 && Math.abs(before.x * piece.start.z - before.z * piece.start.x) <= 1e-3 * size;
+  });
+}
+
 /**
  * A twisted extrusion (#184): the section, scaled and shifted as for a taper and a lean, turned
  * a little further at every step up, and a smooth loft through all of them. Measured against the
@@ -478,37 +533,110 @@ function twistedLoftSolid(cad: OcctKernel, profile: CadModifierProfilePart, tole
   const tilt = profile.tilt ?? { x: 0, z: 0 };
   const turnSections = Math.max(2, Math.ceil(Math.max(Math.abs(twist), Math.abs(tilt.x), Math.abs(tilt.z)) / (profile.twistStep ?? TWIST_SECTION_STEP)) + 1);
   const sections = (profile.smooth ?? 0) > 1e-9 ? Math.max(turnSections, LOFT_SMOOTH_SECTIONS) : turnSections;
+  /** Where the section at `t` of the way up (its outlines mixed `share` of the way) stands. */
+  const sectionMatrix = (t: number, share: number) => {
+    const angle = (twist * t * Math.PI) / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    // The lean shifts the whole section, so the turn goes around the section's own middle, shifted with it.
+    const cx = center.x + lean.x * share;
+    const cz = center.z + lean.z * share;
+    // Turned about the vertical through (cx, cz): x' = (x - cx)cos - (z - cz)sin, z' = (x - cx)sin + (z - cz)cos;
+    // then tilted about x (y = z sin a, z = z cos a) and about z (x = x cos b - y sin b, y = x sin b + y cos b);
+    // then put back on (cx, cz) and lifted - as loftGeometry's placeTurned draws it.
+    const a = (tilt.x * t * Math.PI) / 180;
+    const b = (tilt.z * t * Math.PI) / 180;
+    const [ca, sa, cb, sb] = [Math.cos(a), Math.sin(a), Math.cos(b), Math.sin(b)];
+    // Rows of the 3x3 turn applied to (x - cx, y, z - cz); y is 0 on a section.
+    const r = [
+      [cb * cos - sb * sa * sin, -sb * ca, -cb * sin - sb * sa * cos],
+      [sb * cos + cb * sa * sin, cb * ca, -sb * sin + cb * sa * cos],
+      [ca * sin, -sa, ca * cos],
+    ];
+    return [
+      r[0][0], r[0][1], r[0][2], cx - r[0][0] * cx - r[0][2] * cz,
+      r[1][0], r[1][1], r[1][2], profile.height * t - r[1][0] * cx - r[1][2] * cz,
+      r[2][0], r[2][1], r[2][2], cz - r[2][0] * cx - r[2][2] * cz,
+    ];
+  };
+  /*
+   * A closed outline that runs round without a corner - a circle, an ellipse, an oval of curves - has nothing the
+   * kernel's loft through closed sections could hold on to: it lets each section's start slide along the outline.
+   * Measured on occt-wasm 5.22.1: an ellipse 20 x 10 x 30 twisted 30 degrees came out with 1035 instead of 4712 mm³
+   * (still a valid solid), twisted 180 degrees the loft failed, as did an oval transition twisted 90 degrees. Such an
+   * outline is lofted piece by piece instead: each piece of every section as an open wire, whose ends stay where
+   * they are, the two flat ends added and all of it sewn into one solid. A whole circle or ellipse is cut into
+   * quarters for it.
+   *
+   * Two neighbouring pieces each run their own curve up through the corners they share, and with few sections of a
+   * tapered, leaning outline the two curves part further than the sewing closes. Through three sections 32 of 400
+   * random ellipses and ovals twisted 7.6 to 15 degrees did not close, through four 2, through six none: more than
+   * two sections (two are joined by straight lines, which agree) are made six at least.
+   */
+  const pieceSections = sections > 2 ? Math.max(sections, PIECEWISE_TWIST_SECTIONS) : sections;
+  const piecewiseSolid = (lower: CadModifierProfileLoop, upper: CadModifierProfileLoop) => {
+    const count = lower.segments.length;
+    const made: ShapeHandle[] = [];
+    const keep = <T extends ShapeHandle>(handle: T) => {
+      made.push(handle);
+      return handle;
+    };
+    try {
+      const pieceWires: ShapeHandle[][] = Array.from({ length: count }, () => []);
+      const rims: ShapeHandle[][] = [[], []];
+      for (let step = 0; step < pieceSections; step += 1) {
+        const t = step / (pieceSections - 1);
+        const share = loftEaseShare(t, profile.smooth ?? 0);
+        const loop = mixLoops(lower, upper, share);
+        const matrix = sectionMatrix(t, share);
+        let current: Point = loop;
+        loop.segments.forEach((segment, piece) => {
+          const raw = keep(segmentEdge(cad, current, segment, tolerance));
+          const edge = keep(cad.transform(raw, matrix));
+          if (step === 0) rims[0].push(edge);
+          if (step === pieceSections - 1) rims[1].push(edge);
+          pieceWires[piece].push(keep(cad.makeWire([edge])));
+          current = segment;
+        });
+      }
+      const faces = [
+        ...rims.map((edges) => keep(cad.makeFace(keep(cad.makeWire(edges))))),
+        ...pieceWires.map((wires) => keep(cad.loft(wires, false, false))),
+      ];
+      const sewn = keep(cad.sew(faces, tolerance * 100));
+      const shells = cad.isShell(sewn) ? [sewn] : cad.getSubShapes(sewn, "shell").map(keep);
+      if (shells.length !== 1) throw new Error(`A twisted loft did not close into one shell (${shells.length})`);
+      // Sewn, the shell may face inwards; made a solid the other way, it faces out.
+      for (const shell of [shells[0], keep(cad.reverseShape(shells[0]))]) {
+        const solid = cad.makeSolid(shell);
+        if (cad.isValid(solid) && cad.getVolume(solid) > 0) return solid;
+        made.push(solid);
+      }
+      throw new Error("A twisted loft did not make a valid solid");
+    } finally {
+      made.forEach((handle) => cad.release(handle));
+    }
+  };
   const solidOf = (index: number) => {
+    if (Math.abs(twist) > 1e-9) {
+      const lower = quarteredEllipse(profile.loops[index]);
+      const upper = quarteredEllipse(top[index]);
+      if (roundAllTheWay(lower, tolerance) && roundAllTheWay(upper, tolerance)) {
+        try {
+          return piecewiseSolid(lower, upper);
+        } catch (error) {
+          if (isKernelMemoryFault(error)) throw error;
+          // Where the pieces do not close, the loft through the whole outline below is left to try.
+        }
+      }
+    }
     const wires: ShapeHandle[] = [];
     for (let step = 0; step < sections; step += 1) {
       const t = step / (sections - 1);
       // A smooth transition (#271) mixes the two ends along an S-curve; the turn and the height stay even.
       const share = loftEaseShare(t, profile.smooth ?? 0);
       const loop = mixLoops(profile.loops[index], top[index], share);
-      const angle = (twist * t * Math.PI) / 180;
-      const cos = Math.cos(angle);
-      const sin = Math.sin(angle);
-      // The lean shifts the whole section, so the turn goes around the section's own middle, shifted with it.
-      const cx = center.x + lean.x * share;
-      const cz = center.z + lean.z * share;
-      // Turned about the vertical through (cx, cz): x' = (x - cx)cos - (z - cz)sin, z' = (x - cx)sin + (z - cz)cos;
-      // then tilted about x (y = z sin a, z = z cos a) and about z (x = x cos b - y sin b, y = x sin b + y cos b);
-      // then put back on (cx, cz) and lifted - as loftGeometry's placeTurned draws it.
-      const a = (tilt.x * t * Math.PI) / 180;
-      const b = (tilt.z * t * Math.PI) / 180;
-      const [ca, sa, cb, sb] = [Math.cos(a), Math.sin(a), Math.cos(b), Math.sin(b)];
-      // Rows of the 3x3 turn applied to (x - cx, y, z - cz); y is 0 on a section.
-      const r = [
-        [cb * cos - sb * sa * sin, -sb * ca, -cb * sin - sb * sa * cos],
-        [sb * cos + cb * sa * sin, cb * ca, -sb * sin + cb * sa * cos],
-        [ca * sin, -sa, ca * cos],
-      ];
-      const matrix = [
-        r[0][0], r[0][1], r[0][2], cx - r[0][0] * cx - r[0][2] * cz,
-        r[1][0], r[1][1], r[1][2], profile.height * t - r[1][0] * cx - r[1][2] * cz,
-        r[2][0], r[2][1], r[2][2], cz - r[2][0] * cx - r[2][2] * cz,
-      ];
-      wires.push(cad.transform(loopWire(cad, loop, tolerance), matrix));
+      wires.push(cad.transform(loopWire(cad, loop, tolerance), sectionMatrix(t, share)));
     }
     const lofted = cad.loft(wires, true, false);
     const solids = cad.isSolid(lofted) ? [lofted] : cad.getSubShapes(lofted, "solid");
@@ -671,9 +799,139 @@ function throughLoftSolid(cad: OcctKernel, profile: CadModifierProfilePart, tole
   return solids[0];
 }
 
+/**
+ * A loft with straight collars ("lips") at one or both ends (Discussion #2666): each lip is an exact prism
+ * of its end outline (the top lip carried with the top end's twist and tilt), fused with the transition solid;
+ * for a hollow loft, the opening is built the same way and cut away so both ends stay open.
+ */
+function loftSolidWithLips(cad: OcctKernel, profile: CadModifierProfilePart, tolerance: number) {
+  const bottomLip = Math.max(0, profile.bottomLip ?? 0);
+  const topLip = Math.max(0, profile.topLip ?? 0);
+  const transProfile: CadModifierProfilePart = { ...profile, bottomLip: undefined, topLip: undefined };
+  const topLipMatrix = () => {
+    const twist = profile.twist ?? 0;
+    const tilt = profile.tilt ?? { x: 0, z: 0 };
+    if (Math.abs(twist) <= 1e-9 && Math.abs(tilt.x) <= 1e-9 && Math.abs(tilt.z) <= 1e-9) {
+      return [1, 0, 0, 0, 0, 1, 0, bottomLip + profile.height, 0, 0, 1, 0];
+    }
+    const center = profile.twistCenter ?? { x: 0, z: 0 };
+    const lean = profile.twistLean ?? { x: 0, z: 0 };
+    const angle = (twist * Math.PI) / 180;
+    const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+    const cx = center.x + lean.x;
+    const cz = center.z + lean.z;
+    const a = (tilt.x * Math.PI) / 180;
+    const b = (tilt.z * Math.PI) / 180;
+    const [ca, sa, cb, sb] = [Math.cos(a), Math.sin(a), Math.cos(b), Math.sin(b)];
+    const r = [
+      [cb * cos - sb * sa * sin, -sb * ca, -cb * sin - sb * sa * cos],
+      [sb * cos + cb * sa * sin, cb * ca, -sb * sin + cb * sa * cos],
+      [ca * sin, -sa, ca * cos],
+    ];
+    return [
+      r[0][0], r[0][1], r[0][2], cx - r[0][0] * cx - r[0][2] * cz,
+      r[1][0], r[1][1], r[1][2], bottomLip + profile.height - r[1][0] * cx - r[1][2] * cz,
+      r[2][0], r[2][1], r[2][2], cz - r[2][0] * cx - r[2][2] * cz,
+    ];
+  };
+  const topMatrix = topLip > 1e-6 ? topLipMatrix() : null;
+  const solidForLoop = (index: number, isHole: boolean) => {
+    const made: ShapeHandle[] = [];
+    try {
+      const singleTrans: CadModifierProfilePart = {
+        ...transProfile,
+        loops: [transProfile.loops[index]],
+        topLoops: transProfile.topLoops ? [transProfile.topLoops[index]] : undefined,
+        through: transProfile.through ? transProfile.through.map((s) => ({ y: s.y, loops: [s.loops[index]] })) : undefined,
+      };
+      let trans = loftSolid(cad, singleTrans, tolerance);
+      made.push(trans);
+      if (bottomLip > 1e-6) {
+        trans = cad.transform(trans, [1, 0, 0, 0, 0, 1, 0, bottomLip, 0, 0, 1, 0]);
+        made.push(trans);
+      }
+      const parts: ShapeHandle[] = [];
+      if (bottomLip > 1e-6) {
+        const wire = loopWire(cad, profile.loops[index], tolerance);
+        made.push(wire);
+        const face = cad.makeFace(wire);
+        made.push(face);
+        const overshoot = isHole ? 0.1 : 0;
+        let lip = cad.extrude(face, 0, bottomLip + overshoot, 0);
+        made.push(lip);
+        if (overshoot > 0) {
+          lip = cad.transform(lip, [1, 0, 0, 0, 0, 1, 0, -overshoot, 0, 0, 1, 0]);
+          made.push(lip);
+        }
+        parts.push(lip);
+      }
+      parts.push(trans);
+      if (topLip > 1e-6 && topMatrix) {
+        const topLoop = (profile.topLoops ?? profile.loops)[index];
+        const wire = loopWire(cad, topLoop, tolerance);
+        made.push(wire);
+        const face = cad.makeFace(wire);
+        made.push(face);
+        const overshoot = isHole ? 0.1 : 0;
+        const rawLip = cad.extrude(face, 0, topLip + overshoot, 0);
+        made.push(rawLip);
+        const placedLip = cad.transform(rawLip, topMatrix);
+        made.push(placedLip);
+        parts.push(placedLip);
+      }
+      let fused = parts[0];
+      for (let k = 1; k < parts.length; k += 1) {
+        fused = cad.fuse(fused, parts[k]);
+        made.push(fused);
+      }
+      made.splice(made.lastIndexOf(fused), 1);
+      const solids = cad.isSolid(fused) ? [fused] : cad.getSubShapes(fused, "solid");
+      if (solids[0] !== fused) made.push(fused, ...solids.slice(1));
+      if (solids.length !== 1) {
+        if (solids[0]) made.push(solids[0]);
+        throw new Error("A loft with straight lips did not become one solid");
+      }
+      if (cad.getVolume(solids[0]) < 0) {
+        made.push(solids[0]);
+        return cad.reverseShape(solids[0]);
+      }
+      return solids[0];
+    } finally {
+      made.forEach((handle) => cad.release(handle));
+    }
+  };
+  // The body so far is let go when the kernel refuses half-way; only the finished solid goes to the caller.
+  let solid: ShapeHandle | null = solidForLoop(0, false);
+  try {
+    for (let index = 1; index < profile.loops.length; index += 1) {
+      const hole = solidForLoop(index, true);
+      try {
+        const cut: ShapeHandle = cad.cut(solid, hole);
+        cad.release(solid);
+        solid = cut;
+      } finally {
+        cad.release(hole);
+      }
+    }
+    const whole: ShapeHandle = solid;
+    const solids = cad.isSolid(whole) ? [whole] : cad.getSubShapes(whole, "solid");
+    if (solids.length !== 1) {
+      solids.forEach((handle) => cad.release(handle));
+      throw new Error("The loft with straight lips and opening did not become one solid");
+    }
+    // The compound round the one solid is let go, as the single loops above do.
+    if (solids[0] !== whole) cad.release(whole);
+    solid = null;
+    return solids[0];
+  } finally {
+    if (solid !== null) cad.release(solid);
+  }
+}
+
 function loftSolid(cad: OcctKernel, profile: CadModifierProfilePart, tolerance: number) {
   // A triangle is always flat.
   if (profile.apex) return flatLoftSolid(cad, profile, tolerance);
+  if ((profile.bottomLip ?? 0) > 1e-6 || (profile.topLip ?? 0) > 1e-6) return loftSolidWithLips(cad, profile, tolerance);
   const top = profile.topLoops ?? [];
   if ((profile.through?.length ?? 0) > 2) return throughLoftSolid(cad, profile, tolerance);
   if ((profile.sections?.length ?? 0) > 2) return sectionedLoftSolid(cad, profile, tolerance);
@@ -686,7 +944,9 @@ function loftSolid(cad: OcctKernel, profile: CadModifierProfilePart, tolerance: 
   if (piecewiseLoftPossible(profile, tolerance)) {
     try {
       return piecewiseLoftSolid(cad, profile, tolerance);
-    } catch {
+    } catch (error) {
+      // A kernel out of memory cannot go on to the loft below (Antigravity round 37).
+      if (isKernelMemoryFault(error)) throw error;
       // Whatever the pieces do not close into: the loft through the whole wire below builds it.
     }
   }
@@ -699,6 +959,8 @@ function loftSolid(cad: OcctKernel, profile: CadModifierProfilePart, tolerance: 
    * are split into two halves from the angle 0 and pi: both ends start at
    * the same point of the outline and every ruling joins a point to its own
    * partner. Ends built the same way stay one edge each - one rim to pick.
+   * Still needed with occt-wasm 5.17.1, which lines up a loft's sections itself: without the halves the thin rod
+   * flattening into a blade (cadTaperedBodies) came out twisted, 1.24 instead of 2.04 mm³ (checked 11.11.2026).
    */
   const halves = (loop: CadModifierProfileLoop): CadModifierProfileLoop => {
     if (loop.segments.length !== 1 || !isWholeEllipse(loop.segments[0])) return loop;
@@ -908,9 +1170,59 @@ function withoutSlivers(cad: OcctKernel, solid: ShapeHandle, height: number) {
     const solids = cad.isSolid(cleaned) ? [cleaned] : cad.getSubShapes(cleaned, "solid");
     if (solids.length === 1 && cad.isValid(solids[0]) && Math.abs(cad.getVolume(solids[0]) - volume) <= 1e-3 * volume) return solids[0];
   } catch (error) {
-    if (/memory|WebAssembly|abort/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    if (isKernelMemoryFault(error)) throw error;
   }
   return solid;
+}
+
+/**
+ * `forStep`: the body goes into a STEP file, where a widened text's moved curves have to be curves of their own
+ * (withoutOffsetCurves). The edge tool keeps the kernel's offset curves: their walls take a fillet on the top edge,
+ * the splines' do not (cadTextGrow.e2e.ts).
+ */
+export type ProfileSolidOptions = { forStep?: boolean };
+
+/**
+ * An edge's curve as a B-spline through points of it, leaving and arriving in the curve's own directions, so it
+ * meets its neighbours as the curve did. The kernel has no B-spline of an offset curve to hand out (a moved font
+ * curve has none that is exact), so the points are doubled until the spline is as long as the curve to a millionth:
+ * a spline that strays from the curve between its points is longer. Throws when it does not get there.
+ */
+function splineOfEdge(cad: OcctKernel, edge: ShapeHandle) {
+  const { first, last } = cad.curveParameters(edge);
+  const length = cad.curveLength(edge);
+  for (let spans = 8; spans <= 128; spans *= 2) {
+    const points = Array.from({ length: spans + 1 }, (_, index) => cad.curvePointAtParam(edge, first + ((last - first) * index) / spans));
+    const spline = cad.interpolatePointsWithTangents(points, cad.curveTangent(edge, first), cad.curveTangent(edge, last));
+    if (Math.abs(cad.curveLength(spline) - length) <= 1e-6 * length + 1e-9) return spline;
+  }
+  throw new Error("A moved curve of the widened text has no spline close enough");
+}
+
+/**
+ * A flat face with its moved curves as curves of their own (Issue #2128): the kernel moves a letter's curve out as
+ * an offset curve - the font's curve and a distance - and a wall pushed up from one is a surface the STEP writer
+ * leaves without its curve, so the file read back without that wall (OrcaSlicer: hundreds of non-manifold edges and
+ * most of the layer gone). Each such edge is replaced by a B-spline along it (splineOfEdge); lines and arcs stay.
+ * Throws when the face does not come back the same - the caller then builds the outline of straight pieces.
+ */
+function withoutOffsetCurves(cad: OcctKernel, face: ShapeHandle) {
+  let replaced = 0;
+  const rebuilt = (wire: ShapeHandle) => cad.makeWire(cad.getSubShapes(wire, "edge").map((edge) => {
+    if (cad.curveType(edge) !== "offset") return edge;
+    replaced += 1;
+    return splineOfEdge(cad, edge);
+  }));
+  const outer = cad.outerWire(face);
+  const outerWire = rebuilt(outer);
+  const holes = cad.getSubShapes(face, "wire").filter((wire) => !cad.isSame(wire, outer)).map(rebuilt);
+  if (replaced === 0) return face;
+  let plain = cad.makeFace(outerWire);
+  if (holes.length > 0) plain = cad.addHolesInFace(plain, holes);
+  plain = validFace(cad, plain);
+  const area = cad.getSurfaceArea(face);
+  if (!(Math.abs(cad.getSurfaceArea(plain) - area) <= 1e-4 * area)) throw new Error("The widened text's curves did not keep its outline");
+  return plain;
 }
 
 /**
@@ -920,7 +1232,7 @@ function withoutSlivers(cad: OcctKernel, solid: ShapeHandle, height: number) {
  * face pushed up once. Throws when anything is off - the caller then builds `profile.loops`, the
  * polygon outline of the same body.
  */
-export function grownProfileSolid(cad: OcctKernel, profile: CadModifierProfilePart) {
+export function grownProfileSolid(cad: OcctKernel, profile: CadModifierProfilePart, options: ProfileSolidOptions = {}) {
   const grow = profile.grow!;
   const tolerance = profileExtent(profile) * 1e-6;
   const height = profile.height;
@@ -952,6 +1264,7 @@ export function grownProfileSolid(cad: OcctKernel, profile: CadModifierProfilePa
   let face = validFace(cad, cad.unifySameDomain(joined));
   // Letters that run together once wider can close a pocket between them; a silhouette has none.
   if (grow.silhouette && cad.getSubShapes(face, "wire").length > 1) face = validFace(cad, cad.makeFace(cad.outerWire(face)));
+  if (options.forStep) face = withoutOffsetCurves(cad, face);
   let solid = withoutSlivers(cad, faceSolid(cad, face, height), height);
   if (!cad.isSolid(solid) || !cad.isValid(solid)) throw new Error("The widened text is not a valid solid");
   const volume = cad.getVolume(solid);
@@ -990,26 +1303,60 @@ function slottedRevolutionSolid(cad: OcctKernel, profile: CadModifierProfilePart
   return solid;
 }
 
-export function profileExtrusionSolid(cad: OcctKernel, profile: CadModifierProfilePart): ShapeHandle {
+/**
+ * A sloped rounded box's ends rounded after its top was cut (Discussion #1544): the bottom's edges lie in y = 0,
+ * the top's are every other edge but the upright lines where the walls meet their rounded corners.
+ */
+function roundedTrimmedEnds(cad: OcctKernel, solid: ShapeHandle, top: number, bottom: number): ShapeHandle {
+  if (!(top > 1e-4) && !(bottom > 1e-4)) return solid;
+  const atBottom = (edge: ShapeHandle) => {
+    const box = cad.getBoundingBox(edge);
+    return Math.abs(box.ymax) < 1e-6 && Math.abs(box.ymin) < 1e-6;
+  };
+  const round = (body: ShapeHandle, edges: ShapeHandle[], radius: number) => {
+    if (edges.length === 0) throw new Error("The sloped profile solid has no edges to round");
+    const rounded = cad.fillet(body, edges, radius);
+    if (!cad.isSolid(rounded) || !cad.isValid(rounded) || !(cad.getVolume(rounded) > 0)) throw new Error("The rounded ends of the sloped profile solid are not valid");
+    return rounded;
+  };
+  const edges = cad.getSubShapes(solid, "edge");
+  const bottomEdges: ShapeHandle[] = [];
+  const topEdges: ShapeHandle[] = [];
+  for (const edge of edges) {
+    const box = cad.getBoundingBox(edge);
+    if (Math.abs(box.ymax) < 1e-6 && Math.abs(box.ymin) < 1e-6) {
+      bottomEdges.push(edge);
+    } else if (!(Math.abs(box.xmax - box.xmin) < 1e-6 && Math.abs(box.zmax - box.zmin) < 1e-6)) {
+      topEdges.push(edge);
+    }
+  }
+  if (Math.abs(top - bottom) < 1e-9) return round(solid, [...topEdges, ...bottomEdges], top);
+  let rounded = top > 1e-4 ? round(solid, topEdges, top) : solid;
+  if (bottom > 1e-4) rounded = round(rounded, cad.getSubShapes(rounded, "edge").filter(atBottom), bottom);
+  return rounded;
+}
+
+export function profileExtrusionSolid(cad: OcctKernel, profile: CadModifierProfilePart, options: ProfileSolidOptions = {}): ShapeHandle {
   if (profile.trim && profile.kind === "extrusion") {
     // Slope along: the plain body, and what of it lies inside the side outline pushed across.
-    const base = profileExtrusionSolid(cad, { ...profile, trim: undefined });
+    // A rounded box's rounded ends are rounded after the cut, so the top's round follows the slope (Discussion #1544).
+    const base = profileExtrusionSolid(cad, { ...profile, trim: undefined, capFillet: undefined, capFilletBottom: undefined });
     const trim = profile.trim;
     const face = cad.makeFace(loopWire(cad, trim.loops[0], profileExtent(profile) * 1e-6));
     const prism = cad.transform(cad.extrude(face, 0, trim.height, 0), trim.frame);
     const kept = cad.common(base, prism);
     const solids = cad.isSolid(kept) ? [kept] : cad.getSubShapes(kept, "solid");
     if (solids.length !== 1 || !cad.isValid(solids[0]) || !(cad.getVolume(solids[0]) > 0)) throw new Error("The trimmed profile solid is not valid");
-    return solids[0];
+    return roundedTrimmedEnds(cad, solids[0], profile.capFillet ?? 0, profile.capFilletBottom ?? profile.capFillet ?? 0);
   }
   validateCadProfile(profile);
   if (profile.kind === "extrusion" && profile.pulley) return pulleySolid(cad, profile, profile.pulley);
   if (profile.kind === "extrusion" && profile.grow) {
     try {
-      return grownProfileSolid(cad, profile);
+      return grownProfileSolid(cad, profile, options);
     } catch (error) {
       // A kernel that has run out of room is for the caller to reset; anything else the outline of straight pieces answers.
-      if (/memory|WebAssembly|abort/i.test(error instanceof Error ? error.message : String(error))) throw error;
+      if (isKernelMemoryFault(error)) throw error;
     }
   }
   const tolerance = profileExtent(profile) * 1e-6;
@@ -1070,23 +1417,66 @@ export function profileExtrusionSolid(cad: OcctKernel, profile: CadModifierProfi
       if (!cad.isSolid(rounded) || !isValid(rounded) || !(cad.getVolume(rounded) > 0)) throw new Error("The rounded ends of the profile solid are not valid");
       return rounded;
     };
-    // One radius at both ends is one fillet; two radii are two, each end on its own and the other end left as it was.
-    if (Math.abs(topFillet - bottomFillet) < 1e-9) {
-      const rounded = cad.fillet(solid, [...endEdges(solid, true), ...endEdges(solid, false)], topFillet);
-      if (!cad.isSolid(rounded) || !isValid(rounded) || !(cad.getVolume(rounded) > 0)) throw new Error("The rounded ends of the profile solid are not valid");
+    const roundBoth = (topRadius: number, bottomRadius: number) => {
+      // One radius at both ends is one fillet; two radii are two, each end on its own and the other end left as it was.
+      if (Math.abs(topRadius - bottomRadius) < 1e-9) {
+        const topEnd: ShapeHandle[] = [];
+        const bottomEnd: ShapeHandle[] = [];
+        for (const edge of cad.getSubShapes(solid, "edge")) {
+          const box = cad.getBoundingBox(edge);
+          if (Math.abs(box.ymax - box.ymin) >= 1e-6) continue;
+          if (Math.abs(box.ymin - profile.height) < 1e-6) topEnd.push(edge);
+          if (Math.abs(box.ymin) < 1e-6) bottomEnd.push(edge);
+        }
+        const rounded = cad.fillet(solid, [...topEnd, ...bottomEnd], topRadius);
+        if (!cad.isSolid(rounded) || !isValid(rounded) || !(cad.getVolume(rounded) > 0)) throw new Error("The rounded ends of the profile solid are not valid");
+        return rounded;
+      }
+      let rounded = solid;
+      if (topRadius > 1e-4) rounded = roundEnd(rounded, true, topRadius);
+      if (bottomRadius > 1e-4) rounded = roundEnd(rounded, false, bottomRadius);
       return rounded;
+    };
+    try {
+      return roundBoth(topFillet, bottomFillet);
+    } catch (error) {
+      if (isKernelMemoryFault(error)) throw error;
+      // The two ends rounded so far that they meet in the middle (the slider at its end: 20 × 20 × 10 with 5 mm, or
+      // 3 and 7 mm) leave no side wall, and the kernel refuses. 0.01 mm less on each end is the first step it takes,
+      // so the radii are trimmed together to 0.02 mm short of the height, far below what a printer shows.
+      // An end rounded to exactly half the narrower side leaves no flat cap either: 0.01 mm less is the first radius
+      // the kernel takes (Antigravity, PR #2443).
+      const solidBox = cad.getBoundingBox(solid);
+      const cap = Math.min(solidBox.xmax - solidBox.xmin, solidBox.zmax - solidBox.zmin) / 2 - 0.01;
+      let [topRadius, bottomRadius] = [topFillet, bottomFillet];
+      let trimmed = false;
+      if (cap > 0.02 && (topRadius > cap || bottomRadius > cap)) {
+        topRadius = Math.min(topRadius, cap);
+        bottomRadius = Math.min(bottomRadius, cap);
+        trimmed = true;
+      }
+      const sum = topRadius + bottomRadius;
+      const limit = profile.height - 0.02;
+      if (sum > limit && limit > 0.02) {
+        const scale = limit / sum;
+        topRadius *= scale;
+        bottomRadius *= scale;
+        trimmed = true;
+      }
+      if (trimmed) return roundBoth(topRadius, bottomRadius);
+      throw error;
     }
-    let rounded = solid;
-    if (topFillet > 1e-4) rounded = roundEnd(rounded, true, topFillet);
-    if (bottomFillet > 1e-4) rounded = roundEnd(rounded, false, bottomFillet);
-    return rounded;
   }
   if (profile.capChamfer && profile.capChamfer.size > 1e-4 && profile.kind === "extrusion") {
     // A turned bound: the axis on y, a cone at 45 degrees at each end and
     // room to spare in between; what the extrusion has in common with it.
     const { radius, size } = profile.capChamfer;
     const h = profile.height;
-    const spare = radius + 1;
+    // The cones run on past the full radius, but stop short of the middle: on
+    // a short grip a millimetre more would bring the two together or across.
+    const gap = h / 2 - size;
+    if (!(gap > 1e-4)) throw new Error("The chamfered ends of the profile solid are not valid");
+    const spare = radius + Math.min(1, gap / 2);
     const section = [
       { x: 0, y: 0 }, { x: radius - size, y: 0 }, { x: spare, y: spare - radius + size },
       { x: spare, y: h - (spare - radius + size) }, { x: radius - size, y: h }, { x: 0, y: h },
@@ -1098,6 +1488,15 @@ export function profileExtrusionSolid(cad: OcctKernel, profile: CadModifierProfi
     if (solids.length !== 1 || !isValid(solids[0]) || !(cad.getVolume(solids[0]) > 0)) throw new Error("The chamfered ends of the profile solid are not valid");
     return solids[0];
   }
+  if (profile.kind === "revolution" && profile.pulleyBore) {
+    solid = cad.transform(solid, Z_TO_Y_UP);
+    solid = cad.cut(solid, shaftBoreCutter(cad, profile.pulleyBore.radius, profile.pulleyBore.flat, profile.height));
+    const cutSolids = cad.isSolid(solid) ? [solid] : cad.getSubShapes(solid, "solid");
+    if (cutSolids.length !== 1 || !isValid(cutSolids[0]) || !(cad.getVolume(cutSolids[0]) > 0)) {
+      throw new Error("The pulley body with its shaft bore is not a valid solid");
+    }
+    return cutSolids[0];
+  }
   return solid;
 }
 
@@ -1105,11 +1504,12 @@ export function profileExtrusionSolid(cad: OcctKernel, profile: CadModifierProfi
 const Z_TO_Y_UP = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0];
 
 /**
- * A GT2 pulley (Discussion #1319): the toothed band pushed up between its two heights, the flanges
- * and the hub as cylinders on the y axis joined to it, the bore cut through all of it last.
+ * A GT2 pulley (Discussions #1319 and #2603): the toothed band pushed up between its two heights, the
+ * thrust rings, flanges and hub as cylinders on the y axis joined to it, and the bore or stepped bearing
+ * seat cut through all of it last.
  */
 function pulleySolid(cad: OcctKernel, profile: CadModifierProfilePart, pulley: NonNullable<CadModifierProfilePart["pulley"]>): ShapeHandle {
-  const { teethBottom, teethTop, discs, boreRadius } = pulley;
+  const { teethBottom, teethTop, discs, boreRadius, bearing } = pulley;
   if (!(teethTop > teethBottom && teethBottom >= 0 && boreRadius >= 0 && discs.every((disc) => disc.top > disc.bottom && disc.radius > 0))) {
     throw new Error("The pulley's measures are out of range");
   }
@@ -1122,7 +1522,21 @@ function pulleySolid(cad: OcctKernel, profile: CadModifierProfilePart, pulley: N
   const face = cad.makeFace(loopWire(cad, profile.loops[0], profileExtent(profile) * 1e-6));
   let solid = one(cad.translate(cad.extrude(face, 0, teethTop - teethBottom, 0), 0, teethBottom, 0), "teeth");
   for (const disc of discs) solid = one(cad.fuse(solid, cylinder(disc.radius, disc.bottom, disc.top)), "with its flanges and hub");
-  if (boreRadius > 0) solid = one(cad.cut(solid, cylinder(boreRadius, -1, profile.height + 1)), "with its bore");
+  if (bearing) {
+    if (bearing.bothEnds) {
+      solid = one(cad.cut(solid, cylinder(bearing.throughRadius, -1, profile.height + 1)), "with its bearing through-hole");
+      solid = one(cad.cut(solid, cylinder(bearing.seatRadius, -1, bearing.depth)), "with its bottom bearing seat");
+      solid = one(cad.cut(solid, cylinder(bearing.seatRadius, profile.height - bearing.depth, profile.height + 1)), "with its top bearing seat");
+    } else if (bearing.hasShoulder) {
+      solid = one(cad.cut(solid, cylinder(bearing.throughRadius, -1, profile.height + 1)), "with its bearing through-hole");
+      solid = one(cad.cut(solid, cylinder(bearing.seatRadius, -1, bearing.depth)), "with its bearing seat");
+    } else {
+      solid = one(cad.cut(solid, cylinder(bearing.seatRadius, -1, profile.height + 1)), "with its bearing seat");
+    }
+  } else if (boreRadius > 0) {
+    // Round, or with the flats of a motor shaft (Discussion #2436).
+    solid = one(cad.cut(solid, shaftBoreCutter(cad, boreRadius, pulley.boreFlat, profile.height)), "with its bore");
+  }
   if (!cad.isValid(solid) || !(cad.getVolume(solid) > 0)) throw new Error("The pulley body is not a valid solid");
   return solid;
 }
@@ -1139,7 +1553,10 @@ function chamferedLoft(cad: OcctKernel, solid: ShapeHandle, profile: CadModifier
   const scaleAt = (y: number) => bottomScale + (topScale - bottomScale) * (y / h);
   const cone = (y: number) => (radius - size + Math.min(y, h - y)) * scaleAt(y);
   const wide = (radius + 2 * size) * Math.max(bottomScale, topScale);
-  const reach = Math.min(2 * size, h / 2);
+  if (!(h / 2 - size > 1e-4)) throw new Error("The chamfered ends of the lofted profile solid are not valid");
+  // Past the chamfer, but short of the middle: with a chamfer of a quarter of
+  // the height or more the two ends of the bound would meet there.
+  const reach = Math.min(2 * size, (size + h / 2) / 2);
   const section = [
     { x: 0, y: 0 }, { x: cone(0), y: 0 }, { x: cone(size), y: size }, { x: cone(reach), y: reach },
     { x: wide, y: reach }, { x: wide, y: h - reach },

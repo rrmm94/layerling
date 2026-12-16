@@ -1,14 +1,16 @@
 "use client";
 
-import { AlertTriangle, CircleCheck, CircleSlash, Eye, LoaderCircle, RefreshCw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { AlertTriangle, CircleCheck, CircleSlash, Download, Eye, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
-import { formatClearanceLength } from "@/components/workplane/ClearancePanel";
 import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
 import type { ClearanceBox } from "@/lib/clearanceCheck";
+import { COMMAND_SHORTCUTS } from "@/lib/commandKeywords";
 import { formatEstimateNumber } from "@/lib/editorBooleans";
 import { formatTriangleCount } from "@/lib/editorMeshCore";
+import { markEscapeHandled } from "@/lib/escapeHandled";
 import { t } from "@/lib/i18n";
+import { comboLabel } from "@/lib/keyNames";
 import { overhangFiguresText } from "@/lib/overhangFigures";
 import {
   PRINT_CHECK_CONTACT_MM2_PER_MM,
@@ -64,11 +66,8 @@ export type PrintCheckRow = {
 /** At most this many parts are named in a line; the rest are counted. */
 const NAMED_PARTS = 3;
 
-/** An area as the panel writes it: mm² up to 100, cm² above. */
-export function formatPrintCheckArea(mm2: number) {
-  if (mm2 < 100) return `${formatEstimateNumber(mm2, mm2 < 10 ? 2 : 1)} mm²`;
-  return `${formatEstimateNumber(mm2 / 100, mm2 < 1000 ? 2 : 1)} cm²`;
-}
+export { formatPrintCheckArea, printCheckLineFocus, printCheckLineIds } from "@/components/workplane/checkResultPlaces";
+import { formatPrintCheckArea, formatClearanceLength } from "@/components/workplane/checkResultPlaces";
 
 function namedList(items: string[]) {
   if (items.length <= NAMED_PARTS) return items.join(", ");
@@ -138,39 +137,6 @@ export function printCheckRows(result: PrintCheckResult, workspace: Pick<Workpla
   return rows;
 }
 
-/**
- * The objects Show selects for a line: the parts in the air, those on too little of the plate, the open meshes. The
- * thin walls are painted already, and the overhangs hatched; their objects stay as they are selected.
- */
-export function printCheckLineIds(result: PrintCheckResult, line: PrintCheckLine): string[] {
-  const ids = line === "floating"
-    ? printCheckFloating(result).flatMap((piece) => piece.ids)
-    : line === "contact"
-      ? printCheckSmallContacts(result).flatMap((piece) => piece.ids)
-      : line === "openMesh"
-        ? result.openMeshes.map((mesh) => mesh.id)
-        : [];
-  return [...new Set(ids)];
-}
-
-/** What the camera frames for a line: the boxes of what it found, together; null for the overhangs and an ok line. */
-export function printCheckLineFocus(result: PrintCheckResult, line: PrintCheckLine): ClearanceBox | null {
-  const boxes = line === "thin"
-    ? (result.thinWalls?.places ?? []).map((place) => place.box)
-    : line === "floating"
-      ? printCheckFloating(result).map((piece) => piece.box)
-      : line === "contact"
-        ? printCheckSmallContacts(result).map((piece) => piece.box)
-        : line === "openMesh"
-          ? result.openMeshes.map((mesh) => mesh.box)
-          : [];
-  if (!boxes.length) return null;
-  return {
-    min: [0, 1, 2].map((axis) => Math.min(...boxes.map((box) => box.min[axis]))) as ClearanceBox["min"],
-    max: [0, 1, 2].map((axis) => Math.max(...boxes.map((box) => box.max[axis]))) as ClearanceBox["max"],
-  };
-}
-
 const ROW_ICON = { ok: CircleCheck, warning: AlertTriangle, unchecked: CircleSlash } as const;
 
 /** The nozzle: the usual sizes as buttons, and a field for any other, taken on Enter or when the field is left. */
@@ -178,10 +144,15 @@ function NozzleChoice({ nozzle, disabled, workspace, onChange }: { nozzle: numbe
   const format = (value: number) => formatEstimateNumber(value, 2);
   const [draft, setDraft] = useState(format(nozzle));
   const [editing, setEditing] = useState(false);
+  const cancelledRef = useRef(false);
   useEffect(() => {
     if (!editing) setDraft(format(nozzle));
   }, [editing, nozzle]);
   const take = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     setEditing(false);
     const typed = Number(draft.trim().replace(",", "."));
     if (!Number.isFinite(typed) || typed <= 0) {
@@ -208,13 +179,26 @@ function NozzleChoice({ nozzle, disabled, workspace, onChange }: { nozzle: numbe
             aria-label={t("printCheck.nozzleField")}
             value={draft}
             disabled={disabled}
-            onFocus={() => setEditing(true)}
+            onFocus={() => {
+              cancelledRef.current = false;
+              setEditing(true);
+            }}
             onChange={(event) => setDraft(event.currentTarget.value)}
             onBlur={take}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter") {
                 event.preventDefault();
-                take();
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                markEscapeHandled(event.nativeEvent);
+                cancelledRef.current = true;
+                setDraft(format(nozzle));
+                setEditing(false);
+                event.currentTarget.blur();
+                cancelledRef.current = false;
               }
             }}
           />
@@ -232,6 +216,14 @@ function NozzleChoice({ nozzle, disabled, workspace, onChange }: { nozzle: numbe
  * red on the bodies all the while, Show brings the camera there; the parts in the air, on too little of the plate or
  * with an open mesh are selected; the overhangs switch "Show overhangs" on.
  */
+/** A shortcut as the reader's keyboard names it: Strg+E in German, ⌘E on a Mac. */
+function localShortcut(shortcut: string) {
+  if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) {
+    return shortcut.replace(/Ctrl\+/g, "⌘").replace(/Shift\+/g, "⇧");
+  }
+  return comboLabel(shortcut, false);
+}
+
 export function PrintCheckPanel({
   scope,
   settings,
@@ -245,6 +237,7 @@ export function PrintCheckPanel({
   onChange,
   onCheck,
   onShow,
+  onExport,
   onClose,
 }: {
   /** What is checked, in words: the selection or every visible body. */
@@ -262,6 +255,8 @@ export function PrintCheckPanel({
   onChange: (patch: Partial<PrintCheckSettings>) => void;
   onCheck: () => void;
   onShow: (line: PrintCheckLine) => void;
+  /** Closes the check and opens the export window. */
+  onExport: () => void;
   onClose: () => void;
 }) {
   useLanguage();
@@ -286,6 +281,16 @@ export function PrintCheckPanel({
       <div className="edge-modifier-target">
         <strong>{scope}</strong>
         <span>{t("printCheck.help")}</span>
+      </div>
+
+      {/* Someone looking for the way to the printer lands here by the printer icon (Discussion #1715): say that
+          this only checks, and open the export from here. */}
+      <div className="print-check-export">
+        <span>{t("printCheck.exportHint", { shortcut: localShortcut(COMMAND_SHORTCUTS.export) })}</span>
+        <button type="button" className="print-check-show" onClick={onExport}>
+          <Download size={14} aria-hidden="true" />
+          {t("printCheck.openExport")}
+        </button>
       </div>
 
       <NozzleChoice nozzle={settings.nozzle} disabled={running} workspace={workspace} onChange={(nozzle) => onChange({ nozzle })} />

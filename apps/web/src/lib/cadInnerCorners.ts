@@ -42,16 +42,33 @@ function wrapShare(cad: OcctKernel, solid: ShapeHandle, edge: ShapeHandle, probe
   return inside / samples;
 }
 
-/** The inner corners among these edges: the solid fills clearly more than half the turn round them. */
-export function innerCornerEdges(cad: OcctKernel, solid: ShapeHandle, edges: ShapeHandle[], amount: number) {
+/**
+ * The inner corners among these edges: the solid fills clearly more than half the turn round them.
+ *
+ * Each edge costs sixteen questions to the kernel whether a point lies in the solid, and on a body of many faces one
+ * such question takes a while: on a Gridfinity bin with a lettered label the 150 edges touching an all-edge selection
+ * took 14 s to look at, none of them an inner corner, and the refusal the user was waiting for came after the preview
+ * had timed out (Issue #1812). So the look shares the time `treatAfterInnerCorners` has: once `deadline` (a time of
+ * `performance.now()`) is past, it stops and reports no inner corners at all, and the refusal stands as it did before
+ * inner corners were looked for.
+ *
+ * The corners found until then are not handed on. Rounding some notches and not the others leaves the picked edges as
+ * stuck as before, so the try would only cost more time when there is none left; and which corners were found in time
+ * depends on how fast the machine is, so the same edges could come out as different bodies from one try to the next.
+ */
+export function innerCornerEdges(cad: OcctKernel, solid: ShapeHandle, edges: ShapeHandle[], amount: number, deadline = Infinity) {
   const probe = Math.max(0.002, Math.min(0.05, amount * 0.05));
-  return edges.filter((edge) => {
+  const corners: ShapeHandle[] = [];
+  for (const edge of edges) {
+    if (performance.now() > deadline) return [];
     try {
-      return wrapShare(cad, solid, edge, probe) > 0.6;
-    } catch {
-      return false;
+      if (wrapShare(cad, solid, edge, probe) > 0.6) corners.push(edge);
+    } catch (error) {
+      // An edge the kernel cannot measure is no corner to round; a kernel that crashed is another matter.
+      if (isKernelMemoryFault(error)) throw error;
     }
-  });
+  }
+  return corners;
 }
 
 /**
@@ -68,21 +85,41 @@ export function edgesAlong(cad: OcctKernel, body: ShapeHandle, picked: ShapeHand
     }
   }));
   const edges = cad.getSubShapes(body, "edge");
-  const along: ShapeHandle[] = [];
+  const along: { edge: ShapeHandle; start: Vec3; end: Vec3 }[] = [];
   const rest: { edge: ShapeHandle; start: Vec3; end: Vec3; length: number }[] = [];
-  for (const edge of edges) {
-    const range = cad.curveParameters(edge);
-    const samples = [0, 0.25, 0.5, 0.75, 1].map((share) => cad.curvePointAtParam(edge, range.first + (range.last - range.first) * share));
-    if (samples.every((point) => distanceToPicked(point) <= tolerance)) along.push(edge);
-    else rest.push({ edge, start: samples[0], end: samples[4], length: cad.curveLength(edge) });
+  let connectors: ShapeHandle[];
+  try {
+    for (const edge of edges) {
+      const range = cad.curveParameters(edge);
+      const samples = [0, 0.25, 0.5, 0.75, 1].map((share) => cad.curvePointAtParam(edge, range.first + (range.last - range.first) * share));
+      if (samples.every((point) => distanceToPicked(point) <= tolerance)) along.push({ edge, start: samples[0], end: samples[4] });
+      else rest.push({ edge, start: samples[0], end: samples[4], length: cad.curveLength(edge) });
+    }
+    const ends = along.flatMap((entry) => [entry.start, entry.end]);
+    const touches = (point: Vec3) => ends.some((end) => distance(end, point) <= tolerance);
+    connectors = rest.filter((entry) => entry.length <= connectorLength && touches(entry.start) && touches(entry.end)).map((entry) => entry.edge);
+  } catch (error) {
+    // A curve the kernel cannot measure: none of the edges is handed on, so all of them go here.
+    for (const edge of edges) {
+      try {
+        cad.release(edge);
+      } catch (releaseError) {
+        if (isKernelMemoryFault(releaseError)) throw releaseError;
+      }
+    }
+    throw error;
   }
-  const ends = along.flatMap((edge) => {
-    const range = cad.curveParameters(edge);
-    return [cad.curvePointAtParam(edge, range.first), cad.curvePointAtParam(edge, range.last)];
-  });
-  const touches = (point: Vec3) => ends.some((end) => distance(end, point) <= tolerance);
-  const connectors = rest.filter((entry) => entry.length <= connectorLength && touches(entry.start) && touches(entry.end)).map((entry) => entry.edge);
-  return [...along, ...connectors];
+  // The caller releases what it is given; the edges that are neither stay ours to release, on every slider move.
+  const kept = new Set(connectors);
+  for (const entry of rest) {
+    if (kept.has(entry.edge)) continue;
+    try {
+      cad.release(entry.edge);
+    } catch (error) {
+      if (isKernelMemoryFault(error)) throw error;
+    }
+  }
+  return [...along.map((entry) => entry.edge), ...connectors];
 }
 
 export type InnerCornerResult = { component: ShapeHandle; cornerAmount: number };
@@ -102,12 +139,14 @@ export function treatAfterInnerCorners(
   isFatal: (error: unknown) => boolean,
 ): InnerCornerResult | null {
   const attempt = (make: () => ShapeHandle) => {
+    let body: ShapeHandle | null = null;
     try {
-      const body = make();
+      body = make();
       // A forced fillet can come out "valid" with its faces running through each other: a closed mesh shows it is not.
       if (cadHasSolidBody(cad, body) && meshIsClosed(cad, body)) return body;
       release(cad, [body]);
     } catch (error) {
+      if (body !== null) release(cad, [body]);
       if (isFatal(error)) throw error;
     }
     return null;
@@ -119,9 +158,16 @@ export function treatAfterInnerCorners(
     const cornerAmount = amount * share;
     const rounded = attempt(() => treat(solid, corners, cornerAmount));
     if (!rounded) continue;
-    const again = edgesAlong(cad, rounded, picked, cornerAmount * Math.PI * 2);
-    const finished = again.length ? attempt(() => treat(rounded, again, amount)) : null;
-    release(cad, [rounded, ...again]);
+    let again: ShapeHandle[] = [];
+    let finished: ShapeHandle | null = null;
+    try {
+      again = edgesAlong(cad, rounded, picked, cornerAmount * Math.PI * 2);
+      finished = again.length ? attempt(() => treat(rounded, again, amount)) : null;
+    } catch (error) {
+      if (isFatal(error)) throw error;
+    } finally {
+      release(cad, [rounded, ...again]);
+    }
     if (finished) return { component: finished, cornerAmount };
   }
   return null;
@@ -133,28 +179,49 @@ export function treatAfterInnerCorners(
  * tripled edges here where its topology looks fine.
  */
 export function meshIsClosed(cad: OcctKernel, body: ShapeHandle) {
-  const mesh = cad.tessellate(body, { linearDeflection: 0.1, angularDeflection: 0.5 });
+  return openMeshEdges(cad, body) === 0;
+}
+
+/** How many edges of the body's coarse mesh do not lie between exactly two triangles; Infinity for no mesh at all. */
+export function openMeshEdges(cad: OcctKernel, body: ShapeHandle, options = { linearDeflection: 0.1, angularDeflection: 0.5 }) {
+  const mesh = cad.tessellate(body, options);
   const { positions, indices } = mesh;
-  const key = (index: number) => `${positions[index * 3].toFixed(4)},${positions[index * 3 + 1].toFixed(4)},${positions[index * 3 + 2].toFixed(4)}`;
-  const uses = new Map<string, number>();
+  // Corners at the same place (to 1/10000 mm) are one: each mesh corner is named once and numbered, and an edge is its
+  // two numbers, not a text built three times per triangle and twice per edge (Antigravity, 04.12.2026; same counts).
+  const placeIds = new Map<string, number>();
+  const vertexCount = Math.floor(positions.length / 3);
+  const corner = new Int32Array(vertexCount);
+  const q = (value: number) => Math.round(value * 1e4) || 0;
+  for (let index = 0; index < vertexCount; index += 1) {
+    const place = `${q(positions[index * 3])},${q(positions[index * 3 + 1])},${q(positions[index * 3 + 2])}`;
+    let id = placeIds.get(place);
+    if (id === undefined) {
+      id = placeIds.size;
+      placeIds.set(place, id);
+    }
+    corner[index] = id;
+  }
+  const places = Math.max(1, placeIds.size);
+  const uses = new Map<number, number>();
   for (let triangle = 0; triangle < indices.length; triangle += 3) {
-    const corners = [key(indices[triangle]), key(indices[triangle + 1]), key(indices[triangle + 2])];
-    if (corners[0] === corners[1] || corners[1] === corners[2] || corners[0] === corners[2]) continue;
-    for (let side = 0; side < 3; side += 1) {
-      const edge = [corners[side], corners[(side + 1) % 3]].sort().join("|");
+    const a = corner[indices[triangle]], b = corner[indices[triangle + 1]], c = corner[indices[triangle + 2]];
+    if (a === b || b === c || a === c) continue;
+    for (const [from, to] of [[a, b], [b, c], [c, a]]) {
+      const edge = from < to ? from * places + to : to * places + from;
       uses.set(edge, (uses.get(edge) ?? 0) + 1);
     }
   }
-  for (const count of uses.values()) if (count !== 2) return false;
-  return uses.size > 0;
+  let open = 0;
+  for (const count of uses.values()) if (count !== 2) open += 1;
+  return uses.size > 0 ? open : Infinity;
 }
 
 function release(cad: OcctKernel, handles: ShapeHandle[]) {
   for (const handle of handles) {
     try {
       cad.release(handle);
-    } catch {
-      // Gone already.
+    } catch (error) {
+      if (isKernelMemoryFault(error)) throw error;
     }
   }
 }

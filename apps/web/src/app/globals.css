@@ -386,7 +386,6 @@ input:where([type='button'], [type='reset'], [type='submit']),
 :root {
   --background: #fafafa;
   --foreground: #5d4731;
-  --topbar: #fafaf9;
   --subbar: #f3f2f1;
   --panel: #fafafa;
   --tile: #f7f6f4;
@@ -397,9 +396,6 @@ input:where([type='button'], [type='reset'], [type='submit']),
   --muted-strong: #9e8c78;
   --primary: #dd7906;
   --active-tab: #c57828;
-  --nav-text: #5d4731;
-  --workplane: #e8a865;
-  --workplane-soft: rgba(240, 198, 154, 0.28);
   --shadow: 0 2px 6px rgba(75, 56, 35, 0.12);
   --font-ui: "Avenir Next", Avenir, "Helvetica Neue", Arial, sans-serif;
   --dashboard-topbar-height: 70px;
@@ -429,8 +425,6 @@ input:where([type='button'], [type='reset'], [type='submit']),
   /* Toolbar surface */
   --toolbar-bg: #faf7f3;
   --toolbar-edge: #e7dfd0;
-  --toolbar-divider: rgba(226, 215, 203, 0.82);
-  --toolbar-label: #77695a;
   --toolbar-icon: #241f20;
   --toolbar-icon-disabled: #ebe3d4;
   /* Toolbar size setting (lib/toolbarSize.ts): the existing icons are scaled
@@ -468,7 +462,7 @@ html[data-toolbar-size="small"] {
 }
 
 html[data-toolbar-size="large"],
-html[data-simple-mode="on"]:not([data-toolbar-size]) {
+html[data-simple-mode="on"]:not([data-toolbar-size], [data-simple-mode-enlarge="off"]) {
   --toolbar-scale: 1.25;
   --editor-toolbar-tools-height: 87px;
   --editor-toolbar-height: 131px;
@@ -478,8 +472,8 @@ html[data-simple-mode="on"]:not([data-toolbar-size]) {
    so the groups wrap onto a further row at any width rather than being cut off. */
 html[data-toolbar-size="large"] .toolbar-mode-content,
 html[data-toolbar-size="large"] .sketch-toolbar-ribbon,
-html[data-simple-mode="on"]:not([data-toolbar-size]) .toolbar-mode-content,
-html[data-simple-mode="on"]:not([data-toolbar-size]) .sketch-toolbar-ribbon {
+html[data-simple-mode="on"]:not([data-toolbar-size], [data-simple-mode-enlarge="off"]) .toolbar-mode-content,
+html[data-simple-mode="on"]:not([data-toolbar-size], [data-simple-mode-enlarge="off"]) .sketch-toolbar-ribbon {
   flex-wrap: wrap;
   height: auto;
 }
@@ -710,34 +704,36 @@ button {
   transform: translate(-50%, -50%);
 }
 
+/* No rounding: the shimmer's radius only showed on the corners the faces share with their boxes, not on the top. */
 .editor-loading-model span {
   position: absolute;
-  border-radius: 8px;
+  border-radius: 0;
   box-shadow: 0 10px 24px rgba(94, 72, 48, 0.08);
 }
 
+/* A 2:1 isometric box, 66 px from its middle to each side, the faces 6 px apart with even seams. */
 .editor-loading-model-top {
-  top: 9px;
+  top: 10px;
   left: 24px;
   width: 132px;
   height: 66px;
-  clip-path: polygon(50% 0, 100% 44%, 50% 100%, 0 44%);
+  clip-path: polygon(66px 0, 132px 33px, 66px 66px, 0 33px);
 }
 
 .editor-loading-model-front {
-  top: 66px;
+  top: 49px;
   left: 24px;
-  width: 66px;
-  height: 78px;
-  clip-path: polygon(0 0, 100% 27%, 100% 100%, 0 72%);
+  width: 63px;
+  height: 103.5px;
+  clip-path: polygon(0 0, 63px 31.5px, 63px 103.5px, 0 72px);
 }
 
 .editor-loading-model-side {
-  top: 66px;
-  left: 90px;
-  width: 66px;
-  height: 78px;
-  clip-path: polygon(0 27%, 100% 0, 100% 72%, 0 100%);
+  top: 49px;
+  left: 93px;
+  width: 63px;
+  height: 103.5px;
+  clip-path: polygon(0 31.5px, 63px 0, 63px 72px, 0 103.5px);
 }
 
 .editor-loading-viewport-controls {
@@ -819,6 +815,9 @@ button {
 .dashboard-shell {
   width: 100vw;
   height: 100vh;
+  /* The visible height (darkwingbreydin, forum 628399): 100vh on an iPad counts Safari's bars as page, so the end of the
+     scrolling page lay under them and the bin of the lowest design could not be reached in landscape. */
+  height: 100dvh;
   min-width: 320px;
   overflow: auto;
   background: #faf7f3;
@@ -830,9 +829,9 @@ button {
   top: 0;
   z-index: 8;
   display: grid;
-  /* The brand track is never squeezed below its content: the search field
-     gives up width first, so the lockup cannot be clipped. */
-  grid-template-columns: minmax(max-content, 1fr) minmax(280px, 620px) minmax(0, 1fr);
+  /* Neither the brand nor the switches are squeezed below their content: the search field
+     gives up width first, so the lockup cannot be clipped and the switches never lie over the field. */
+  grid-template-columns: minmax(max-content, 1fr) minmax(280px, 620px) minmax(max-content, 1fr);
   gap: 28px;
   align-items: center;
   width: 100%;
@@ -891,6 +890,13 @@ button {
   white-space: nowrap;
 }
 
+.brand-tld {
+  font-size: 0.62em;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #c96a08;
+}
+
 .dashboard-brand .dashboard-tagline {
   overflow: hidden;
   color: #7a6650;
@@ -943,6 +949,27 @@ button {
   font-size: 14px;
 }
 
+/* The X that empties the search, at the end of the field. */
+.dashboard-search-clear {
+  display: grid;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  margin-inline-end: -6px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.dashboard-search-clear:hover,
+.dashboard-search-clear:focus-visible {
+  background: rgba(138, 116, 96, 0.18);
+}
+
 .dashboard-action-tile,
 .project-card,
 .dashboard-segmented button,
@@ -957,12 +984,23 @@ button {
 /* Exactly the space under the bar. A stale 64px here against a 70px bar left
    the page six pixels too tall and put a scrollbar on content that fits. */
 .dashboard-layout {
+  display: flex;
+  flex-direction: column;
   min-height: calc(100vh - var(--dashboard-topbar-height));
+  min-height: calc(100dvh - var(--dashboard-topbar-height));
 }
 
+/* The designs take the room the footer leaves, so with a few designs the footer stands at the bottom of the window
+   and with many after the last one (Discussion #2376). */
 .dashboard-main {
+  flex: 1 0 auto;
   min-width: 0;
   padding: 22px;
+}
+
+/* Out of the designs' section, so it keeps their side space; with their bottom space it stays 28px under them. */
+.dashboard-layout > .dashboard-legal {
+  margin: 6px 22px 22px;
 }
 
 /* The operator's legal pages, where a visitor expects them. */
@@ -1113,6 +1151,32 @@ html[data-theme="dark"] .dashboard-trademark {
   box-shadow: 0 8px 24px rgba(74, 40, 5, 0.12), 0 2px 6px rgba(74, 40, 5, 0.06);
 }
 
+.language-dropdown-menu {
+  max-height: calc(100vh - 64px);
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+}
+
+/* The start page's top bar stacks on narrow screens and pushes the menu further down. */
+@media (max-width: 860px) {
+  .dashboard-topbar .language-dropdown-menu {
+    max-height: calc(100vh - 160px);
+    max-height: calc(100dvh - 160px);
+  }
+}
+
+/* The choice of languages stays in reach at the foot of the scrolling list (Discussion #2432). */
+.language-menu-footer {
+  position: sticky;
+  bottom: -5px;
+  display: flex;
+  flex-direction: column;
+  margin: 4px -5px -5px;
+  padding: 4px 5px 5px;
+  background: inherit;
+  border-top: 1px solid rgba(128, 128, 128, 0.25);
+}
+
 .theme-dropdown-item {
   display: flex;
   align-items: center;
@@ -1131,7 +1195,12 @@ html[data-theme="dark"] .dashboard-trademark {
   transition: background-color 100ms ease, color 100ms ease;
 }
 
-.theme-dropdown-item:hover,
+.theme-dropdown-item:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.theme-dropdown-item:not(:disabled):hover,
 .theme-dropdown-item:focus-visible {
   color: #3b2816;
   background: #f5ece0;
@@ -1267,6 +1336,29 @@ html[data-theme="dark"] .dashboard-trademark {
   background: #fdecc4;
 }
 
+/* On a phone the text gets the width and the buttons go onto their own row below it, instead of squeezing the text to one word a line. */
+@media (max-width: 600px) {
+  .tab-presence-notice {
+    flex-wrap: wrap;
+    width: calc(100vw - 32px);
+  }
+
+  /* The whole row beside the icon (18 px and a 10 px gap), so a lone button wraps below as well. */
+  .tab-presence-notice > span:not(.tab-presence-actions) {
+    flex: 1 1 calc(100% - 28px);
+    min-width: 0;
+  }
+
+  .tab-presence-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
+  .tab-presence-notice > .tab-presence-reload {
+    margin-inline-start: auto;
+  }
+}
+
 .dashboard-update-notice-content {
   display: flex;
   align-items: center;
@@ -1347,7 +1439,9 @@ html[data-theme="dark"] .dashboard-trademark {
 }
 
 .dashboard-update-preview .whats-new-version h2 {
-  color: #2a8334;
+  color: #1d6527;
+  background: #d5efd8;
+  border-color: #2a8334;
 }
 
 .dashboard-update-preview .whats-new-version li span {
@@ -1377,6 +1471,29 @@ html[data-theme="dark"] .dashboard-trademark {
   color: #6c5640;
   font-size: 13px;
   font-weight: 600;
+}
+
+/* The button a notice may carry, such as "Download instead" after a backup whose save dialog handed back no file. */
+.dashboard-notice-action {
+  margin-left: 10px;
+  padding: 3px 10px;
+  border: 1px solid #c96a12;
+  border-radius: 6px;
+  background: #fff4e6;
+  color: #9a4f08;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dashboard-notice-action:hover,
+.dashboard-notice-action:focus-visible {
+  background: #ffe6c2;
+}
+
+html[data-theme="dark"] .dashboard-notice-action {
+  border-color: #f3a452;
+  background: #3a2c16;
+  color: #f3a452;
 }
 
 /* The recommendation to install layerling as an app: a card under the start tiles that is meant
@@ -1662,6 +1779,7 @@ body:has(.install-app-hint-floating:not(.tablet-hint)) .install-app-hint.install
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   width: min(640px, 100%);
   max-height: min(560px, calc(100vh - max(12vh, 56px) - 24px));
+  max-height: min(560px, calc(100dvh - max(12dvh, 56px) - 24px));
   overflow: hidden;
   color: var(--foreground);
   background: var(--panel);
@@ -1946,13 +2064,28 @@ body:has(.install-app-hint-floating:not(.tablet-hint)) .install-app-hint.install
   font-weight: 600;
 }
 
+/* Each version starts with a band across the card, larger than the topics' headings, so it is plain where one ends and
+   the next begins (Stefan, 25.11.2026). */
 .whats-new-version h2 {
-  margin: 0 0 6px;
-  color: #bf6508;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  margin: 0 0 12px;
+  padding: 7px 12px;
+  color: #7c3f02;
+  background: #fbdcb2;
+  border-left: 5px solid #d27f28;
+  border-radius: 8px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.whats-new-version + .whats-new-version,
+.whats-new-earlier-heading + .whats-new-version {
+  margin-top: 22px;
+}
+
+html[data-theme="dark"] .whats-new-version h2 {
+  color: #ffd9a8;
+  background: #4a3119;
+  border-color: #f3a452;
 }
 
 .whats-new-version ul {
@@ -2047,10 +2180,6 @@ html[data-theme="dark"] .whats-new-note a {
   color: #f3a452;
 }
 
-html[data-theme="dark"] .whats-new-version h2 {
-  color: #f3a452;
-}
-
 html[data-theme="dark"] .whats-new-version li span,
 html[data-theme="dark"] .whats-new-close,
 html[data-theme="dark"] .whats-new-earlier,
@@ -2067,6 +2196,65 @@ html[data-theme="dark"] .whats-new-close:hover,
 html[data-theme="dark"] .whats-new-earlier:hover {
   color: #f3ede3;
   background: #3a2c16;
+}
+
+/* An announcement from the author (announcements.json): the whole text, paragraphs and points, read like a letter. */
+.announcement {
+  /* Opened again from the footer, it scrolls up to just below the sticky top bar. */
+  scroll-margin-top: 86px;
+}
+
+.announcement-body p {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.55;
+}
+
+/* A picture above the text, such as a video's preview: the card's width, at most 480 px, round corners. */
+.announcement-image-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 10px;
+}
+
+/* Drawn inside the picture: the card's body scrolls and would cut off a ring outside it. */
+.announcement-image-link:focus-visible {
+  outline: 3px solid #5d4731;
+  outline-offset: -3px;
+}
+
+.announcement-image {
+  display: block;
+  width: 480px;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(60, 40, 20, 0.18);
+}
+
+.announcement-image-link:hover .announcement-image {
+  box-shadow: 0 4px 16px rgba(60, 40, 20, 0.3);
+}
+
+.announcement-body ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 20px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  list-style: disc;
+}
+
+.announcement-body li::marker {
+  color: #bf6508;
+}
+
+html[data-theme="dark"] .announcement-body li::marker {
+  color: #f3a452;
 }
 
 .dashboard-action-tile {
@@ -2343,6 +2531,20 @@ html[data-theme="dark"] .whats-new-earlier:hover {
   transform: translateX(2.5%);
 }
 
+/* A folder whose name starts with an emoji shows that emoji in place of the
+   folder icon (#1932), sized by the card like the icon. */
+.server-folder-preview.folder-emoji-preview {
+  display: grid;
+  place-items: center;
+  container-type: inline-size;
+}
+
+.folder-emoji {
+  font-size: 34cqw;
+  line-height: 1;
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+}
+
 /* The way back is a folder card, but a quieter one: dashed like the others,
    without the nudge the closed folder needs, and its title is two dots. */
 .store-parent-card .server-folder-preview svg {
@@ -2501,7 +2703,10 @@ html[data-theme="dark"] .whats-new-earlier:hover {
   right: 12px;
   z-index: 4;
   display: grid;
-  width: 148px;
+  /* Wide enough for "Open without history" on one line on a card of the usual width, but never
+     wider than the card: at 148px the longer entries wrapped and stood out of line (Discussion #2278). */
+  width: min(216px, calc(100% - 20px));
+  min-width: 148px;
   gap: 3px;
   padding: 5px;
   color: #614931;
@@ -2511,17 +2716,37 @@ html[data-theme="dark"] .whats-new-earlier:hover {
   box-shadow: 0 10px 28px rgba(60, 43, 24, 0.18);
 }
 
+/* At the foot of the window the menu opens upwards and ends just above the button (Discussion #2318). */
+.project-card-menu.opens-up {
+  top: auto;
+  bottom: calc(100% - 8px);
+}
+
 .project-card-menu button {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-height: 36px;
-  padding: 0 10px;
+  padding: 0 8px;
   color: inherit;
   background: transparent;
   border-radius: 5px;
   font-weight: 700;
   text-align: left;
+}
+
+/* A wrapping label squeezed the icon, so the texts no longer started in one line. */
+.project-card-menu button > svg {
+  flex-shrink: 0;
+}
+
+/* The toolbar's history icon takes the toolbar size (34px) instead of 16px and pushed its label
+   to the right (Discussion #2278). Its drawing fills less of its box than the other icons do,
+   so it is drawn larger and takes up the same 16px. */
+.project-card-menu button > .toolbar-vector-art-icon {
+  width: 22px;
+  height: 22px;
+  margin: -3px;
 }
 
 .project-card-menu button:hover,
@@ -2567,8 +2792,14 @@ html[data-theme="dark"] .whats-new-earlier:hover {
 }
 
 .dashboard-confirm-dialog header strong {
+  margin-inline-end: auto;
   color: #48331d;
   font-size: 16px;
+}
+
+.dashboard-confirm-dialog header a,
+.dashboard-confirm-dialog header button {
+  flex-shrink: 0;
 }
 
 .dashboard-confirm-dialog header button {
@@ -2629,14 +2860,16 @@ html[data-theme="dark"] .whats-new-earlier:hover {
 
 .dashboard-confirm-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   padding: 0 18px 18px;
 }
 
 .dashboard-confirm-actions button {
-  height: 38px;
-  padding: 0 16px;
+  min-height: 38px;
+  padding: 7px 16px;
+  line-height: 1.25;
   font-weight: 600;
   border-radius: 6px;
 }
@@ -2645,6 +2878,14 @@ html[data-theme="dark"] .whats-new-earlier:hover {
   color: #6c5640;
   border: 1px solid #dccdbe;
   background: #ffffff;
+}
+
+/* "New folder" at the foot of a move dialog (Discussion #2502), apart from Cancel. */
+.dashboard-confirm-actions button.dashboard-move-new-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline-end: auto;
 }
 
 .dashboard-confirm-delete {
@@ -2662,6 +2903,62 @@ html[data-theme="dark"] .whats-new-earlier:hover {
 .dashboard-confirm-save:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+}
+
+/* A 3MF's colours by height (Discussion #2108), bottom first, under the question whether to cut it into them. */
+.height-colours-swatches {
+  display: flex;
+  gap: 6px;
+  padding: 0 18px 16px;
+}
+
+.height-colours-swatch {
+  width: 28px;
+  height: 18px;
+  border: 1px solid rgba(72, 51, 29, 0.35);
+  border-radius: 4px;
+}
+
+html[data-theme="dark"] .height-colours-swatch {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* The answers are longer in some languages ("In Farben zerschneiden"): the dialog is a little wider, so they fit on one
+   line, and on a narrow screen a button grows to two lines instead of the text running out of it. */
+.height-colours-dialog.dashboard-confirm-dialog {
+  width: min(460px, 100%);
+}
+
+.height-colours-dialog .dashboard-confirm-actions button {
+  height: auto;
+  min-height: 38px;
+  padding: 7px 16px;
+  line-height: 1.25;
+}
+
+/* "Keep empty design?" (Discussion #1669): the question larger and centred,
+   Keep in green beside the red Delete, so the answers tell themselves apart. */
+.empty-project-dialog header {
+  justify-content: center;
+  text-align: center;
+}
+
+.empty-project-dialog header strong {
+  margin-inline-end: 0;
+  font-size: 18px;
+}
+
+.empty-project-dialog p {
+  text-align: center;
+}
+
+.empty-project-dialog .dashboard-confirm-actions {
+  justify-content: center;
+}
+
+.empty-project-dialog .dashboard-confirm-save {
+  border-color: #2e7d32;
+  background: #2e7d32;
 }
 
 .dashboard-rename-dialog > label {
@@ -2689,6 +2986,101 @@ html[data-theme="dark"] .whats-new-earlier:hover {
 .dashboard-rename-dialog input:focus {
   border-color: #b56614;
   box-shadow: 0 0 0 3px rgba(126, 72, 14, 0.14);
+}
+
+/* The description of a design (Discussion #2278): a few lines, so a box that grows downwards. */
+.dashboard-description-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.dashboard-description-dialog textarea {
+  width: 100%;
+  min-height: 160px;
+  padding: 10px 12px;
+  color: #48331d;
+  background: #ffffff;
+  border: 1px solid #c1aa92;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+
+.dashboard-description-dialog textarea:focus {
+  border-color: #b56614;
+  box-shadow: 0 0 0 3px rgba(126, 72, 14, 0.14);
+}
+
+/* The mark in front of the date on a card that has a description; hovering shows the text. */
+.project-card-description-mark {
+  display: inline-flex;
+  margin-right: 4px;
+  vertical-align: -1px;
+  color: #b56614;
+}
+
+.dashboard-description-hint {
+  margin: 6px 0 0;
+  color: #96816a;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* The description beside its card, formatted. It sets its place and its greatest height itself. */
+.design-description-popover {
+  position: fixed;
+  z-index: 60;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid #dccdbe;
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(71, 52, 31, 0.22);
+  text-align: start;
+}
+
+/* One view for each block the empty lines cut the text into; inside one, a line typed is a line. */
+.design-description-popover .markdown-view {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.design-description-popover .markdown-view + .markdown-view {
+  margin-top: 9px;
+}
+
+.design-description-popover .markdown-view :is(p, ul, ol, blockquote, pre, .markdown-table) {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
+.design-description-popover .markdown-view :is(h1, h2, h3, h4, h5, h6) {
+  margin: 4px 0 2px;
+  font-size: 14px;
+}
+
+.design-description-popover .markdown-view h1 {
+  font-size: 15px;
+}
+
+.design-description-popover .markdown-view :is(h1, h2, h3, h4, h5, h6, strong) {
+  font-weight: 700;
+}
+
+.design-description-popover .markdown-view a {
+  text-decoration: underline;
+}
+
+html[data-theme="dark"] .design-description-popover .markdown-view a {
+  color: #f3a452;
+}
+
+html[data-theme="dark"] .dashboard-description-hint {
+  color: #bfae96;
 }
 
 .project-empty {
@@ -2867,6 +3259,7 @@ html[data-theme="dark"] .whats-new-earlier:hover {
 .layerling-editor {
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   min-width: 320px;
   overflow: hidden;
   background: var(--background);
@@ -2895,6 +3288,14 @@ html[data-theme="dark"] .whats-new-earlier:hover {
   background: var(--toolbar-bg);
   border-bottom: 1px solid var(--toolbar-edge);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 2px rgba(72, 53, 32, 0.06);
+}
+
+/* A menu that hangs from the toolbar - a folded group's tools, the visibility menu, the Shapes panel - lies over the
+   status message beside the view cube (#1849): the message (z-index 50) covered the menu just opened, and the pointer
+   on the message keeps it there. The menus' own z-index counts inside the toolbar only, so the toolbar itself rises
+   above the message while one of them is open. The pinned Shapes panel is no menu and stays where it is. */
+.secondary-toolbar:has(.toolbar-section[data-collapsed][data-open], .visibility-dropdown, .shape-menu-dropdown:not(.shape-menu-under-inspector)) {
+  z-index: 51;
 }
 
 .edge-modifier-panel {
@@ -3046,10 +3447,11 @@ html[data-theme="dark"] .whats-new-earlier:hover {
   background: #b9620c;
 }
 
-.edge-modifier-quick-actions button.active {
-  color: #9f5508;
-  background: #fff1e0;
-  border-color: #e08a2c;
+.edge-modifier-quick-actions button.active,
+.edge-modifier-quick-actions button.active:hover:not(:disabled) {
+  color: #5f3000;
+  background: #f6d9ae;
+  border-color: #d97813;
 }
 
 .edge-modifier-quick-actions button:disabled {
@@ -3058,7 +3460,8 @@ html[data-theme="dark"] .whats-new-earlier:hover {
 }
 
 html[data-theme="dark"] .edge-modifier-quick-actions button:hover:not(:disabled),
-html[data-theme="dark"] .edge-modifier-footer button:hover:not(:disabled) {
+html[data-theme="dark"] .edge-modifier-footer button:hover:not(:disabled),
+html[data-theme="dark"] .edge-modifier-field.tool-roles button:hover:not(:disabled) {
   background: #43331f;
   border-color: #7a6450;
 }
@@ -3067,7 +3470,8 @@ html[data-theme="dark"] .edge-modifier-footer .primary:hover:not(:disabled) {
   background: #d98021;
 }
 
-html[data-theme="dark"] .edge-modifier-quick-actions button.active {
+html[data-theme="dark"] .edge-modifier-quick-actions button.active,
+html[data-theme="dark"] .edge-modifier-quick-actions button.active:hover:not(:disabled) {
   color: #f3a452;
   background: #3a2c16;
   border-color: #b9741f;
@@ -3100,6 +3504,100 @@ html[data-theme="dark"] .edge-modifier-quick-actions button.active {
 /* Five hole shapes: three to a row. */
 .hole-pattern-panel .hole-pattern-forms {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* The hole pattern's two jobs as tabs at the top: a pattern of holes, or mounting holes in the corners. */
+.hole-pattern-panel .hole-pattern-modes {
+  margin-top: 10px;
+}
+
+.hole-pattern-panel .hole-pattern-modes .shell-opening-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Mounting holes have their own heading, so they are not taken for a vent pattern. */
+.hole-pattern-mounting-title {
+  display: grid;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent, #d97813);
+  border-radius: 4px;
+  background: rgba(217, 120, 19, 0.08);
+}
+
+.hole-pattern-mounting-title strong {
+  font-size: 12px;
+}
+
+.hole-pattern-mounting-title span {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.hole-pattern-mounting-note {
+  margin: 4px 0 8px;
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+/* A random arrangement's seed with the dice beside it. */
+.hole-pattern-panel .hole-pattern-seed {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  margin-top: 0;
+}
+
+.hole-pattern-seed button {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* The top layer's colour: the label and a swatch on one line. */
+.hole-pattern-layer-color {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hole-pattern-layer-color input[type="color"] {
+  width: 44px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+/* Scale by percent: the model railway gauges, three to a row (nine of them, with OO and 16mm). */
+.model-scale-presets {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.model-scale-presets button {
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+/* On the narrowest screens the longest label (16mm 1:19.05) is a few pixels wider than its button. */
+@media (max-width: 360px) {
+  .model-scale-presets button {
+    padding: 0 2px;
+    font-size: 11px;
+  }
+}
+
+.model-scale-result {
+  margin: 8px 0 0;
+  color: #6d5133;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme="dark"] .model-scale-result {
+  color: #d9c3a8;
 }
 
 /* Paint: fill, circle and lasso side by side. */
@@ -3141,13 +3639,20 @@ html[data-theme="dark"] .edge-modifier-quick-actions button.active {
 }
 
 .paint-eraser.active {
-  color: #9f5508;
-  background: #fff1e0;
-  border-color: #e08a2c;
+  color: #5f3000;
+  background: #f6d9ae;
+  border-color: #d97813;
 }
 
 .paint-panel .paint-count {
   margin-top: 8px;
+}
+
+/* A hint below another hint, a checkbox or the Fill gaps button keeps a little room instead of tucking under it. */
+.paint-panel .cylinder-wrap-hint + .cylinder-wrap-hint,
+.paint-panel .edge-modifier-field + .cylinder-wrap-hint,
+.paint-panel .paint-gaps > .paint-gaps-button + .cylinder-wrap-hint {
+  margin-top: 6px;
 }
 
 /* The shape a lasso of the paint tool is drawing, over the view. */
@@ -3168,10 +3673,47 @@ html[data-theme="dark"] .edge-modifier-quick-actions button.active {
   stroke-linejoin: round;
 }
 
+/* A brush line being drawn: in the paint's colour, as wide as it paints, until it is laid on the body. */
+.paint-brush-overlay line,
+.paint-brush-overlay circle {
+  stroke: currentColor;
+  fill: currentColor;
+  stroke-linecap: round;
+  opacity: 0.75;
+}
+
+/* The magnetic lasso: the line laid along the edges, the way on to the pointer, and the clicks (the first one larger, to close on). */
+.paint-magnet-overlay polyline {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.paint-magnet-overlay polyline.laid {
+  stroke: #d3710c;
+}
+
+.paint-magnet-overlay polyline.ahead {
+  stroke: #d3710c;
+  stroke-dasharray: 5 4;
+  opacity: 0.8;
+}
+
+.paint-magnet-overlay circle {
+  fill: #ffffff;
+  stroke: #d3710c;
+  stroke-width: 2;
+}
+
+.paint-magnet-overlay circle.first {
+  fill: #fff1e0;
+}
+
 .shell-opening-options button.active {
-  color: #9f5508;
-  background: #fff1e0;
-  border-color: #e08a2c;
+  color: #5f3000;
+  background: #f6d9ae;
+  border-color: #d97813;
 }
 
 .shell-opening-options button:disabled {
@@ -3211,6 +3753,21 @@ html[data-theme="dark"] .shell-openings-summary {
 .edge-modifier-field.offset-copy input {
   flex: none;
   margin-top: 2px;
+}
+
+.offset-copy-role {
+  margin-top: -4px;
+  padding-left: 22px;
+}
+
+.shell-opening-options.offset-copy-options {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.shell-opening-options.offset-copy-options button {
+  text-align: left;
+  padding: 6px 10px;
+  line-height: 1.3;
 }
 
 .edge-modifier-history-actions {
@@ -3253,7 +3810,9 @@ html[data-theme="dark"] .shell-openings-summary {
   cursor: not-allowed;
 }
 
-.edge-modifier-history-actions span {
+/* Only the note beside the toggle: the labels inside the buttons keep the button's size and colour,
+   so "Undo an edge feature" no longer looks small and greyed out like a disabled button (#1600). */
+.edge-modifier-history-actions > span {
   color: #7a6851;
   font-size: 10px;
   line-height: 1.35;
@@ -3262,7 +3821,7 @@ html[data-theme="dark"] .shell-openings-summary {
 .edge-modifier-history-list {
   display: grid;
   gap: 5px;
-  max-height: 170px;
+  max-height: 210px;
   overflow: auto;
 }
 
@@ -3322,21 +3881,22 @@ html[data-theme="dark"] .shell-openings-summary {
   gap: 2px;
 }
 
+/* The lines break instead of ending in dots: what was cut off was the size of the feature and how many newer ones go
+   with it, the two things the list is read for. */
 .edge-modifier-history-item strong,
 .edge-modifier-history-item small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
 }
 
 .edge-modifier-history-item strong {
   color: #6d4310;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .edge-modifier-history-item small {
   color: #7a6851;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -3353,13 +3913,46 @@ html[data-theme="dark"] .shell-openings-summary {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 5px;
+  gap: 6px;
+  color: inherit;
+  font-weight: 400;
+}
+
+.edge-modifier-field.tool-roles .tool-role-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.35;
+}
+
+.edge-modifier-field.tool-roles .tool-role-row strong {
+  font-weight: 700;
 }
 
 .edge-modifier-field.tool-roles button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin-top: 2px;
+  min-height: 30px;
+  padding: 0 11px;
+  color: #745e48;
+  background: white;
+  border: 1px solid #d8c8b7;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.edge-modifier-field.tool-roles button:hover:not(:disabled) {
+  background: #f3e7d8;
+  border-color: #c9ae92;
+}
+
+.edge-modifier-field.tool-roles button:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .edge-modifier-field select {
@@ -3370,10 +3963,238 @@ html[data-theme="dark"] .shell-openings-summary {
   border-radius: 6px;
 }
 
+/* A hollowed box, its lid or its insert in the inspector: what belongs together, and the two tools that change it. */
+.box-actions-card {
+  display: grid;
+  gap: 6px;
+  margin: 0 10px 12px;
+  padding: 10px;
+  color: #533d26;
+  background: #fffaf3;
+  border: 1px solid #e3d2bf;
+  border-radius: 10px;
+}
+
+.box-actions-card > strong {
+  font-size: 14px;
+}
+
+.box-actions-card > span {
+  color: #7a6650;
+  font-size: 12px;
+}
+
+.box-actions-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.box-actions-buttons button,
+.tool-next-step button,
+.lid-change-rooms {
+  min-height: 38px;
+  padding: 0 10px;
+  color: #6d4b28;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  background: #ffffff;
+  border: 1px solid #d8c5b1;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.box-actions-buttons button:hover:not(:disabled),
+.tool-next-step button:hover:not(:disabled),
+.lid-change-rooms:hover:not(:disabled) {
+  color: #98540d;
+  background: #f8f4ed;
+  border-color: #d1995e;
+}
+
+.box-actions-buttons button:disabled,
+.tool-next-step button:disabled,
+.lid-change-rooms:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* The step after a tool, above its Cancel and Apply: a button as wide as the panel. */
+.tool-next-step {
+  display: grid;
+  margin: 8px 0 0;
+}
+
+.lid-change-rooms {
+  width: 100%;
+  margin-top: 8px;
+}
+
+/* For a finger: the tools' check boxes and their rows as large as a fingertip. */
+@media (pointer: coarse) {
+  .edge-modifier-field.offset-copy {
+    align-items: center;
+    min-height: 40px;
+  }
+
+  .edge-modifier-field.offset-copy input[type="checkbox"] {
+    width: 22px;
+    height: 22px;
+    margin-top: 0;
+  }
+
+  .box-actions-buttons button,
+  .tool-next-step button,
+  .lid-change-rooms {
+    min-height: 44px;
+  }
+}
+
+/* The lid's live preview (Discussion #2130): its switch and one quiet status line, set off by a thin rule, nothing more. */
+.lid-preview {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #eadfd2;
+}
+
+.lid-preview .edge-modifier-field.offset-copy {
+  margin-top: 0;
+}
+
+.lid-preview-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 16px;
+  margin-top: 2px;
+}
+
+.lid-preview-status:empty {
+  display: none;
+}
+
+/* "Look at it": a quiet text button, the panel's accent colour, no frame. */
+.lid-preview-show {
+  margin-top: 4px;
+  padding: 2px 0;
+  color: #b45f13;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.lid-preview-show:hover {
+  text-decoration: underline;
+}
+
+.lid-preview-show:focus-visible {
+  outline: 2px solid #d1995e;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+html[data-theme="dark"] .lid-preview-show {
+  color: #e0a061;
+}
+
+html[data-theme="dark"] .lid-preview {
+  border-top-color: #3a332b;
+}
+
+/* The lid's labels: the box from above with its compartments numbered, and a line of text for each. */
+.lid-rooms-plan {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+  margin: 6px 0 4px;
+}
+
+.lid-rooms-plan-body {
+  fill: #e9dccb;
+  stroke: #b89c7d;
+  stroke-width: 0.5;
+}
+
+.lid-rooms-plan-room {
+  fill: #fffaf3;
+  stroke: #b89c7d;
+  stroke-width: 0.4;
+}
+
+.lid-rooms-plan text {
+  fill: #533d26;
+  font-weight: 700;
+}
+
+.lid-label-row {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) 1fr;
+  gap: 8px;
+  align-items: center;
+  margin-top: 5px;
+  font-weight: 600;
+}
+
+.lid-label-row input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 31px;
+  padding: 0 7px;
+  color: #533d26;
+  font: inherit;
+  font-weight: 600;
+  background: white;
+  border: 1px solid #c4ad96;
+  border-radius: 6px;
+}
+
+@media (pointer: coarse) {
+  .lid-label-row input {
+    height: 40px;
+  }
+}
+
+/* The text on a lid's sliders or beside its bolts, a short line under its label. */
+.edge-modifier-field.lid-latch-label input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 31px;
+  margin-top: 5px;
+  padding: 0 7px;
+  color: #533d26;
+  font: inherit;
+  font-weight: 600;
+  background: white;
+  border: 1px solid #c4ad96;
+  border-radius: 6px;
+}
+
 .edge-modifier-field select {
   width: 100%;
   margin-top: 5px;
   padding: 0 7px;
+}
+
+/* The magnet pocket's typed measures (and the thread insert's own size): boxes like the selects beside them. */
+.magnet-pocket-panel .edge-modifier-field input[type="text"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 31px;
+  margin-top: 5px;
+  padding: 0 7px;
+  color: #533d26;
+  font: inherit;
+  font-weight: 600;
+  background: white;
+  border: 1px solid #c4ad96;
+  border-radius: 6px;
 }
 
 .edge-modifier-check {
@@ -3386,6 +4207,13 @@ html[data-theme="dark"] .shell-openings-summary {
 
 .edge-modifier-check input {
   accent-color: #d07313;
+}
+
+/* The Split window's see-through tick: the div round it has the gap, the label needs the row (Discussion #2653). */
+.split-see-through {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* The cable channel's two ends: a label and a button to click on the body, or the hint that a click is awaited. */
@@ -3468,6 +4296,20 @@ html[data-theme="dark"] .cable-channel-status.warning {
   color: #ff8a80;
 }
 
+/* "Read more" behind a message the guide's FAQ answers: in the message's own colour, so it sits in an error box, the
+   status line and the start page alike. */
+.notice-help-link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.editor-status-help {
+  flex: none;
+  margin: 0 2px 0 6px;
+}
+
 .edge-modifier-error {
   margin-top: 12px;
   padding: 8px 9px;
@@ -3521,6 +4363,7 @@ html[data-theme="dark"] .cable-channel-status.warning {
   z-index: 46;
   width: min(340px, calc(100vw - 28px));
   max-height: calc(100vh - var(--editor-toolbar-height) - 28px);
+  max-height: calc(100dvh - var(--editor-toolbar-height) - 28px);
   padding: 14px;
   overflow-y: auto;
   color: #584027;
@@ -3649,8 +4492,9 @@ html[data-theme="dark"] .cable-channel-status.warning {
   border-color: #b35f07;
 }
 
-/* Four kinds of connector, two to a row, so "Schwalbenschwanz" and the like fit (Discussion #832). */
-.split-connector-control > div {
+/* Four kinds of connector, two to a row, so "Schwalbenschwanz" and the like fit (Discussion #832); Split and Stretch side by side. */
+.split-connector-control > div,
+.split-mode-control > div {
   grid-template-columns: repeat(2, 1fr);
 }
 
@@ -3688,14 +4532,18 @@ html[data-theme="dark"] .cable-channel-status.warning {
 }
 
 .split-position-pick {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-left: 2px;
-  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
   color: #6d5133;
   background: #fbf8f4;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
   border: 1px solid #d8c8b7;
   border-radius: 6px;
   cursor: pointer;
@@ -3710,6 +4558,12 @@ html[data-theme="dark"] .cable-channel-status.warning {
 .split-position-pick:disabled {
   cursor: default;
   opacity: 0.5;
+}
+
+/* Stretch's Flip direction (Discussion #2428) and Split's Swap sides (Discussion #2560) stand in the panel itself, not in the position's grid: they keep the panel's gap. */
+.split-stretch-flip,
+.split-swap-sides {
+  margin-top: 12px;
 }
 
 .split-position-control > input[type="range"] {
@@ -4127,8 +4981,7 @@ html[data-theme="dark"] .toolbar-ribbon-pin:hover {
   color: inherit;
 }
 
-.toolbar-title-help .action-icon-button:hover,
-.toolbar-title-help .action-icon-button.active {
+.toolbar-title-help .action-icon-button:hover {
   color: var(--group-color);
 }
 
@@ -4136,9 +4989,34 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button {
   color: #e3d3c0;
 }
 
-html[data-theme="dark"] .toolbar-title-help .action-icon-button:hover,
-html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
+html[data-theme="dark"] .toolbar-title-help .action-icon-button:hover {
   color: #f7f2ea;
+}
+
+/* Interactive Help, while it is on: its circle is filled orange with the question mark light in it. Only a change of
+   colour of the question mark looked like the other help buttons, and it was taken for off (Discussion #1640). The
+   circle itself is filled, not the button: the button is wider than the icon, and a filled button stood square and
+   to one side of the round icon. */
+.toolbar-title-help .action-icon-button.active,
+.toolbar-title-help .action-icon-button.active:hover {
+  color: #d07415;
+}
+
+.toolbar-title-help .action-icon-button.active svg circle {
+  fill: currentColor;
+}
+
+.toolbar-title-help .action-icon-button.active svg path {
+  stroke: #fff;
+}
+
+html[data-theme="dark"] .toolbar-title-help .action-icon-button.active,
+html[data-theme="dark"] .toolbar-title-help .action-icon-button.active:hover {
+  color: #f29a45;
+}
+
+html[data-theme="dark"] .toolbar-title-help .action-icon-button.active svg path {
+  stroke: #2a2017;
 }
 
 /* On a narrow window - a tablet held upright - the name of the design needs the room: the colour scheme keeps its
@@ -4202,6 +5080,10 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
   display: flex;
   min-width: 88px;
   height: var(--editor-toolbar-tools-height);
+  /* A group is never narrower than its tools. Where the bar does not wrap (wider than 1737 px, e.g. in focus mode) the
+     browser squeezed Visibility, Combine or Edges & walls below their buttons, Visibility's first button spilled over
+     Shapes, and the folding measured the squeezed widths, so it saw no need to fold (Stefan, 21.11.2026). */
+  flex-shrink: 0;
   flex-direction: column;
   justify-content: flex-start;
   border-right: 0;
@@ -4219,7 +5101,11 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
 .toolbar-section[data-group="shapes"] { --group-color: var(--group-shapes); }
 .toolbar-section[data-group="visibility"] { --group-color: var(--group-visibility); }
 .toolbar-section[data-group="combine"] { --group-color: var(--group-combine); }
-.toolbar-section[data-group="modify"] { --group-color: var(--group-modify); }
+/* Modify's four groups (#1551) keep its colour: they belong together. */
+.toolbar-section[data-group="mirrorPattern"],
+.toolbar-section[data-group="splitShape"],
+.toolbar-section[data-group="edgesWalls"],
+.toolbar-section[data-group="surface"] { --group-color: var(--group-modify); }
 .toolbar-section[data-group="arrange"] { --group-color: var(--group-arrange); }
 .toolbar-section[data-group="manage"] { --group-color: var(--group-manage); }
 .toolbar-section[data-group="help"] { --group-color: var(--group-help); }
@@ -4340,70 +5226,11 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
   height: calc(var(--editor-toolbar-tools-height) - 24px);
   align-items: center;
   justify-content: center;
-  padding: 0 3px 1px;
-}
-
-.toolbar-section-tools {
   margin: 0 5px 6px;
   padding: 0 4px;
   background: color-mix(in srgb, var(--group-color) 7%, var(--toolbar-tile));
   border: 2px solid var(--group-color);
   border-radius: 11px;
-}
-
-/* "Modify" is cut into named sections (MODIFY_SECTIONS, Stefan 31.10.2026): a fine line in the group's colour between
-   them, and each section's name in the label row above it instead of the group's, which stays on the folded button. */
-.toolbar-subgroup {
-  position: relative;
-  display: flex;
-  align-self: stretch;
-  align-items: center;
-}
-
-.toolbar-subgroup + .toolbar-subgroup {
-  margin-left: 4px;
-  padding-left: 5px;
-}
-
-.toolbar-subgroup + .toolbar-subgroup::before {
-  position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: 0;
-  width: 1px;
-  content: "";
-  background: color-mix(in srgb, var(--group-color) 55%, transparent);
-}
-
-.toolbar-subgroup-label {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 50%;
-  color: var(--group-color);
-  font-family: Arial, Helvetica, sans-serif;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-  text-transform: uppercase;
-  white-space: nowrap;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.86);
-  transform: translateX(-50%);
-  pointer-events: none;
-  user-select: none;
-}
-
-.toolbar-section:not([data-collapsed]):has(.toolbar-subgroup-label) > .toolbar-section-label {
-  visibility: hidden;
-}
-
-/* Opened from the folded button, the tools hang below it: the section names go inside, above their tools. */
-.toolbar-section[data-collapsed][data-open] > .toolbar-section-tools:not(.toolbar-collapse-box):has(.toolbar-subgroup) {
-  padding-top: 18px;
-}
-
-.toolbar-section[data-collapsed][data-open] .toolbar-subgroup-label {
-  bottom: auto;
-  top: -16px;
 }
 
 /* A group the window has no room for folds into one button under its name (useToolbarCollapse, Stefan 29.10.2026):
@@ -4787,6 +5614,13 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
   min-width: 82px;
 }
 
+/* Shapes taken out of the ribbon (#1550): the section stays, without width, so its panel still opens from the command
+   search at the spot where the group would stand. */
+.toolbar-shapes-section.out-of-ribbon {
+  min-width: 0;
+  width: 0;
+}
+
 .shape-menu-trigger {
   position: relative;
   display: grid;
@@ -4837,6 +5671,18 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
   transform: translateX(-50%) scaleY(-1);
 }
 
+/* The tab's hit area: resting the mouse on it opens the shapes panel, as on a folded group (#1722). A little larger than
+   the chevron, so it is easy to meet, and above it, so the chevron itself stays a drawing only. */
+.shape-menu-tab {
+  position: absolute;
+  z-index: 2;
+  bottom: -13px;
+  left: 50%;
+  width: 26px;
+  height: 13px;
+  transform: translateX(-50%);
+}
+
 .shape-menu-dropdown {
   position: absolute;
   top: var(--editor-toolbar-tools-height);
@@ -4845,6 +5691,7 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
   /* Mehrspaltig, damit alle Formen ohne Rollen zu sehen sind. */
   width: min(672px, calc(100vw - 32px));
   max-height: min(650px, calc(100vh - 92px));
+  max-height: min(650px, calc(100dvh - 92px));
   overflow: hidden;
   color: #573f25;
   background: rgba(253, 252, 250, 0.98);
@@ -4867,6 +5714,7 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
 .shape-menu-list {
   display: grid;
   max-height: min(608px, calc(100vh - 136px));
+  max-height: min(608px, calc(100dvh - 136px));
   grid-template-columns: repeat(auto-fill, minmax(206px, 1fr));
   align-content: start;
   gap: 4px;
@@ -4968,6 +5816,28 @@ html[data-theme="dark"] .toolbar-title-help .action-icon-button.active {
   pointer-events: none;
 }
 
+/* A building part's tile stands for its whole style: the number of parts in it sits on the picture's corner
+   (Issue #2510), so the nine tiles do not read as nine parts. Inside the picture it stays with "icons only" too. */
+.shape-menu-item .shape-menu-thumb .shape-menu-count {
+  position: absolute;
+  inset-inline-end: -4px;
+  bottom: -2px;
+  z-index: 1;
+  min-width: 18px;
+  max-width: none;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: #b45a0c;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  white-space: nowrap;
+  box-shadow: 0 0 0 1.5px var(--panel, #fff);
+}
+
 /* The setting "Shapes in colour" (lib/shapeColors.ts): off leaves the grey pictures. */
 html[data-shape-colors="off"] .shape-menu-item .shape-menu-thumb::after {
   display: none;
@@ -4977,6 +5847,7 @@ html[data-shape-colors="off"] .shape-menu-item .shape-menu-thumb::after {
    menu body, so the library list itself no longer scrolls on its own there. */
 .shape-menu-body {
   max-height: min(608px, calc(100vh - 136px));
+  max-height: min(608px, calc(100dvh - 136px));
   overflow-y: auto;
 }
 
@@ -5000,6 +5871,7 @@ html[data-shape-colors="off"] .shape-menu-item .shape-menu-thumb::after {
   top: calc(var(--editor-toolbar-tools-height) / var(--toolbar-scale));
   width: min(var(--shape-menu-width), calc((100vw - 32px) / var(--toolbar-scale)));
   max-height: min(650px, calc((100vh - 92px) / var(--toolbar-scale)));
+  max-height: min(650px, calc((100dvh - 92px) / var(--toolbar-scale)));
 }
 
 html[data-toolbar-size="small"] .shape-menu-dropdown:not(.sketch-shape-menu-dropdown) {
@@ -5007,7 +5879,7 @@ html[data-toolbar-size="small"] .shape-menu-dropdown:not(.sketch-shape-menu-drop
 }
 
 html[data-toolbar-size="large"] .shape-menu-dropdown:not(.sketch-shape-menu-dropdown),
-html[data-simple-mode="on"]:not([data-toolbar-size]) .shape-menu-dropdown:not(.sketch-shape-menu-dropdown) {
+html[data-simple-mode="on"]:not([data-toolbar-size], [data-simple-mode-enlarge="off"]) .shape-menu-dropdown:not(.sketch-shape-menu-dropdown) {
   --shape-menu-columns: 3;
 }
 
@@ -5018,6 +5890,7 @@ html[data-simple-mode="on"]:not([data-toolbar-size]) .shape-menu-dropdown:not(.s
 .shape-menu-dropdown:not(.sketch-shape-menu-dropdown) .shape-menu-list,
 .shape-menu-dropdown:not(.sketch-shape-menu-dropdown) .shape-menu-body {
   max-height: min(608px, calc((100vh - 136px) / var(--toolbar-scale)));
+  max-height: min(608px, calc((100dvh - 136px) / var(--toolbar-scale)));
 }
 
 .shape-menu-dropdown:not(.sketch-shape-menu-dropdown) .shape-menu-body .shape-menu-list {
@@ -5313,6 +6186,7 @@ html[data-simple-mode="on"]:not([data-toolbar-size]) .shape-menu-dropdown:not(.s
   /* One column that never grows past the window: a long file name in the footer made it as wide as the name (#563). */
   grid-template-columns: minmax(0, 1fr);
   max-height: calc(100vh - var(--editor-toolbar-height) - var(--editor-footer-height) - 96px);
+  max-height: calc(100dvh - var(--editor-toolbar-height) - var(--editor-footer-height) - 96px);
   overflow-y: auto;
   background: #fcfaf6;
 }
@@ -5891,6 +6765,33 @@ html[data-simple-mode="on"]:not([data-toolbar-size]) .shape-menu-dropdown:not(.s
   text-align: left;
 }
 
+.top-action-body a.open-lyl-project-button {
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #ebe1cf;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.top-action-body a.open-lyl-project-button:hover {
+  background: #f9f6f1;
+}
+
+.top-action-body .open-lyl-project-button.import-external-link strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.top-action-body .open-lyl-project-button .import-external-link-icon {
+  width: 13px;
+  height: 13px;
+  color: #8e7a66;
+  flex-shrink: 0;
+}
+
 .open-lyl-project-button > span:last-child {
   display: grid;
   gap: 3px;
@@ -6030,6 +6931,37 @@ html[data-simple-mode="on"]:not([data-toolbar-size]) .shape-menu-dropdown:not(.s
   accent-color: #b3680f;
 }
 
+/* The colour of imported bodies (#2079): a swatch, and a small arrow back to the usual blue. */
+.import-option.import-color-option,
+.import-option.import-color-option label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.import-option.import-color-option input {
+  width: 32px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #d8c4a5;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.import-option.import-color-option button {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
 /* The width an SVG or a picture comes in at (#448): a number field, not a tick box. */
 .import-option.import-width-option input {
   width: 6.5em;
@@ -6043,9 +6975,63 @@ html[data-simple-mode="on"]:not([data-toolbar-size]) .shape-menu-dropdown:not(.s
   font-weight: 600;
 }
 
+/* Under it: the number as the height, and kept for the imports that follow (Discussion #2121). Two ticks side by side. */
+.import-option.import-size-switches {
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: -4px;
+}
+
+.import-option.import-size-switches label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
 html[data-theme="dark"] .import-option.import-width-option input {
   border-color: #5a4a36;
   background: #2a241c;
+}
+
+/* The drawing's title block (forum, Lofo): number, revision and who drew it, under the 2D file format. */
+.export-drawing-info {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.export-drawing-info label {
+  display: contents;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.export-drawing-info input {
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #d8c4a5;
+  border-radius: 6px;
+  background: #fffaf1;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+html[data-theme="dark"] .export-drawing-info input {
+  border-color: #5a4a36;
+  background: #2a241c;
+}
+
+.export-drawing-info-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.8;
 }
 
 html[data-theme="dark"] .import-option {
@@ -6181,6 +7167,18 @@ html[data-theme="dark"] .visibility-hidden-badge {
   border-color: #2a2118;
 }
 
+/* The same number on the notes' eye in the camera bar while the notes are hidden (#2134). It is part of the button:
+   a click on it shows the notes again. */
+.note-visibility-button {
+  position: relative;
+}
+
+.visibility-hidden-badge.note-hidden-badge {
+  top: -4px;
+  right: -4px;
+  pointer-events: none;
+}
+
 .editor-status-close {
   display: grid;
   flex: none;
@@ -6249,6 +7247,7 @@ html[data-theme="dark"] .visibility-hidden-badge {
   flex: 1;
   min-width: 0;
   height: calc(100vh - var(--editor-toolbar-height) - var(--editor-footer-height));
+  height: calc(100dvh - var(--editor-toolbar-height) - var(--editor-footer-height));
   overflow: hidden;
   background: var(--background);
   /* Fuer die Kameraleiste: Sie richtet sich nach der Hoehe dieser Flaeche,
@@ -6281,13 +7280,15 @@ html[data-theme="dark"] .visibility-hidden-badge {
   flex: 1;
   min-width: 0;
   height: calc(100vh - var(--editor-toolbar-height) - var(--editor-footer-height));
+  height: calc(100dvh - var(--editor-toolbar-height) - var(--editor-footer-height));
   overflow: hidden;
   background: var(--sketch-bg, #fcfbf8);
 }
 
+/* Below the title row in its usual spot (10 px gap, the row's 38 px and 8 px), which would cover its menus. */
 .sketch-mode-badge {
   position: absolute;
-  top: 8px;
+  top: 56px;
   left: 50%;
   z-index: 9;
   padding: 4px 10px;
@@ -6303,6 +7304,11 @@ html[data-theme="dark"] .visibility-hidden-badge {
 
 /* The badge picks what the sketch becomes (#655). */
 .sketch-mode-badge.switchable {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  width: max-content;
+  max-width: calc(100% - 16px);
   padding: 0;
   pointer-events: auto;
 }
@@ -6318,9 +7324,32 @@ html[data-theme="dark"] .visibility-hidden-badge {
   appearance: none;
 }
 
-.sketch-mode-badge.switchable select:focus-visible {
+.sketch-mode-badge.switchable :is(select, input):focus-visible {
   outline: 2px solid #ffffff;
   outline-offset: 1px;
+}
+
+.sketch-sweep-end-size {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.sketch-sweep-end-size input {
+  width: 4.5em;
+  padding: 1px 4px;
+  color: #1f2a24;
+  background: #ffffff;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  text-align: right;
+}
+
+.sketch-sweep-end-size input[aria-invalid="true"] {
+  color: #b3261e;
 }
 
 .sketch-mode-badge.switchable option {
@@ -6742,6 +7771,13 @@ html[data-theme="dark"] .sketch-shape-options .unit {
   vector-effect: non-scaling-stroke;
 }
 
+/* The stretch to a Bezier point being dragged out (#2286): solid like a finished line, a little stronger. */
+.sketch-preview-curve {
+  stroke: #603c17;
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
 .sketch-preview-line {
   stroke: #ce7416;
   stroke-width: 2;
@@ -6754,6 +7790,22 @@ html[data-theme="dark"] .sketch-shape-options .unit {
   fill: none;
   stroke: #079bc6;
   stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Where an outline is open, after Finish refused it. */
+.sketch-open-end {
+  fill: rgba(214, 48, 49, 0.18);
+  stroke: #d63031;
+  stroke-width: 2.5;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The point drawn or dragged is level with another one, or straight above or below it. */
+.sketch-align-guide {
+  stroke: #079bc6;
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
   vector-effect: non-scaling-stroke;
 }
 
@@ -6798,7 +7850,7 @@ html[data-theme="dark"] .sketch-shape-options .unit {
   fill: #f08036;
 }
 
-.sketch-points circle {
+.sketch-points [data-sketch-entity="point"] {
   fill: #ffffff;
   stroke: #5c3914;
   stroke-width: 1.4;
@@ -6806,13 +7858,13 @@ html[data-theme="dark"] .sketch-shape-options .unit {
   cursor: pointer;
 }
 
-.sketch-points circle:hover,
-.sketch-points circle.active {
+.sketch-points [data-sketch-entity="point"]:hover,
+.sketch-points [data-sketch-entity="point"].active {
   fill: #ea943a;
   stroke: #985108;
 }
 
-.sketch-points circle.selected {
+.sketch-points [data-sketch-entity="point"].selected {
   fill: #ffb24b;
   stroke: #9d4d00;
   stroke-width: 2;
@@ -7000,9 +8052,9 @@ html[data-theme="dark"] .sketch-shape-options .unit {
 }
 
 .sketch-point-actions button.active {
-  color: #8e5112;
-  background: #f7f2ea;
-  border-color: #e4c7a9;
+  color: #5f3000;
+  background: #f6d9ae;
+  border-color: #d97813;
 }
 
 .sketch-point-divider {
@@ -7185,7 +8237,6 @@ html[data-theme="dark"] .sketch-shape-options .unit {
   color: #321d07;
   background: rgba(247, 235, 223, 0.82);
   border-color: rgba(207, 182, 155, 0.7);
-  transform: translateX(1px);
 }
 
 .camera-controls button:focus-visible {
@@ -7195,6 +8246,34 @@ html[data-theme="dark"] .sketch-shape-options .unit {
 
 .camera-controls.collapsed {
   border-radius: 17px;
+}
+
+/* A folded bar says which one it is (Discussion #2073). */
+.camera-controls.collapsed > .camera-controls-handle > .camera-controls-toggle {
+  width: auto;
+  min-width: calc(44px * var(--toolbar-scale));
+  height: auto;
+  padding: 4px 6px;
+}
+
+.camera-controls-name {
+  max-width: 96px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* The measuring tools' own bar stands beside the view bar, clear of its two columns, until it is moved. Its one group
+   always fits below each other. */
+.workplane-stage > .camera-controls.measure-bar {
+  display: flex;
+  left: calc(30px + 96px * var(--toolbar-scale));
+}
+
+.workplane-stage > .camera-controls.measure-bar > .camera-group {
+  display: flex;
 }
 
 .camera-controls button.active,
@@ -7342,6 +8421,7 @@ html[data-theme="dark"] .panel-grip:hover {
   bottom: 0;
   left: calc(100% + 10px);
   max-height: calc(100vh - 150px);
+  max-height: calc(100dvh - 150px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -7510,8 +8590,8 @@ html[data-theme="dark"] .panel-grip:hover {
 }
 
 .camera-controls .section-tool-popover .section-axis-btn.active {
-  background: #ffffff;
-  color: #d27009;
+  background: #f6d9ae;
+  color: #5f3000;
   box-shadow: 0 1px 3px rgba(84, 59, 32, 0.15);
 }
 
@@ -7536,9 +8616,9 @@ html[data-theme="dark"] .panel-grip:hover {
 }
 
 .camera-controls .section-tool-popover .section-flip-btn.active {
-  background: #fff3e6;
-  border-color: #f0a256;
-  color: #d27009;
+  background: #f6d9ae;
+  border-color: #d97813;
+  color: #5f3000;
 }
 
 .section-popover-slider-row {
@@ -7683,6 +8763,20 @@ html[data-theme="dark"] .panel-grip:hover {
 .camera-controls .section-tool-popover .section-action-btn:hover {
   background: #f2ede6;
   color: #2b1f14;
+}
+
+/* Top and Bottom next to the position (#2123). */
+.section-end-buttons {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.camera-controls .section-tool-popover .section-end-btn {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
 }
 
 .inspector-bundle-note {
@@ -7931,6 +9025,21 @@ html[data-theme="dark"] .inspector-bundle-note {
   max-height: none;
 }
 
+.print-check-export {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: #867360;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.print-check-export > span {
+  flex: 1;
+}
+
 .print-check-row {
   display: flex;
   align-items: flex-start;
@@ -8087,6 +9196,20 @@ html[data-theme="dark"] .inspector-bundle-note {
   stroke-width: 1.5;
 }
 
+.section-measure-across-line {
+  stroke: #c86a12;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  opacity: 0.6;
+}
+
+.section-measure-across {
+  fill: rgba(255, 255, 255, 0.75);
+  stroke: #c86a12;
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
 .section-measure-hover.center,
 .section-measure-hover.opposite {
   fill: rgba(200, 106, 18, 0.22);
@@ -8169,6 +9292,43 @@ html[data-theme="dark"] .inspector-bundle-note {
 .section-checkbox-label input[type="checkbox"] {
   cursor: pointer;
   accent-color: #d27009;
+}
+
+/* The view bar's detail level: the section view's panel, with a slider and the switches. */
+.detail-control-group {
+  position: relative;
+}
+
+.camera-controls > .camera-group > .detail-control-group {
+  display: grid;
+}
+
+.detail-popover {
+  width: 250px;
+}
+
+.detail-level-name {
+  font-size: 14px;
+}
+
+.detail-popover .section-slider {
+  flex: none;
+  width: 100%;
+}
+
+.detail-items {
+  display: grid;
+  gap: 8px;
+}
+
+.detail-items .section-checkbox-label {
+  font-size: 12.5px;
+}
+
+.detail-hint {
+  font-size: 11.5px;
+  line-height: 1.4;
+  opacity: 0.75;
 }
 
 .workplane-wrap {
@@ -8325,6 +9485,14 @@ html[data-theme="dark"] .touch-multi-select {
   border-style: dashed;
 }
 
+/* How far the split plane's arrow has been dragged, beside the pointer (Discussion #2282). */
+.dimension-label.split-drag-readout {
+  transform: translate(16px, calc(-100% - 12px));
+  pointer-events: none;
+  cursor: default;
+  white-space: nowrap;
+}
+
 .move-dimension-overlay {
   position: absolute;
   inset: 0;
@@ -8430,7 +9598,8 @@ html[data-theme="dark"] .touch-multi-select {
   filter: drop-shadow(0 0 4px rgba(129, 67, 0, 0.4));
 }
 
-/* An arm's end, dragged to make the arm longer or shorter (Discussion #1469): smaller than the corner's handle. */
+/* An arm's end, dragged to make the arm longer or shorter (Discussion #1469): smaller than the corner's handle.
+   The pointer follows the arm's direction on the screen (cornerRulerArmCursor, Discussion #1743); ew-resize is the fallback. */
 .corner-ruler-end-handle {
   fill: #ffffff;
   stroke: #b66108;
@@ -8445,16 +9614,39 @@ html[data-theme="dark"] .touch-multi-select {
   filter: drop-shadow(0 0 4px rgba(129, 67, 0, 0.4));
 }
 
+/* The numbers sit on a small plate of their own, so grid lines behind them do not cut through
+   the digits at any zoom (Discussion #1704: 10 px plain text on a 1/8" grid was unreadable). */
 .corner-ruler-tick-label {
   position: absolute;
   z-index: 2;
-  color: #5a3917;
-  font-size: 10px;
-  font-weight: 600;
+  padding: 2px 4px;
+  color: #4a2e12;
+  background: rgba(255, 255, 255, 0.88);
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px rgba(90, 57, 23, 0.18);
+  font-size: 12px;
+  font-weight: 700;
   line-height: 1;
   text-align: center;
+  white-space: nowrap;
   pointer-events: none;
   transform: translate(-50%, -50%);
+}
+
+/* Dark and graphite: the dark brown of the square vanished on the dark grid (Discussion #1686). The arms take
+   the orange of the tape measure, the ticks a light tan, the numbers a light tone with a dark edge. */
+html[data-theme="dark"] .corner-ruler-arm {
+  stroke: #f2a65a;
+}
+
+html[data-theme="dark"] .corner-ruler-tick {
+  stroke: #d9b48a;
+}
+
+html[data-theme="dark"] .corner-ruler-tick-label {
+  color: #f6dfc2;
+  background: rgba(24, 20, 16, 0.86);
+  box-shadow: 0 0 0 1px rgba(242, 166, 90, 0.35);
 }
 
 .corner-ruler-delete {
@@ -8554,15 +9746,46 @@ html[data-theme="dark"] .touch-multi-select {
 /* The ruler's lines stay in view over bodies (the eye is open) or hide behind them. */
 .corner-ruler-occlude-toggle,
 .corner-ruler-selected-toggle,
-.corner-ruler-plate-toggle {
+.corner-ruler-plate-toggle,
+.corner-ruler-arms-toggle {
   color: #6b5b46;
   background: rgba(255, 255, 255, 0.96);
   border-color: rgba(182, 97, 8, 0.45);
 }
 
 .corner-ruler-occlude-toggle.active,
-.corner-ruler-selected-toggle.active {
+.corner-ruler-selected-toggle.active,
+.corner-ruler-arms-toggle.active {
   color: #b66108;
+}
+
+/* The switch of one arm (Discussion #1649): its axis letter, filled in the axis colour while the arm is shown. */
+.corner-ruler-arm-toggle {
+  --corner-ruler-arm-axis: #6b5b46;
+  width: 18px;
+  height: 18px;
+  color: var(--corner-ruler-arm-axis);
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px dashed var(--corner-ruler-arm-axis);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.corner-ruler-arm-toggle.axis-x { --corner-ruler-arm-axis: #d6363c; }
+.corner-ruler-arm-toggle.axis-y { --corner-ruler-arm-axis: #2f9a4b; }
+.corner-ruler-arm-toggle.axis-z { --corner-ruler-arm-axis: #2f6fe0; }
+
+.corner-ruler-arm-toggle.active,
+.corner-ruler-arm-toggle.active:hover {
+  color: #ffffff;
+  background: var(--corner-ruler-arm-axis);
+  border-style: solid;
+}
+
+/* The last arm shown cannot be switched off. */
+.corner-ruler-arm-toggle:disabled {
+  cursor: default;
 }
 
 .corner-ruler-tick-label.hidden,
@@ -8608,31 +9831,47 @@ html[data-theme="dark"] .touch-multi-select {
   background: #ffffff;
 }
 
-[data-theme="dark"] .corner-ruler-mode-toggle {
+html[data-theme="dark"] .corner-ruler-mode-toggle {
   color: #81c784;
   background: rgba(30, 40, 30, 0.95);
   border-color: rgba(76, 175, 80, 0.5);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
 }
 
-[data-theme="dark"] .corner-ruler-mode-toggle:hover {
+html[data-theme="dark"] .corner-ruler-mode-toggle:hover {
   background: rgba(46, 125, 50, 0.35);
   border-color: #81c784;
 }
 
-[data-theme="dark"] .ruler-coordinate-badge {
+html[data-theme="dark"] .corner-ruler-arm-toggle.axis-x { --corner-ruler-arm-axis: #ff6b70; }
+html[data-theme="dark"] .corner-ruler-arm-toggle.axis-y { --corner-ruler-arm-axis: #5fd47c; }
+html[data-theme="dark"] .corner-ruler-arm-toggle.axis-z { --corner-ruler-arm-axis: #6aa0ff; }
+
+html[data-theme="dark"] .corner-ruler-arm-toggle {
+  color: var(--corner-ruler-arm-axis);
+  border-color: var(--corner-ruler-arm-axis);
+}
+
+html[data-theme="dark"] .corner-ruler-arm-toggle.active,
+html[data-theme="dark"] .corner-ruler-arm-toggle.active:hover {
+  color: #14110e;
+  background: var(--corner-ruler-arm-axis);
+  border-color: var(--corner-ruler-arm-axis);
+}
+
+html[data-theme="dark"] .ruler-coordinate-badge {
   color: #a5d6a7;
   background: rgba(24, 32, 24, 0.95);
   border-color: #66bb6a;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
-[data-theme="dark"] .ruler-coordinate-badge:hover {
+html[data-theme="dark"] .ruler-coordinate-badge:hover {
   background: rgba(46, 125, 50, 0.4);
   border-color: #a5d6a7;
 }
 
-[data-theme="dark"] .dimension-input.ruler-coordinate-input {
+html[data-theme="dark"] .dimension-input.ruler-coordinate-input {
   color: #a5d6a7;
   border-color: #66bb6a;
   background: #1e281e;
@@ -8732,6 +9971,7 @@ html[data-theme="dark"] .touch-multi-select {
 
 .transform-overlay.hide-selection-chrome .transform-guides,
 .transform-overlay.hide-selection-chrome .dimension-label,
+.transform-overlay.hide-selection-chrome .dimension-pin,
 .transform-overlay.hide-selection-chrome .transform-handle,
 .transform-overlay.hide-selection-chrome .rotate-handle,
 .transform-overlay.hide-selection-chrome .slide-handle {
@@ -8826,6 +10066,48 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
 /* With Alt held the dots are squares, like the size handles: they stretch the parts instead of moving them (#998). */
 .align-overlay.size-mode .align-dot {
   border-radius: 2px;
+}
+
+/* With Ctrl held the side dots show a ring with a dot in the middle: middle of each moving part onto that side (#2659). */
+.align-overlay.middle-mode .align-dot:not(.target-center) {
+  width: 16px;
+  height: 16px;
+  background: #fcfbf8;
+  border: 2px solid var(--align-axis-color, #312519);
+}
+
+.align-overlay.middle-mode .align-dot:not(.target-center)::after {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--align-axis-color, #312519);
+  transform: translate(-50%, -50%);
+  content: "";
+}
+
+.align-overlay.middle-mode .align-dot:not(.target-center):hover:not(:disabled),
+.align-overlay.middle-mode .align-dot:not(.target-center):focus-visible:not(:disabled) {
+  background: #fcfbf8;
+  border-color: #e17709;
+}
+
+.align-overlay.middle-mode .align-dot:not(.target-center):hover:not(:disabled)::after,
+.align-overlay.middle-mode .align-dot:not(.target-center):focus-visible:not(:disabled)::after {
+  background: #e17709;
+}
+
+.align-overlay.middle-mode .align-dot:not(.target-center).disabled,
+.align-overlay.middle-mode .align-dot:not(.target-center):disabled {
+  background: #fcfbf8;
+  border-color: #b0a498;
+}
+
+.align-overlay.middle-mode .align-dot:not(.target-center).disabled::after,
+.align-overlay.middle-mode .align-dot:not(.target-center):disabled::after {
+  background: #b0a498;
 }
 
 /* Equal gaps: a pill beside the middle dot of each line, turned along it; with Alt it asks for a gap (dashed). */
@@ -8999,6 +10281,17 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
   color: #e17709;
   outline: none;
 }
+
+/* Each pair of arrows and its guide in the colour of its axis, as the align dots and the workplane's axes: seen at a
+   slant, up/down and front/back otherwise look alike (Discussion #2679). The hover stays orange. */
+.mirror-handle.axis-x, .mirror-guides line.axis-x { --mirror-axis-color: #d6363c; }
+.mirror-handle.axis-y, .mirror-guides line.axis-y { --mirror-axis-color: #2f6fe0; }
+.mirror-handle.axis-z, .mirror-guides line.axis-z { --mirror-axis-color: #2f9a4b; }
+html[data-theme="dark"] .mirror-handle.axis-x, html[data-theme="dark"] .mirror-guides line.axis-x { --mirror-axis-color: #ff6b70; }
+html[data-theme="dark"] .mirror-handle.axis-y, html[data-theme="dark"] .mirror-guides line.axis-y { --mirror-axis-color: #6aa0ff; }
+html[data-theme="dark"] .mirror-handle.axis-z, html[data-theme="dark"] .mirror-guides line.axis-z { --mirror-axis-color: #5fd47c; }
+.mirror-handle[class*="axis-"]:not(:hover):not(:focus-visible) { color: var(--mirror-axis-color); }
+.mirror-guides line[class*="axis-"] { stroke: var(--mirror-axis-color); stroke-opacity: 0.8; }
 
 .dimension-mark .dimension-extension,
 .dimension-mark .dimension-line {
@@ -9236,6 +10529,12 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
     inset: -15px;
     content: "";
   }
+
+  /* Two rotate arrows side by side: neither zone reaches into the other's (#2020). */
+  .rotate-handle::before {
+    inset: calc((min(52px, var(--rotate-room, 116px)) - min(82px, var(--rotate-room, 116px))) / 2);
+    border-radius: calc((116px - var(--rotate-room, 116px)) * 99);
+  }
 }
 
 /* A small body: the wide zones of its handles would cover all of it and every touch would grab one (#574). */
@@ -9254,8 +10553,7 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
 }
 
 .transform-handle.corner,
-.transform-handle.height-top,
-.transform-handle.height-lift {
+.transform-handle.height-top {
   width: 10px;
   height: 10px;
   background: #f5f2ec;
@@ -9285,29 +10583,62 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
     border-color: var(--hover-accent-border-color);
 }
 
+/* The lift arrow moves along Z, so it is blue like the Z turn arrow and the Z axis arrow on the plate (Facebook group).
+   It is drawn like the X and Y arrows (Discussion #2018): a tail and a light rim, the button being the grab area along it. */
 .transform-handle.height-lift {
-  border: 0;
-  width: 0;
-  height: 0;
+  --slide-handle-axis: #2f6fe0;
+  --slide-handle-halo: rgba(255, 252, 247, 0.95);
+  width: 18px;
+  height: 34px;
+  color: var(--slide-handle-axis);
   background: transparent;
-  border-left: 6px solid transparent;
-  border-right: 6px solid transparent;
-  border-bottom: 13px solid #433629;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
 }
 
-.transform-handle.height-lift.lower {
-  border-bottom: 0;
-  border-top: 13px solid #433629;
+.transform-handle.height-lift .slide-handle-icon {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: 0;
+  transform: translate(-50%, -50%) rotate(-90deg);
 }
 
-.transform-handle.height-lift:hover {
-  border-bottom-color: var(--hover-accent-color);
+.transform-handle.height-lift.lower .slide-handle-icon {
+  transform: translate(-50%, -50%) rotate(90deg);
 }
 
-.transform-handle.height-lift.lower:hover {
-  border-bottom-color: transparent;
-  border-top-color: var(--hover-accent-color);
+/* Pointed at, it keeps its blue and only gets thicker, as the X and Y arrows do (Discussion #2018): red is the X colour. */
+.transform-handle.height-lift:hover .slide-arrow-shaft {
+  stroke-width: 3.2;
+}
+
+/* For a finger it catches from further away, but not towards the height handle at its tail. */
+@media (pointer: coarse) {
+  .transform-handle.height-lift::before,
+  .transform-overlay.small-body .transform-handle.height-lift::before {
+    inset: -12px -10px 0;
+  }
+
+  .transform-handle.height-lift.lower::before,
+  .transform-overlay.small-body .transform-handle.height-lift.lower::before {
+    inset: 0 -10px -12px;
+  }
+}
+
+/* A pen is as exact as a mouse: it takes a handle only where the handle is, not from a finger's distance (Discussion #2019). */
+html[data-pointer="pen"] :is(.transform-handle, .rotate-handle)::before {
+  content: none;
+}
+
+/* A finger or pen moves a slider only from its knob; a swipe that starts on the bar scrolls the panel (lib/rangeTouch.ts, Discussion #2019). */
+html:is([data-pointer="touch"], [data-pointer="pen"]) input[type="range"] {
+  pointer-events: none;
+}
+
+html:is([data-pointer="touch"], [data-pointer="pen"]) :has(> input[type="range"]) {
+  touch-action: pan-y;
 }
 
 /* A locked selection: the handles turn grey and stay put, but hovering one still shows its dimensions. */
@@ -9326,15 +10657,8 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
 
 .transform-overlay.locked .transform-handle.height-lift,
 .transform-overlay.locked .transform-handle.height-lift:hover {
+  color: var(--locked-handle-ink);
   background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--locked-handle-ink);
-}
-
-.transform-overlay.locked .transform-handle.height-lift.lower,
-.transform-overlay.locked .transform-handle.height-lift.lower:hover {
-  border-bottom-color: transparent;
-  border-top-color: var(--locked-handle-ink);
 }
 
 /* The colour itself, not --rotate-handle-axis: the dark theme's axis colours outrank a variable set here. */
@@ -9347,7 +10671,8 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
   stroke-width: 2.4;
 }
 
-.transform-overlay.locked .dimension-label:disabled {
+.transform-overlay.locked .dimension-label:disabled,
+.transform-overlay .dimension-label.bore {
   cursor: default;
 }
 
@@ -9375,16 +10700,16 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
 
 .rotate-handle {
   z-index: 3;
-  /* The grab area is 52px; the arrow drawn in it is smaller. */
-  width: 52px;
-  height: 52px;
+  /* The grab area is 52px; the arrow drawn in it is smaller. Beside another arrow it is a circle that ends halfway between them (#2020). */
+  width: min(52px, var(--rotate-room, 116px));
+  height: min(52px, var(--rotate-room, 116px));
   --rotate-handle-ink: #433629;
   --rotate-handle-axis: var(--rotate-handle-ink);
   --rotate-handle-halo: rgba(255, 252, 247, 0.95);
   color: var(--rotate-handle-axis);
   background: transparent;
   border: 0;
-  border-radius: 0;
+  border-radius: calc((74px - var(--rotate-room, 116px)) * 99);
   box-shadow: none;
   opacity: 1;
   transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(-50%, -50%);
@@ -9408,6 +10733,7 @@ html[data-theme="dark"] .align-dot.axis-z, html[data-theme="dark"] .align-spread
 }
 
 .rotate-handle-icon {
+  pointer-events: none;
   position: absolute;
   left: 50%;
   top: 50%;
@@ -9635,6 +10961,9 @@ html[data-theme="dark"] .rotation-angle-badge {
   width: 320px;
   max-height: none;
   overflow-y: auto;
+  /* The snap dock sticks to the bottom and covers the last ~55px of the view; the browser counts a field behind it
+     as visible and does not scroll to it on Tab. This keeps a focused field above the dock (Issue #1547). */
+  scroll-padding-bottom: 64px;
   /* A thin bar that shows: on a laptop's touchpad the panel is easier to scroll by its bar. */
   scrollbar-color: #cdbfa9 transparent;
   scrollbar-width: thin;
@@ -9973,6 +11302,34 @@ html[data-theme="dark"] .rotation-angle-badge {
   font-weight: 600;
 }
 
+/* The colour code in the header of the colour card, to type in (Discussion #1674): text until pointed at. */
+.color-hex-input {
+  width: 92px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  font-family: inherit;
+  text-align: right;
+}
+
+.color-hex-input:hover:not(:disabled),
+.color-hex-input:focus {
+  border-color: rgba(152, 132, 111, 0.55);
+}
+
+.color-hex-input:focus {
+  outline: none;
+  background: rgba(152, 132, 111, 0.1);
+  text-align: left;
+}
+
+.color-hex-input::placeholder {
+  color: inherit;
+  opacity: 1;
+}
+
 .color-grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
@@ -10071,16 +11428,393 @@ html[data-theme="dark"] .rotation-angle-badge {
 }
 
 .shape-inspector .edit-sketch-button:hover:not(:disabled),
-.shape-inspector .inspector-action-button:hover:not(:disabled) {
+.shape-inspector .inspector-action-button:hover:not(:disabled):not([aria-disabled="true"]) {
   color: #98540d;
   background: #f8f4ed;
   border-color: #d1995e;
 }
 
 .shape-inspector .edit-sketch-button:disabled,
-.shape-inspector .inspector-action-button:disabled {
+.shape-inspector .inspector-action-button:disabled,
+.shape-inspector .inspector-action-button[aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;
+}
+
+/* Hollow, dividers and finger scoops: the grips on the body in the view (ShellWallsOverlay). Only grips and buttons take the pointer. */
+.shell-walls-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+}
+
+/* A Gridfinity bin's divider grips (GridfinityDividersOverlay) show beside the move handles, so they lie under them. */
+.shell-walls-overlay.gridfinity-dividers-overlay {
+  z-index: 3;
+}
+
+.shell-walls-overlay .shell-walls-overlay-line {
+  stroke: rgba(255, 255, 255, 0.55);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.shell-walls-overlay .shell-walls-overlay-line.picked {
+  stroke: #ffb347;
+  stroke-width: 3;
+}
+
+.shell-walls-overlay-grip,
+.shell-walls-overlay-remove,
+.shell-walls-overlay-split button {
+  pointer-events: auto;
+  touch-action: none;
+  padding: 0;
+  border: 2px solid #e07b00;
+  background: #ffffff;
+  color: #6d4b28;
+  box-shadow: 0 1px 4px rgba(40, 25, 10, 0.35);
+}
+
+.shell-walls-overlay-grip {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  cursor: move;
+}
+
+.shell-walls-overlay-grip.move {
+  background: #ffd591;
+}
+
+.shell-walls-overlay-grip.move.picked,
+.shell-walls-overlay-grip:hover,
+.shell-walls-overlay-grip:focus-visible {
+  background: #e07b00;
+  outline: none;
+}
+
+.shell-walls-overlay-grip.end {
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  cursor: grab;
+}
+
+.shell-walls-overlay-remove {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-color: #c0392b;
+  border-radius: 50%;
+  color: #c0392b;
+  cursor: pointer;
+}
+
+.shell-walls-overlay-remove:hover,
+.shell-walls-overlay-remove:focus-visible {
+  color: #ffffff;
+  background: #c0392b;
+  outline: none;
+}
+
+.shell-walls-overlay-compartment {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transform: translate(-50%, -50%);
+}
+
+.shell-walls-overlay-size {
+  padding: 1px 6px;
+  color: #3d2c1b;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgba(40, 25, 10, 0.3);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.shell-walls-overlay-split {
+  display: flex;
+  gap: 4px;
+}
+
+.shell-walls-overlay-split button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-width: 1px;
+  border-color: #d8c5b1;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.shell-walls-overlay-split button.on {
+  color: #ffffff;
+  background: #2f8f5b;
+  border-color: #2f8f5b;
+}
+
+.shell-walls-overlay-split button:hover,
+.shell-walls-overlay-split button:focus-visible {
+  color: #ffffff;
+  background: #e07b00;
+  border-color: #e07b00;
+  outline: none;
+}
+
+/* On a tablet or phone the grips and buttons on the box are larger, so a finger finds them. */
+@media (pointer: coarse) {
+  .shell-walls-overlay-grip {
+    width: 30px;
+    height: 30px;
+    margin: -15px 0 0 -15px;
+    border-width: 3px;
+  }
+
+  .shell-walls-overlay-grip.end {
+    width: 26px;
+    height: 26px;
+    margin: -13px 0 0 -13px;
+  }
+
+  .shell-walls-overlay-remove {
+    width: 30px;
+    height: 30px;
+    margin: -15px 0 0 -15px;
+  }
+
+  .shell-walls-overlay-split {
+    gap: 8px;
+  }
+
+  .shell-walls-overlay-split button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .shell-walls-overlay-size {
+    font-size: 13px;
+  }
+}
+
+/* Hollow, shaped pocket: the part to choose and the button under it. */
+.shell-pocket-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shell-pocket-add select {
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 8px;
+  color: #3d2c1b;
+  background: #ffffff;
+  border: 1px solid #d8c5b1;
+  border-radius: 5px;
+  font-size: 13px;
+}
+
+html[data-theme="dark"] .shell-pocket-add select {
+  color: #f1e6d8;
+  background: #3a3029;
+  border-color: #6b5a4b;
+}
+
+/* Hollow, dividers by hand: the buttons under the drawing (ShellWallsEditor). */
+.shell-walls-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shell-walls-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.shell-walls-actions button {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 8px;
+  color: #6d4b28;
+  background: #ffffff;
+  border: 1px solid #d8c5b1;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shell-walls-actions button:hover:not(:disabled) {
+  color: #98540d;
+  background: #f8f4ed;
+  border-color: #d1995e;
+}
+
+.shell-walls-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+html[data-theme="dark"] .shell-walls-actions button {
+  color: #e8d9c8;
+  background: #3a3029;
+  border-color: #6b5a4b;
+}
+
+html[data-theme="dark"] .shell-walls-actions button:hover:not(:disabled) {
+  color: #ffd9a8;
+  background: #4a3d33;
+  border-color: #b98a55;
+}
+
+/* Hollow, dividers by hand: the box from above (ShellWallsPlan). */
+.shell-walls-plan .shell-walls-plan-pocket {
+  fill: rgba(47, 143, 91, 0.18);
+  stroke: #2f8f5b;
+  pointer-events: none;
+}
+
+.shell-walls-plan .shell-walls-plan-scoop {
+  stroke: #2f8f5b;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.shell-walls-plan {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 320px;
+  margin: 2px 0 6px;
+  touch-action: none;
+  user-select: none;
+}
+
+.shell-walls-plan .shell-walls-plan-box {
+  fill: none;
+  stroke: #b9a48d;
+  stroke-linejoin: round;
+}
+
+.shell-walls-plan .shell-walls-plan-floor {
+  fill: #fbf7f1;
+  stroke: none;
+}
+
+.shell-walls-plan .shell-walls-plan-compartment {
+  fill: #fbf7f1;
+  stroke: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.shell-walls-plan .shell-walls-plan-compartment:hover,
+.shell-walls-plan .shell-walls-plan-compartment:focus-visible {
+  fill: #f6e9d6;
+}
+
+.shell-walls-plan .shell-walls-plan-compartment.picked {
+  fill: #fbd9a8;
+}
+
+.shell-walls-plan .shell-walls-plan-size {
+  fill: #7a6855;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.shell-walls-plan .shell-walls-plan-wall {
+  fill: #9c8670;
+  pointer-events: none;
+}
+
+.shell-walls-plan .shell-walls-plan-wall.picked {
+  fill: #e07b00;
+}
+
+.shell-walls-plan .shell-walls-plan-reach {
+  fill: transparent;
+  cursor: move;
+  outline: none;
+}
+
+.shell-walls-plan .shell-walls-plan-reach:hover,
+.shell-walls-plan .shell-walls-plan-reach:focus-visible {
+  fill: rgba(224, 123, 0, 0.22);
+}
+
+.shell-walls-plan .shell-walls-plan-grip {
+  fill: #ffffff;
+  stroke: #e07b00;
+}
+
+.shell-walls-plan .shell-walls-plan-grip.across {
+  cursor: ew-resize;
+}
+
+.shell-walls-plan .shell-walls-plan-grip.along {
+  cursor: ns-resize;
+}
+
+.shell-walls-plan.disabled .shell-walls-plan-reach,
+.shell-walls-plan.disabled .shell-walls-plan-compartment {
+  cursor: default;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-box {
+  stroke: #7d6a57;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-floor,
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-compartment {
+  fill: #2b241e;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-compartment:hover,
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-compartment:focus-visible {
+  fill: #3a2f25;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-compartment.picked {
+  fill: #5b3f1c;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-size {
+  fill: #d9c8b6;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-wall {
+  fill: #b39c85;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-wall.picked {
+  fill: #ff9d2e;
+}
+
+html[data-theme="dark"] .shell-walls-plan .shell-walls-plan-grip {
+  fill: #2b241e;
+  stroke: #ff9d2e;
 }
 
 .shape-inspector .bent-tube-segment-actions {
@@ -10141,6 +11875,78 @@ html[data-theme="dark"] .rotation-angle-badge {
   color: #c3731f;
 }
 
+/* A folded group of settings inside a card (Discussion #2509). */
+.property-section {
+  display: grid;
+  gap: 10px;
+  padding: 0 0 2px;
+  border-top: 1px solid #e6d8c6;
+}
+
+.property-section-body {
+  display: grid;
+  gap: 14px;
+  padding-bottom: 8px;
+}
+
+.property-section.collapsed > .property-section-body {
+  display: none;
+}
+
+.property-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 0;
+  gap: 8px;
+  color: #5d4731;
+  background: transparent;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: start;
+}
+
+.property-section-header:hover {
+  color: #c3731f;
+}
+
+.property-section-header svg {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.property-section-header svg.collapsed {
+  transform: rotate(180deg);
+}
+
+html[data-theme="dark"] .property-section {
+  border-top-color: #4d3d2d;
+}
+
+html[data-theme="dark"] .property-section-header {
+  color: #e6d6c3;
+}
+
+html[data-theme="dark"] .property-section-header:hover {
+  color: #f0a45a;
+}
+
+.property-card-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 8px 0 12px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+
 .property-list {
   display: grid;
   gap: 17px;
@@ -10169,9 +11975,22 @@ html[data-theme="dark"] .rotation-angle-badge {
   cursor: pointer;
 }
 
+.property-rotation-actions,
+.gridfinity-padding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .property-subheading-action:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.property-subheading-action.active {
+  background: var(--accent, #2e678f);
+  border-color: var(--accent, #2e678f);
+  color: #ffffff;
 }
 
 .gear-type-property {
@@ -10211,10 +12030,11 @@ html[data-theme="dark"] .rotation-angle-badge {
   border-color: #cd9860;
 }
 
-.gear-type-options button.selected {
-  color: #9f560b;
-  background: #f8f4ee;
-  border-color: #a96b2a;
+.gear-type-options button.selected,
+.gear-type-options button.selected:hover:not(:disabled) {
+  color: #5f3000;
+  background: #f6d9ae;
+  border-color: #d97813;
   box-shadow: 0 0 0 2px rgba(150, 77, 0, 0.12);
 }
 
@@ -10250,6 +12070,12 @@ html[data-theme="dark"] .rotation-angle-badge {
 
 .gear-type-options.icon-options button.selected svg {
   opacity: 1;
+}
+
+/* The lid's latch kinds (Lid tool): each tile a side section, the latch's own part in the accent colour, the box and the
+   lid's edge faint in the tile's, so the eye goes to how it grips. */
+.gear-type-options.icon-options .latch-kind-accent {
+  color: #c2660c;
 }
 
 /* Ein Schalter im Merkmalsfeld, etwa fuer Werte, die sich selbst einstellen. */
@@ -10324,12 +12150,14 @@ html[data-theme="dark"] .rotation-angle-badge {
   min-width: 0;
 }
 
+/* A long name wraps onto a second line instead of being cut off, so it stays readable in every language and on a
+   narrow panel (Discussion #1975). A single very long word still breaks rather than pushing the value field out. */
 .range-property-name {
   min-width: 0;
-  overflow: hidden;
   color: #7d6b58;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  hyphens: auto;
 }
 
 /* Dragging the name changes the value; the panel still scrolls up and down under a finger. */
@@ -10356,6 +12184,44 @@ html[data-theme="dark"] .rotation-angle-badge {
   border: 0;
   border-radius: 5px;
   cursor: pointer;
+}
+
+/* The "i" behind a setting's name: opens its explanation (Discussion #2509). */
+.property-info {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  margin-inline-start: 4px;
+  padding: 0;
+  place-items: center;
+  vertical-align: -3px;
+  color: #9a8672;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.property-info:hover,
+.property-info:focus-visible,
+.property-info.open {
+  color: #c46b12;
+  background: #f3e3cf;
+}
+
+html[data-theme="dark"] .property-info {
+  color: #bfae9a;
+}
+
+html[data-theme="dark"] .property-info:hover,
+html[data-theme="dark"] .property-info:focus-visible,
+html[data-theme="dark"] .property-info.open {
+  color: #f0a45a;
+  background: #4a3a2a;
+}
+
+.select-property-hint[hidden] {
+  display: none;
 }
 
 .property-reset:hover,
@@ -10502,13 +12368,20 @@ html[data-theme="dark"] .property-defaults-actions button {
 
 .select-property {
   display: grid;
-  /* A long label (German "Buchstabenkanten") takes the room it needs instead of running under the field. */
-  grid-template-columns: minmax(92px, max-content) minmax(0, 1fr);
+  /* A long label (German "Buchstabenkanten") takes the room it needs instead of running under the field,
+     but at most a little over half the row: past that it wraps, and the field keeps room for its choice
+     ("Through the Sections" left "Straight" cut off, Discussion #1614). */
+  grid-template-columns: fit-content(55%) minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   color: #867563;
   font-size: 15px;
   font-weight: 650;
+}
+
+/* Short labels still start their fields at the same place. */
+.select-property > span:first-child {
+  min-width: 92px;
 }
 
 /* The board's number fields keep their width and a long label wraps instead: "Reach through the wall (mm)" squeezed its field until the last digit was cut off (#1344). */
@@ -10894,8 +12767,8 @@ html[data-theme="dark"] .mesh-compare-actions .secondary {
 }
 
 .surface-layers button.active {
-  color: #8a4504;
-  background: #ffe7cc;
+  color: #5f3000;
+  background: #f6d9ae;
   border-color: #d97813;
   box-shadow: inset 0 0 0 1px #d97813;
 }
@@ -10930,6 +12803,33 @@ html[data-theme="dark"] .mesh-compare-actions .secondary {
 .cylinder-wrap-hint.surface-layer-missing {
   color: #9a5d06;
   font-weight: 700;
+}
+
+/* The texture card's button stays in sight while the long card scrolls (Discussion #1972): it sticks above the snap
+   dock at the bottom of the panel, on the panel's own ground so the fields pass behind it. */
+.surface-texture-actions {
+  position: sticky;
+  bottom: 42px;
+  z-index: 2;
+  display: grid;
+  gap: 8px;
+  margin: 0 -2px;
+  padding: 10px 0;
+  background: rgba(248, 246, 244, 0.98);
+  border-top: 1px solid rgba(231, 224, 216, 0.9);
+}
+
+.shape-inspector .surface-texture-actions .inspector-action-button {
+  margin-bottom: 0;
+}
+
+.surface-texture-actions .cylinder-wrap-hint {
+  margin: 0 10px;
+}
+
+/* Copy and paste a texture (Discussion #2333): the two buttons under "Remove texture", one under the other. */
+.surface-texture-copy {
+  display: grid;
 }
 
 /* The vase's drawing boards (card Draw): the vase tool's boards, in the editor's colours. */
@@ -10999,6 +12899,152 @@ html[data-theme="dark"] .mesh-compare-actions .secondary {
   color: #8d6a3b;
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* How the vase prints, at a glance: a coloured line over the weight, and a closing line that it is a guide only. */
+.vase-print-verdict {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font: 700 13px/1.2 var(--font-ui);
+}
+
+.vase-print-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.vase-print-verdict.fine {
+  color: #1f7a45;
+  background: #e3f4e9;
+}
+
+.vase-print-verdict.supports {
+  color: #a35a00;
+  background: #fdebd2;
+}
+
+.vase-print-verdict.notes {
+  color: #6f5d4b;
+  background: #efe7dc;
+}
+
+.vase-print-disclaimer {
+  margin: 0;
+}
+
+/* What the check found when a vase's accessories are put together round it: a line per collision, or that they fit. */
+.vase-assembly-report {
+  display: grid;
+  gap: 6px;
+}
+
+/* The vase's pattern card: the patterns as tiles, four to a row, each with a picture shaded from the pattern itself. */
+.gear-type-options.vase-pattern-options {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.gear-type-options.vase-pattern-options button {
+  min-height: 0;
+  padding: 4px 2px 6px;
+  font-size: 10.5px;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.gear-type-options.vase-pattern-options .vase-tile-picture {
+  width: 100%;
+  max-width: 48px;
+  height: auto;
+}
+
+.vase-tile-picture {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 5px;
+  background: #e9e1d4;
+}
+
+/* One's own picture or text as the pattern, and the line that offers to keep a lid's neck smooth. */
+.vase-own-picture,
+.vase-neck-hint {
+  display: grid;
+  gap: 6px;
+}
+
+.vase-own-picture .cylinder-wrap-hint,
+.vase-neck-hint .cylinder-wrap-hint {
+  margin: 0;
+}
+
+/* One's own leaf: half its outline on a small board, mirrored. */
+.vase-leaf-editor {
+  display: grid;
+  gap: 6px;
+}
+
+.vase-leaf-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: #7d6b58;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.vase-leaf-editor svg {
+  justify-self: center;
+  width: 120px;
+  height: 150px;
+  background: #f6f0e7;
+  border: 1px solid #e3d7c8;
+  border-radius: 8px;
+  touch-action: none;
+}
+
+.vase-leaf-axis {
+  stroke: #cdbca6;
+  stroke-dasharray: 3 3;
+}
+
+.vase-leaf-outline {
+  fill: #e8dcc6;
+  stroke: #9a7d5c;
+  stroke-width: 1.4;
+}
+
+.vase-leaf-point {
+  fill: #ffffff;
+  stroke: #e0821f;
+  stroke-width: 2.5;
+  cursor: grab;
+}
+
+.vase-leaf-editor .cylinder-wrap-hint {
+  margin: 0;
+}
+
+.vase-link-button {
+  padding: 0;
+  color: #b0640f;
+  background: none;
+  border: 0;
+  font: 650 12px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+
+.vase-link-button:disabled {
+  color: #b8a894;
+  cursor: default;
 }
 
 /* Layered text (#215): the names list and the layer colour in the layers card. */
@@ -11094,6 +13140,112 @@ html[data-theme="dark"] .text-layers-body .text-layers-names textarea {
 
 html[data-theme="dark"] .property-hint {
   color: #bfae9a;
+}
+
+/* Why a value does not work as asked (Discussion #2402): in the warning colour, so it is not read past as a hint. */
+.property-hint.property-warning {
+  color: #a3521a;
+  font-weight: 700;
+}
+
+html[data-theme="dark"] .property-hint.property-warning {
+  color: #f0a45a;
+}
+
+/* Text on a tag's back: a drawer under the layers, opened by its own small header. */
+.shape-inspector .tag-back {
+  display: grid;
+  gap: 10px;
+}
+
+/* Front | Back at the top of the tag cards: two halves of one pill, the chosen one filled. */
+.shape-inspector .tag-side-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border: 1px solid rgba(125, 107, 88, 0.3);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.shape-inspector .tag-side-switch button {
+  position: relative;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.shape-inspector .tag-side-switch button.active {
+  background: #e58a2a;
+  color: #fff;
+}
+
+.shape-inspector .tag-side-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+
+html[data-theme="dark"] .shape-inspector .tag-side-switch {
+  border-color: #5c4b3a;
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.shape-inspector .tag-back-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.shape-inspector .tag-back-header svg.collapsed {
+  transform: rotate(180deg);
+}
+
+.shape-inspector .tag-back-fill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* The icon tag's finished size (Discussion #2059): the label, and the measures under it on a line of their own. */
+.shape-inspector .name-tag-finished-size {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.shape-inspector .name-tag-finished-size output {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The line between the tag's own settings and its copies (Discussion #2059), as above the layers. */
+.shape-inspector .name-tag-count-separator {
+  border-top: 1px solid rgba(125, 107, 88, 0.22);
 }
 
 .name-tag-layers-heading {
@@ -11200,6 +13352,33 @@ html[data-theme="dark"] .property-hint {
   cursor: pointer;
 }
 
+/* The swatch of a tag layer is a button now: it opens the basic colours under its row (Discussion #2210). */
+button.name-tag-swatch {
+  padding: 0;
+  appearance: none;
+}
+
+button.name-tag-swatch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.name-tag-color-pick {
+  padding: 10px 10px 12px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid #ebe1d0;
+  border-radius: 8px;
+}
+
+.name-tag-color-pick .custom-color {
+  grid-column: 1 / -1;
+}
+
+html[data-theme="dark"] .name-tag-color-pick {
+  background: rgba(48, 37, 25, 0.98);
+  border-color: #564534;
+}
+
 .name-tag-measure {
   width: 100%;
   height: 30px;
@@ -11263,15 +13442,26 @@ html[data-theme="dark"] .property-hint {
   padding-right: 8px;
 }
 
-/* Centre or edge for the position fields (#973). */
+/* Centre, edge or pivot for the position fields (#973, Discussion #2698): the label sits above the three choices, which
+   would not fit beside it in the panel's width. */
 .name-tag-sides.position-from {
-  grid-template-columns: auto repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(auto, 1fr));
+  align-items: stretch;
   margin-bottom: 4px;
   font-size: 14px;
 }
 
 .name-tag-sides.position-from > span {
-  padding-right: 8px;
+  grid-column: 1 / -1;
+}
+
+/* A long word ("Rotationspunkt") widens its button, two lines make it taller (Antigravity round 2 of #2698). */
+.name-tag-sides.position-from button {
+  height: auto;
+  min-height: 30px;
+  padding: 5px 6px;
+  line-height: 1.15;
+  border-radius: 15px;
 }
 
 /* What a group does when it is resized (Discussion #526): the two choices are long, so they sit under the label and may wrap. */
@@ -11317,6 +13507,12 @@ html[data-theme="dark"] .property-hint {
   color: #ffffff;
   background: #e0821f;
   border-color: #c96f12;
+}
+
+/* A choice that does nothing now (a letter edge on an inlaid tag, #215; too long a text) is greyed out. */
+.name-tag-sides button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .name-tag-letters {
@@ -11365,6 +13561,7 @@ html[data-theme="dark"] .name-tag-letters {
 }
 
 html[data-theme="dark"] .name-tag-layers-heading,
+html[data-theme="dark"] .shape-inspector .name-tag-finished-size,
 html[data-theme="dark"] .name-tag-sides {
   color: #d8ccb8;
 }
@@ -11400,8 +13597,9 @@ html[data-theme="dark"] .shape-inspector .name-tag-start .name-tag-start-button:
   border-color: #f0a65a;
 }
 
+/* Across the whole row, as under the number fields: under the field alone it was a narrow column (Discussion #1614). */
 .select-property-hint {
-  grid-column: 2;
+  grid-column: 1 / -1;
   margin-top: -5px;
   color: #8d7b68;
   font-size: 12px;
@@ -11702,8 +13900,8 @@ html[data-theme="dark"] .font-picker-option.action {
 }
 
 .pattern-picker-grid button.selected {
-  color: #8a4504;
-  background: #ffe7cc;
+  color: #5f3000;
+  background: #f6d9ae;
   border-color: #d97813;
   box-shadow: inset 0 0 0 1px #d97813;
 }
@@ -11993,13 +14191,28 @@ html[data-theme="dark"] .pattern-picker-empty {
   z-index: 8;
   min-width: 92px;
   width: max-content;
+  display: flex;
+  flex-direction: column;
   padding: 4px 0;
-  /* On a low window the menu scrolls instead of running off the top (#616). */
-  max-height: calc(100vh - 190px);
-  overflow-y: auto;
+  /* On a low window the menu scrolls instead of running off the top (#616), and it never takes more than 70% of the
+     window; only the steps scroll, the title and the switch below them stay (Discussion #2122). */
+  max-height: min(70vh, calc(100vh - 190px));
+  max-height: min(70dvh, calc(100dvh - 190px));
+  overflow: hidden;
   background: white;
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
+}
+
+.snap-menu-steps {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.snap-menu-title,
+.snap-object-toggle {
+  flex: none;
 }
 
 .snap-menu button {
@@ -12015,6 +14228,12 @@ html[data-theme="dark"] .pattern-picker-empty {
 .snap-menu button:hover,
 .snap-menu .selected {
   background: #f8f4ed;
+}
+
+/* Between the fixed steps and the user's own (Discussion #2122). */
+.snap-menu-separator {
+  margin: 4px 0;
+  border-top: 1px solid var(--border);
 }
 
 .snap-object-toggle {
@@ -12039,7 +14258,30 @@ html[data-theme="dark"] .pattern-picker-empty {
   right: auto;
   bottom: auto;
   z-index: 90;
-  max-height: calc(100vh - 16px);
+  max-height: min(70vh, calc(100vh - 16px));
+  max-height: min(70dvh, calc(100dvh - 16px));
+}
+
+/* The mm / in switch in the title of the snap menu at the pointer (Discussion #1933): the menu's own buttons are wide
+   list rows, these stay the small switch of the snap field. */
+.snap-menu-title .snap-units {
+  margin-left: auto;
+}
+
+.snap-menu .snap-menu-title .snap-units button {
+  display: inline-block;
+  width: auto;
+  padding: 0 6px;
+  color: inherit;
+  text-align: center;
+}
+
+.snap-menu .snap-menu-title .snap-units button:hover {
+  background: rgba(127, 127, 127, 0.16);
+}
+
+.snap-menu .snap-menu-title .snap-units button[aria-pressed="true"] {
+  background: rgba(127, 127, 127, 0.28);
 }
 
 .snap-menu-title {
@@ -12182,6 +14424,128 @@ html[data-theme="dark"] .pattern-picker-empty {
   box-shadow: 0 1px 3px rgba(84, 58, 31, 0.08);
 }
 
+.workspace-settings-search {
+  position: sticky;
+  /* The bar's own padding scrolls with it: the field stays at the very edge, with the bar's ground above it. */
+  top: -16px;
+  z-index: 1;
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  margin: -16px -10px 4px;
+  padding: 16px 10px 6px;
+  color: #7e6852;
+  background: #faf7f3;
+}
+
+.workspace-settings-search > svg {
+  position: absolute;
+  inset-inline-start: 20px;
+  pointer-events: none;
+}
+
+.workspace-settings-search input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding-block: 0;
+  padding-inline: 32px 30px;
+  color: #61482f;
+  background: #fff;
+  border: 1px solid #dacfc2;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.workspace-settings-search input:placeholder-shown {
+  padding-inline-end: 6px;
+  text-overflow: ellipsis;
+}
+
+.workspace-settings-search input:focus-visible {
+  border-color: #cf710f;
+  outline: 2px solid rgba(207, 113, 15, 0.25);
+}
+
+.workspace-settings-nav .workspace-settings-search button {
+  position: absolute;
+  inset-inline-end: 14px;
+  display: grid;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+  place-items: center;
+}
+
+.workspace-settings-nav > button {
+  position: relative;
+}
+
+.workspace-settings-nav button > svg {
+  flex: none;
+}
+
+.workspace-settings-nav button.no-hits {
+  opacity: 0.45;
+}
+
+.workspace-settings-nav-count {
+  /* On the corner of its button, so the name beside it keeps its line. */
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 3px;
+  min-width: 18px;
+  padding: 0 5px;
+  color: #955717;
+  background: #fbefe1;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-settings-section {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  min-width: 0;
+}
+
+.workspace-search-empty {
+  margin: 0;
+  color: #756656;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.workspace-modal-body [data-search-hidden] {
+  display: none !important;
+}
+
+/* The choices of a menu the search found, which a closed menu does not show. */
+.workspace-modal-body [data-search-options]::after {
+  content: attr(data-search-options);
+  grid-column: 1 / -1;
+  color: #955717;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: end;
+}
+
+/* The whole tab is open after a search: what was found stands out. */
+.workspace-modal-body.search-marked [data-search-hit] {
+  background: #fdf3e4;
+  border-radius: 4px;
+  box-shadow: 0 0 0 6px #fdf3e4;
+}
+
+::highlight(layerling-settings-search) {
+  color: #3f2508;
+  background-color: #ffd48a;
+}
+
 .workspace-modal-content {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -12271,9 +14635,9 @@ html[data-theme="dark"] .pattern-picker-empty {
 }
 
 .workspace-printer-play-values button.active {
-  color: #9a520a;
-  background: #fbefe1;
-  border-color: #cf710f;
+  color: #5f3000;
+  background: #f6d9ae;
+  border-color: #d97813;
 }
 
 .workspace-printer-play-make,
@@ -12289,7 +14653,7 @@ html[data-theme="dark"] .pattern-picker-empty {
 
 .bed-overhang-warning {
   position: fixed;
-  bottom: 44px;
+  bottom: calc(44px + var(--plate-bar-room, 0px));
   left: 50%;
   /* Below the windows (.workspace-modal is 30): it lay over the settings (#640). */
   z-index: 29;
@@ -12332,7 +14696,7 @@ html[data-theme="dark"] .pattern-picker-empty {
 /* While overhangs are shown: how much needs supports and the steepest overhang, under the view. */
 .overhang-figures {
   position: fixed;
-  bottom: 44px;
+  bottom: calc(44px + var(--plate-bar-room, 0px));
   left: 50%;
   z-index: 29;
   display: flex;
@@ -12354,11 +14718,11 @@ html[data-theme="dark"] .pattern-picker-empty {
 
 /* Above the warning that a body leaves the build volume, and above the open group's bar with it. */
 .overhang-figures.stacked-1 {
-  bottom: 88px;
+  bottom: calc(88px + var(--plate-bar-room, 0px));
 }
 
 .overhang-figures.stacked-2 {
-  bottom: 132px;
+  bottom: calc(148px + var(--plate-bar-room, 0px));
 }
 
 /* The hatching's own red and white, so the line reads as the hatched faces' figure. */
@@ -12666,6 +15030,32 @@ html[data-theme="dark"] .pattern-picker-empty {
   gap: 5px;
 }
 
+.workspace-space-mouse-invert-way {
+  flex-basis: 100%;
+  color: #756657;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* The 3D mouse's own speed (#2010): beneath its directions, in the second column, title above the slider. */
+.workspace-range.workspace-space-mouse-speed {
+  grid-column: 2;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  padding-bottom: 0;
+  border-bottom: 0;
+  font-size: 12px;
+}
+
+.workspace-range.workspace-space-mouse-speed > span {
+  color: #756657;
+}
+
+.workspace-range.workspace-space-mouse-speed small {
+  grid-column: 1;
+}
+
 .workspace-history-setting {
   display: grid;
   gap: 12px;
@@ -12757,10 +15147,86 @@ html[data-theme="dark"] .pattern-picker-empty {
   font-weight: 650;
 }
 
+/* Two lines a measure: order, name, size and remove; then its switch and the steps it gives. */
 .workspace-custom-snap-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, auto) 26px;
+  grid-template-columns: auto minmax(0, 1fr) auto 26px;
+  grid-template-areas:
+    "order name size remove"
+    "order parts steps steps";
   align-items: center;
+  gap: 4px 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #f0eae0;
+}
+
+.workspace-custom-snap-row > input {
+  grid-area: name;
+}
+
+.workspace-custom-snap-row > label:not(.workspace-custom-snap-parts) {
+  grid-area: size;
+}
+
+.workspace-custom-snap-row > .workspace-custom-snap-steps {
+  grid-area: steps;
+  justify-self: end;
+}
+
+.workspace-custom-snap-row > .workspace-custom-snap-parts {
+  grid-area: parts;
+  justify-self: start;
+  font-weight: 650;
+}
+
+.workspace-custom-snap-row > button {
+  grid-area: remove;
+}
+
+.workspace-custom-snap-row input[type="checkbox"] {
+  width: auto;
+  height: auto;
+}
+
+/* The order: a grip to drag (the arrow keys move it too) and a step up or down (Discussion #2122). */
+.workspace-custom-snap-order {
+  grid-area: order;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.workspace-custom-snap-row .workspace-custom-snap-order button {
+  width: 20px;
+  height: 26px;
+  padding: 0;
+}
+
+.workspace-custom-snap-row .workspace-custom-snap-order .workspace-custom-snap-grip {
+  color: #9c8a78;
+  background: transparent;
+  border-color: transparent;
+  cursor: grab;
+  touch-action: none;
+}
+
+.workspace-custom-snap-row.dragging {
+  opacity: 0.6;
+}
+
+.workspace-custom-snap-row.dragging .workspace-custom-snap-grip {
+  cursor: grabbing;
+}
+
+.workspace-custom-snap-row button:disabled,
+.workspace-custom-snap-add:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.workspace-custom-snap-actions {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -12818,14 +15284,21 @@ html[data-theme="dark"] .pattern-picker-empty {
   padding: 0 10px;
 }
 
-.workspace-custom-snap-row button:hover,
-.workspace-custom-snap-add:hover {
+.workspace-custom-snap-row button:not(:disabled):hover,
+.workspace-custom-snap-add:not(:disabled):hover {
   background: #f8f4ed;
   border-color: #d1995e;
 }
 
-html[data-theme="dark"] .workspace-custom-snap {
+html[data-theme="dark"] .workspace-custom-snap,
+html[data-theme="dark"] .workspace-custom-snap-row {
   border-color: #4a3a2a;
+}
+
+html[data-theme="dark"] .workspace-custom-snap-row .workspace-custom-snap-order .workspace-custom-snap-grip {
+  color: #b9a58f;
+  background: transparent;
+  border-color: transparent;
 }
 
 html[data-theme="dark"] .workspace-custom-snap-heading span,
@@ -12841,8 +15314,8 @@ html[data-theme="dark"] .workspace-custom-snap-add {
   border-color: #5e4c3a;
 }
 
-html[data-theme="dark"] .workspace-custom-snap-row button:hover,
-html[data-theme="dark"] .workspace-custom-snap-add:hover {
+html[data-theme="dark"] .workspace-custom-snap-row button:not(:disabled):hover,
+html[data-theme="dark"] .workspace-custom-snap-add:not(:disabled):hover {
   background: #403021;
 }
 
@@ -13157,6 +15630,7 @@ html[data-theme="dark"] .workspace-reset-row button {
 
 .shape-scroll {
   height: calc(100vh - 230px);
+  height: calc(100dvh - 230px);
   padding: 0 4px 18px 9px;
   overflow-y: auto;
   scrollbar-color: #aaaaaa #d0d0d0;
@@ -13336,6 +15810,13 @@ html[data-theme="dark"] .workspace-reset-row button {
 }
 
 @media (max-width: 640px) {
+  /* The longer name of the default button breaks inside a narrow window instead of being cut off (Discussion #2382). */
+  .make-default-button {
+    white-space: normal;
+    max-width: 100%;
+    text-align: center;
+  }
+
   .workspace-modal {
     padding-top: 12px;
   }
@@ -13370,12 +15851,35 @@ html[data-theme="dark"] .workspace-reset-row button {
     text-align: center;
   }
 
+  .workspace-settings-search {
+    position: relative;
+    top: 0;
+    margin: 0 0 4px;
+    padding: 0;
+  }
+
+  .workspace-settings-search > svg {
+    inset-inline-start: 10px;
+  }
+
+  .workspace-settings-nav .workspace-settings-search button {
+    inset-inline-end: 4px;
+    min-height: 26px;
+    padding: 0;
+  }
+
   .workspace-modal-body {
     padding: 16px;
   }
 
   .workspace-modal-footer {
     padding-inline: 16px;
+  }
+
+  /* Only the settings window: a tall footer scrolls inside itself instead of being cut off at the bottom (Discussion #2382). */
+  .workspace-modal-layout .workspace-modal-footer {
+    max-height: max(120px, 22vh);
+    overflow-y: auto;
   }
 
   .action-buttons button {
@@ -13431,7 +15935,6 @@ html[data-theme="dark"] .workspace-reset-row button {
 html[data-theme="dark"] {
   --background: #1f1912;
   --foreground: #f5f0e8;
-  --topbar: #2b2116;
   --subbar: #32271b;
   --panel: #2d2217;
   --tile: #33271b;
@@ -13440,15 +15943,12 @@ html[data-theme="dark"] {
   --border-strong: #655340;
   --muted: #7a6652;
   --muted-strong: #826e5a;
-  --nav-text: #ece2d0;
   --shadow: 0 3px 12px rgba(0, 0, 0, 0.32);
 
   /* Toolbar surface, dark. The filament colours stay as they are - they read on
      both grounds - only the surface and the neutral key colour move. */
   --toolbar-bg: #2b2116;
   --toolbar-edge: #44382c;
-  --toolbar-divider: rgba(64, 52, 40, 0.7);
-  --toolbar-label: #99846f;
   --toolbar-icon: #f0e7d9;
   --toolbar-icon-disabled: #58493a;
   --toolbar-tile: #33271b;
@@ -13567,6 +16067,7 @@ html[data-theme="dark"] .dashboard-select,
 html[data-theme="dark"] .dashboard-segmented,
 html[data-theme="dark"] .project-empty,
 html[data-theme="dark"] .project-card-menu,
+html[data-theme="dark"] .design-description-popover,
 html[data-theme="dark"] .dashboard-confirm-dialog {
   color: #eee4d4;
   background: #2d2217;
@@ -13785,6 +16286,8 @@ html[data-theme="dark"] .dashboard-update-preview-body {
 
 html[data-theme="dark"] .dashboard-update-preview .whats-new-version h2 {
   color: #78d482;
+  background: #1f3a23;
+  border-color: #5fbf6c;
 }
 
 html[data-theme="dark"] .store-move-targets button {
@@ -13814,6 +16317,7 @@ html[data-theme="dark"] .project-preview-loading {
 }
 
 html[data-theme="dark"] .dashboard-rename-dialog input,
+html[data-theme="dark"] .dashboard-description-dialog textarea,
 html[data-theme="dark"] .dashboard-confirm-cancel,
 html[data-theme="dark"] .dashboard-confirm-dialog header button {
   color: #f0e7d9;
@@ -13824,6 +16328,10 @@ html[data-theme="dark"] .dashboard-confirm-dialog header button {
 html[data-theme="dark"] .dashboard-topbar .dashboard-brand,
 html[data-theme="dark"] .dashboard-brand-name {
   color: #f3ede3;
+}
+
+html[data-theme="dark"] .brand-tld {
+  color: #ff9e2c;
 }
 
 html[data-theme="dark"] .dashboard-brand .dashboard-tagline {
@@ -13985,7 +16493,9 @@ html[data-theme="dark"] .top-action-body .import-drop-zone,
 html[data-theme="dark"] .edge-modifier-target,
 html[data-theme="dark"] .edge-modifier-quick-actions button,
 html[data-theme="dark"] .edge-modifier-footer .secondary,
+html[data-theme="dark"] .edge-modifier-field.tool-roles button,
 html[data-theme="dark"] .edge-modifier-field select,
+html[data-theme="dark"] .magnet-pocket-panel .edge-modifier-field input[type="text"],
 html[data-theme="dark"] .split-axis-control button,
 html[data-theme="dark"] .split-position-value input,
 html[data-theme="dark"] .split-position-pick:not(.active),
@@ -13993,6 +16503,10 @@ html[data-theme="dark"] .split-panel-footer .secondary {
   color: #ddccb9;
   background: #35281b;
   border-color: #5e4c3a;
+}
+
+html[data-theme="dark"] .top-action-body .open-lyl-project-button .import-external-link-icon {
+  color: #b9a58f;
 }
 
 html[data-theme="dark"] .workspace-printer-info {
@@ -14101,7 +16615,8 @@ html[data-theme="dark"] .print-check-nozzle-field input {
 }
 
 html[data-theme="dark"] .print-check-nozzle-field span,
-html[data-theme="dark"] .print-check-nozzle-hint {
+html[data-theme="dark"] .print-check-nozzle-hint,
+html[data-theme="dark"] .print-check-export {
   color: #b9a58f;
 }
 
@@ -14191,7 +16706,7 @@ html[data-theme="dark"] .edge-modifier-history-edit:hover {
   background: #3f301f;
 }
 
-html[data-theme="dark"] .edge-modifier-history-actions span,
+html[data-theme="dark"] .edge-modifier-history-actions > span,
 html[data-theme="dark"] .edge-modifier-history-hint,
 html[data-theme="dark"] .edge-modifier-history-item small {
   color: #a79078;
@@ -14211,6 +16726,7 @@ html[data-theme="dark"] .shape-inspector .bent-tube-warning {
 
 html[data-theme="dark"] .shape-menu-item:hover,
 html[data-theme="dark"] .top-action-body button:hover,
+html[data-theme="dark"] .top-action-body a.open-lyl-project-button:hover,
 html[data-theme="dark"] .top-action-body .import-drop-zone:hover,
 html[data-theme="dark"] .edge-modifier-header button:hover,
 html[data-theme="dark"] .snap-menu button:hover,
@@ -14369,7 +16885,7 @@ html[data-theme="dark"] .shape-inspector .inspector-action-button {
 }
 
 html[data-theme="dark"] .shape-inspector .edit-sketch-button:hover:not(:disabled),
-html[data-theme="dark"] .shape-inspector .inspector-action-button:hover:not(:disabled) {
+html[data-theme="dark"] .shape-inspector .inspector-action-button:hover:not(:disabled):not([aria-disabled="true"]) {
   color: #f5efe5;
   background: #3b2c1d;
   border-color: #81684f;
@@ -14408,6 +16924,11 @@ html[data-theme="dark"] .select-property-hint {
   color: #a08a72;
 }
 
+html[data-theme="dark"] .surface-texture-actions {
+  background: rgba(34, 28, 22, 0.98);
+  border-top-color: rgba(92, 75, 58, 0.9);
+}
+
 html[data-theme="dark"] .surface-layers button {
   color: #ede4d4;
   background: #2f2418;
@@ -14428,6 +16949,39 @@ html[data-theme="dark"] .surface-layers .surface-layer-add {
 
 html[data-theme="dark"] .cylinder-wrap-hint.surface-layer-missing {
   color: #f0b13c;
+}
+
+html[data-theme="dark"] .vase-print-verdict.fine {
+  color: #7fdca3;
+  background: #173323;
+}
+
+html[data-theme="dark"] .vase-print-verdict.supports {
+  color: #f3b766;
+  background: #3a2710;
+}
+
+html[data-theme="dark"] .vase-print-verdict.notes {
+  color: #d8ccb8;
+  background: #2a2016;
+}
+
+html[data-theme="dark"] .vase-tile-picture {
+  background: #2a2016;
+}
+
+html[data-theme="dark"] .vase-leaf-head {
+  color: #d8ccb8;
+}
+
+html[data-theme="dark"] .vase-leaf-editor svg {
+  background: #231a11;
+  border-color: #4a3a2a;
+}
+
+html[data-theme="dark"] .vase-leaf-outline {
+  fill: #4a3826;
+  stroke: #c9a57d;
 }
 
 html[data-theme="dark"] .vase-print-notes {
@@ -14453,11 +17007,16 @@ html[data-theme="dark"] .gear-type-options button:hover:not(:disabled) {
   border-color: #81684f;
 }
 
-html[data-theme="dark"] .gear-type-options button.selected {
+html[data-theme="dark"] .gear-type-options button.selected,
+html[data-theme="dark"] .gear-type-options button.selected:hover:not(:disabled) {
   color: #ee9538;
   background: #322313;
   border-color: #cc8031;
   box-shadow: 0 0 0 2px rgba(155, 98, 37, 0.14);
+}
+
+html[data-theme="dark"] .gear-type-options.icon-options .latch-kind-accent {
+  color: #f0a04c;
 }
 
 html[data-theme="dark"] .transform-guides line {
@@ -14484,20 +17043,8 @@ html[data-theme="dark"] .transform-handle.axis-y { background: #5fd47c; border-c
 html[data-theme="dark"] .transform-handle.axis-z { background: #6aa0ff; border-color: #163f86; }
 
 html[data-theme="dark"] .transform-handle.height-lift {
-  border-bottom-color: #ffffff;
-}
-
-html[data-theme="dark"] .transform-handle.height-lift.lower {
-  border-top-color: #ffffff;
-}
-
-html[data-theme="dark"] .transform-handle.height-lift:hover {
-  border-bottom-color: var(--hover-accent-color);
-}
-
-html[data-theme="dark"] .transform-handle.height-lift.lower:hover {
-  border-bottom-color: transparent;
-  border-top-color: var(--hover-accent-color);
+  --slide-handle-axis: #6aa0ff;
+  --slide-handle-halo: rgba(28, 24, 20, 0.9);
 }
 
 html[data-theme="dark"] .transform-overlay.locked {
@@ -14590,9 +17137,41 @@ html[data-theme="dark"] .workspace-range small,
 html[data-theme="dark"] .workspace-select > small,
 html[data-theme="dark"] .workspace-history-labels,
 html[data-theme="dark"] .workspace-history-note,
+html[data-theme="dark"] .workspace-space-mouse-invert-title,
+html[data-theme="dark"] .workspace-space-mouse-invert-way,
+html[data-theme="dark"] .workspace-range.workspace-space-mouse-speed > span,
 html[data-theme="dark"] .workspace-toggle-copy small,
 html[data-theme="dark"] .workspace-section-heading span {
   color: #9f866c;
+}
+
+html[data-theme="dark"] .workspace-settings-search {
+  color: #9f866c;
+  background: #231a11;
+}
+
+html[data-theme="dark"] .workspace-settings-search input {
+  color: #f1e9dc;
+  background: #2f2419;
+  border-color: #68533d;
+}
+
+html[data-theme="dark"] .workspace-settings-nav-count {
+  color: #f0973a;
+  background: #3b2c1d;
+}
+
+html[data-theme="dark"] .workspace-search-empty {
+  color: #9f866c;
+}
+
+html[data-theme="dark"] .workspace-modal-body [data-search-options]::after {
+  color: #f0973a;
+}
+
+html[data-theme="dark"] .workspace-modal-body.search-marked [data-search-hit] {
+  background: #3b2c1d;
+  box-shadow: 0 0 0 6px #3b2c1d;
 }
 
 html[data-theme="dark"] .workspace-settings-nav button:hover {
@@ -14718,8 +17297,7 @@ html[data-theme="dark"] .toolbar-section {
   border-color: #645546;
 }
 
-html[data-theme="dark"] .toolbar-section-label,
-html[data-theme="dark"] .toolbar-subgroup-label {
+html[data-theme="dark"] .toolbar-section-label {
   color: #d4c6b7;
   text-shadow: 0 1px 1px rgba(0, 0, 0, 0.72);
 }
@@ -15138,6 +17716,15 @@ html[data-theme="dark"] .grid-settings {
   }
 }
 
+/* "Keep all groups open" folds nothing, so the widths above, worked out for a ribbon that folds, do not hold: between
+   them and the width the open groups need, the browser squeezed the groups below their buttons instead, and Visibility's
+   buttons spilled over Shapes with its name cut off (Jürgen Keller by mail, 10.11.2026, in Safari with its tab bar on
+   the left). Pinned, the groups wrap onto a further row whenever they do not fit, at any width. */
+.toolbar-mode-content.ribbon-pinned {
+  flex-wrap: wrap;
+  height: auto;
+}
+
 /* The 3D ribbon's two wrappers of groups lay their sections out as if they were not there, at every width: each section
    carries its own CSS order (the order set in the settings, lib/ribbonOrder.ts), and a group may stand in either wrapper's
    place. */
@@ -15195,7 +17782,7 @@ html[data-theme="dark"] .theme-dropdown-item {
   color: #c9b49e;
 }
 
-html[data-theme="dark"] .theme-dropdown-item:hover,
+html[data-theme="dark"] .theme-dropdown-item:not(:disabled):hover,
 html[data-theme="dark"] .theme-dropdown-item:focus-visible {
   color: #f5eee4;
   background: #38291a;
@@ -15212,8 +17799,8 @@ html[data-theme="dark"] .theme-check {
 
 /* Die Kameraleiste ist mit den beiden Notizknoepfen (31.10.2026) um zwei Knoepfe laenger geworden, und die Flaeche eines 900 Pixel hohen Fensters
    ist rund 750 hoch: Bei Normalgroesse lief sie unten ins Fussband. Bis 900 Pixel wird sie darum schon verkleinert, wie unter 780.
-   Mit dem Winkelmesser (#1228) braucht sie ungeschrumpft 800 Pixel unter der Oberkante der Flaeche, also bis 970 Pixel Fensterhoehe. */
-@media (min-height: 781px) and (max-height: 970px) {
+   Mit dem Winkelmesser (#1228) und dem Detailgrad braucht sie ungeschrumpft 880 Pixel unter der Oberkante der Flaeche, also bis 1035 Pixel Fensterhoehe. */
+@media (min-height: 781px) and (max-height: 1035px) {
   .camera-controls {
     transform: scale(0.88);
     transform-origin: top left;
@@ -15241,63 +17828,33 @@ html[data-theme="dark"] .theme-check {
   }
 }
 
-/* Noch flacher, und Verkleinern hilft nicht mehr: Bei achtzig Prozent waeren
-   die Schaltflaechen 34 Pixel gross - auf einem Geraet, das mit dem Finger
-   bedient wird, zu klein. Stattdessen stellt sich die Leiste zweispaltig, dann
-   ist sie halb so hoch und die Flaechen bleiben, wie sie sind.
-
-   Gefuellt wird spaltenweise, damit Plus und Minus untereinander bleiben: Ein
-   Zoompaar, das diagonal auseinanderliegt, sucht man jedes Mal neu. Der
-   Einklapper bekommt seine eigene Zeile darueber - er gehoert zu keiner der
-   beiden Spalten, sondern zur ganzen Leiste.
-
-   Gemessen wird die Arbeitsflaeche, nicht das Fenster: Auf einem iPad quer
-   (1180 x 820) bricht die Werkzeugleiste oben zweizeilig um, die Flaeche ist
-   nur gut 500 Pixel hoch, und die einspaltige Leiste (120 + 460 Pixel) lief
-   unten aus dem Bild - samt dem Knopf, der eine eingeschaltete
-   Schnittansicht anzeigt. */
-/* Verkleinert braucht die einspaltige Leiste seit dem Winkelmesser (#1228) 718 Pixel der Flaeche; bis 740 steht sie zweispaltig. */
-@container workplane (max-height: 740px) {
-  .camera-controls {
-    display: grid;
-    grid-template-columns: repeat(2, auto);
-    transform: none;
-  }
-
-  /* Jede Gruppe nimmt ganze Zeilen, zwei Knoepfe breit: Plus und Minus, Maßband und Winkellineal, Notiz und ihr Auge
-     bleiben so nebeneinander, und der Rahmen faellt mit der Gruppe zusammen. */
-  .camera-controls > .camera-group {
-    display: grid;
-    grid-template-columns: repeat(2, auto);
-    grid-column: 1 / -1;
-    justify-content: start;
-  }
-
-  .camera-controls > .camera-controls-handle {
-    grid-column: 1 / -1;
+/* Mittel mit Messwerkzeugen braucht ungeschrumpft 960 px Flaeche, die ein Fenster erst ab rund 1120 px hat: bis 1125 px
+   bleibt sie darum verkleinert, sonst sprang sie beim Hochziehen des Fensters von einer Spalte auf zwei und zurueck. */
+@media (min-height: 1036px) and (max-height: 1125px) {
+  html:not([data-toolbar-size]) .camera-controls:not(.without-measure-tools):not(.measure-bar):not([data-two-columns="true"]) {
+    transform: scale(0.88);
+    transform-origin: top left;
   }
 }
 
-/* At Large the column is a quarter taller, so it needs two columns from a taller
-   workplane on - 600 px was measured for Medium (#241). With the protractor (#1228)
-   it needs 960 px of the workplane at full size. */
-@container workplane (max-height: 980px) {
-  html[data-toolbar-size="large"] .camera-controls {
-    display: grid;
-    grid-template-columns: repeat(2, auto);
-    transform: none;
-  }
+/* Wenn die einspaltige Ansichtsleiste nicht mehr unter ihre Oberkante in die Arbeitsflaeche passt, schaltet sie auf zwei
+   Spalten (gemessen in useViewBarTwoColumns, Discussion #2645). Jede Gruppe nimmt ganze Zeilen, zwei Knoepfe breit, damit
+   Paare wie Plus und Minus nebeneinander bleiben; der Einklapper steht ueber beiden Spalten. */
+.camera-controls[data-two-columns="true"] {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  transform: none;
+}
 
-  html[data-toolbar-size="large"] .camera-controls > .camera-group {
-    display: grid;
-    grid-template-columns: repeat(2, auto);
-    grid-column: 1 / -1;
-    justify-content: start;
-  }
+.camera-controls[data-two-columns="true"] > .camera-group {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  grid-column: 1 / -1;
+  justify-content: start;
+}
 
-  html[data-toolbar-size="large"] .camera-controls > .camera-controls-handle {
-    grid-column: 1 / -1;
-  }
+.camera-controls[data-two-columns="true"] > .camera-controls-handle {
+  grid-column: 1 / -1;
 }
 
 /* ==========================================================================
@@ -15314,7 +17871,10 @@ html[data-theme="dark"] .theme-check {
   display: flex;
   flex-direction: column;
   width: 300px;
-  max-width: calc(100vw - 120px);
+  /* Wider or narrower at the lower right corner (Discussion #1636); MIN/MAX_PANEL_WIDTH in ObjectListPanel.tsx. */
+  min-width: min(240px, calc(100vw - 120px));
+  max-width: min(600px, calc(100vw - 120px));
+  resize: horizontal;
   max-height: calc(100% - 96px);
   background: rgba(254, 253, 252, 0.96);
   backdrop-filter: blur(12px);
@@ -15403,8 +17963,8 @@ html[data-theme="dark"] .theme-check {
 
 /* Sorted A to Z: the button stays lit, so the list's order does not come as a surprise (#1046). */
 .outliner-sort-button.active {
-  color: #ad6206;
-  background: #f6e7d2;
+  color: #5f3000;
+  background: #f6d9ae;
 }
 
 .outliner-search-wrap {
@@ -15458,9 +18018,164 @@ html[data-theme="dark"] .theme-check {
   color: #563e24;
 }
 
+/* The named selections at the top of the object list (#1472) and the profile row of the settings window (#850). */
+.outliner-sets {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 34vh;
+  padding: 8px 12px;
+  overflow-y: auto;
+  border-bottom: 1px solid #f0e9df;
+  background: #faf8f5;
+}
+
+.outliner-set {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.outliner-set-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #e2d9cd;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  text-align: start;
+}
+
+.outliner-set-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outliner-set-name small {
+  color: #8a745c;
+}
+
+.outliner-set-name:hover:not(:disabled) {
+  border-color: #d46b08;
+}
+
+.outliner-set-name:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.outliner-set .outliner-action-btn {
+  opacity: 1;
+}
+
+.outliner-set-input,
+.workspace-profiles input,
+.workspace-profiles select {
+  min-width: 0;
+  padding: 4px 8px;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #e2d9cd;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.outliner-set-input {
+  flex: 1;
+}
+
+.outliner-set-save {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 3px 6px;
+  color: #ad6206;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.outliner-set-save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.workspace-profiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 24px;
+  color: #756656;
+  background: #f6f2ed;
+  border-top: 1px solid #efe8dd;
+  font-size: 12px;
+}
+
+.workspace-profiles input,
+.workspace-profiles select {
+  min-height: 34px;
+  max-width: 220px;
+}
+
+.workspace-profiles .make-default-button {
+  min-width: 0;
+}
+
+.workspace-profiles .make-default-button:disabled,
+.workspace-profiles-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.workspace-profiles-remove {
+  display: inline-flex;
+  padding: 8px;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+html[data-theme="dark"] .outliner-sets,
+html[data-theme="dark"] .workspace-profiles {
+  color: #d8cfc4;
+  background: #26221e;
+  border-color: #3a342d;
+}
+
+html[data-theme="dark"] .outliner-set-name,
+html[data-theme="dark"] .outliner-set-input,
+html[data-theme="dark"] .workspace-profiles input,
+html[data-theme="dark"] .workspace-profiles select {
+  color: #e8e0d6;
+  background: #1d1a17;
+  border-color: #463f37;
+}
+
+html[data-theme="dark"] .outliner-set-name small {
+  color: #a89a8a;
+}
+
+html[data-theme="dark"] .outliner-set-save {
+  color: #f0a552;
+}
+
 .outliner-list-wrap {
   flex: 1;
   max-height: calc(100vh - 220px);
+  max-height: calc(100dvh - 220px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -15495,6 +18210,16 @@ html[data-theme="dark"] .theme-check {
   cursor: pointer;
 }
 
+/* A long press on a row starts Select multiple; without this iOS selects the text or shows its own menu. */
+@media (any-pointer: coarse) {
+  .outliner-list > li.outliner-item,
+  .outliner-folder-list > li.outliner-item {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 .outliner-item:last-child {
   border-bottom: none;
 }
@@ -15503,9 +18228,11 @@ html[data-theme="dark"] .theme-check {
   background: rgba(240, 234, 224, 0.6);
 }
 
+/* The selected row is plain to see without the handles in the view: a stronger tone and a bar at its left (Discussion #1893). */
 .outliner-item.selected {
-  background: #faefe0;
+  background: #f6d9ae;
   border-color: rgba(220, 160, 90, 0.4);
+  box-shadow: inset 4px 0 0 #d97a1c;
 }
 
 .outliner-item.hidden-shape {
@@ -15623,6 +18350,19 @@ html[data-theme="dark"] .theme-check {
   height: 9px;
 }
 
+/* In a row of the object list the swatch is a button: it selects every shape of its colour (Discussion #1839). */
+button.outliner-swatch {
+  padding: 0;
+  cursor: pointer;
+  appearance: none;
+}
+
+button.outliner-swatch:hover,
+button.outliner-swatch:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
 .outliner-info {
   flex: 1;
   min-width: 0;
@@ -15679,14 +18419,18 @@ html[data-theme="dark"] .theme-check {
   flex: none;
 }
 
+/* One letter for Solid or Hole, the word as its tooltip (Discussion #1636). */
 .outliner-badge {
   display: inline-block;
-  padding: 1px 6px;
+  min-width: 18px;
+  padding: 1px 4px;
   font-size: 10px;
   font-weight: 700;
+  line-height: 14px;
+  text-align: center;
   border-radius: 4px;
   text-transform: uppercase;
-  letter-spacing: 0.02em;
+  cursor: default;
 }
 
 .outliner-badge.badge-solid {
@@ -15702,8 +18446,10 @@ html[data-theme="dark"] .theme-check {
 }
 
 .outliner-badge.small {
-  padding: 0 4px;
+  min-width: 15px;
+  padding: 0 3px;
   font-size: 9px;
+  line-height: 12px;
 }
 
 .outliner-row-actions {
@@ -15762,7 +18508,8 @@ html[data-theme="dark"] .theme-check {
 .outliner-children-list {
   list-style: none;
   margin: 0;
-  padding: 2px 8px 6px 36px;
+  padding-block: 2px 6px;
+  padding-inline: 36px 8px;
   background: rgba(245, 240, 232, 0.4);
   border-top: 1px dashed #ede6da;
 }
@@ -15792,6 +18539,14 @@ html[data-theme="dark"] .theme-check {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.outliner-child-shape-lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #c05621;
 }
 
 /* Dark mode for outliner */
@@ -15871,8 +18626,9 @@ html[data-theme="dark"] .outliner-item:hover {
 }
 
 html[data-theme="dark"] .outliner-item.selected {
-  background: #3e3223;
+  background: #5a4424;
   border-color: rgba(246, 173, 85, 0.35);
+  box-shadow: inset 4px 0 0 #f6ad55;
 }
 
 html[data-theme="dark"] .outliner-shape-name {
@@ -15937,6 +18693,10 @@ html[data-theme="dark"] .outliner-children-list {
 
 html[data-theme="dark"] .outliner-child-name {
   color: #cbd5e0;
+}
+
+html[data-theme="dark"] .outliner-child-shape-lock {
+  color: #ed8936;
 }
 
 html[data-theme="dark"] .outliner-child-item.opens-group:hover,
@@ -16038,9 +18798,163 @@ html[data-theme="dark"] .export-holes-only-warning svg {
 /* ==========================================================================
    Open group: the bar that closes it again
    ========================================================================== */
+/* The newest state of the design could not be stored (#1652): stays up, red, until a save gets through. */
+.unsaved-design-banner {
+  position: fixed;
+  bottom: 140px;
+  /* Centred without a transform, which a moved panel's position cannot count from: the note is as wide as its text up
+     to 640 px, and a fixed width keeps it from being squeezed at the window's edge when it is moved there. */
+  left: max(16px, calc(50% - 320px));
+  z-index: 42;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(640px, calc(100vw - 32px));
+  padding: 10px 16px;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.4;
+  background: #c82031;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+.unsaved-design-banner strong {
+  font-size: 14px;
+}
+
+/* The title bar moves the note and holds the button that folds it to a strip (Facebook, 05.12.2026). */
+.unsaved-design-banner .unsaved-design-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -4px -8px 2px 0;
+}
+
+.unsaved-design-banner .unsaved-design-header.movable {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.unsaved-design-banner.moving .unsaved-design-header.movable {
+  cursor: grabbing;
+}
+
+.unsaved-design-banner .unsaved-design-fold {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.unsaved-design-banner .unsaved-design-fold:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.unsaved-design-banner .unsaved-design-fold:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* Folded: only the title and the button, in the lower left corner above the footer, off the middle of the work area and clear of the camera and favourites bars. Moved by hand, it
+   stays where it was put (the floating style gives left and top). */
+.unsaved-design-banner.folded:not(.floating) {
+  bottom: 42px;
+  left: 16px;
+}
+
+/* Steps right of the touch button for several parts and of the view cube when that stands in the lower left (Antigravity). */
+.layerling-editor:has(.touch-multi-select) .unsaved-design-banner.folded:not(.floating) {
+  left: 84px;
+  max-width: calc(100vw - 100px);
+}
+
+/* The view cube's gap goes before the touch button's: it is the wider one, and both clear the button. */
+@media (min-width: 641px) {
+  html[data-view-cube-position="bottom-left"] .layerling-editor .unsaved-design-banner.folded:not(.floating) {
+    left: 100px;
+    max-width: calc(100vw - 116px);
+  }
+}
+
+.unsaved-design-banner.folded {
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 4px 6px 4px 12px;
+  border-radius: 999px;
+}
+
+.unsaved-design-banner.folded .unsaved-design-header {
+  margin: 0;
+}
+
+.unsaved-design-banner.folded strong {
+  font-size: 13px;
+}
+
+/* The browser's own words and its storage figures (#1639): smaller, and selectable to copy. */
+.unsaved-design-banner .unsaved-design-detail {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.9;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Delete the history from the note itself, and the question before it does. */
+.unsaved-design-banner .unsaved-design-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.unsaved-design-banner .unsaved-design-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.unsaved-design-banner .unsaved-design-buttons button {
+  min-height: 30px;
+  padding: 4px 12px;
+  color: #8f1522;
+  font: inherit;
+  font-weight: 600;
+  background: #fff;
+  border: 1px solid #fff;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.unsaved-design-banner .unsaved-design-buttons button.danger {
+  color: #fff;
+  background: #7d101c;
+  border-color: #fff;
+}
+
+.unsaved-design-banner .unsaved-design-buttons button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
 .open-group-banner {
   position: fixed;
-  bottom: 88px;
+  bottom: calc(88px + var(--plate-bar-room, 0px));
   left: 50%;
   z-index: 41;
   display: flex;
@@ -16212,6 +19126,11 @@ html[data-theme="dark"] .shape-menu-pin.active {
   border-bottom: none;
 }
 
+/* The title bar alone has no corner to drag the width at. */
+.outliner-panel.collapsed {
+  resize: none;
+}
+
 .guide-modal h3 {
   display: flex;
   align-items: center;
@@ -16251,14 +19170,18 @@ html[data-theme="dark"] .guide-videos a {
   gap: 8px 16px;
 }
 
-.guide-footer-link {
-  padding: 6px 12px;
+.guide-full-link {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 8px 14px;
   color: #fff;
   background: #ad6206;
   border-radius: 8px;
   font-weight: 700;
   text-decoration: none;
-  white-space: nowrap;
 }
 
 html[data-theme="dark"] .inspector-help-link {
@@ -16413,6 +19336,10 @@ html[data-theme="dark"] .color-keep-button[aria-pressed="true"] {
   color: #b42318;
 }
 
+.shape-context-menu button.disabled {
+  opacity: 0.5;
+}
+
 .shape-context-menu button.danger:hover,
 .shape-context-menu button.danger:focus-visible {
   color: #8f1a12;
@@ -16430,6 +19357,7 @@ html[data-theme="dark"] .color-keep-button[aria-pressed="true"] {
 /* "Select other" can list many bodies (#804): the menu scrolls instead of running off the window. */
 .shape-context-menu {
   max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
   overflow-y: auto;
 }
 
@@ -16441,6 +19369,20 @@ html[data-theme="dark"] .color-keep-button[aria-pressed="true"] {
   vertical-align: -1px;
   border: 1px solid rgba(0, 0, 0, 0.25);
   border-radius: 50%;
+}
+
+/* A hole in "Select other" is striped and dashed, as in the object list, not in its body's colour (#2184). */
+.shape-context-menu-swatch.swatch-hole {
+  background: repeating-linear-gradient(-45deg, #cfd7df, #cfd7df 2px, #9aa5b1 2px, #9aa5b1 4px);
+  border: 1px dashed #7a889b;
+}
+
+/* "Solid" or "Hole" on the right of a row of "Select other" (#2184). */
+.shape-context-menu-note {
+  color: #84715d;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 html[data-theme="dark"] .shape-context-menu {
@@ -16471,6 +19413,7 @@ html[data-theme="dark"] .shape-context-menu button.danger:focus-visible {
 }
 
 html[data-theme="dark"] .shape-context-menu kbd,
+html[data-theme="dark"] .shape-context-menu-note,
 html[data-theme="dark"] .color-recent-label {
   color: #a79079;
 }
@@ -16523,6 +19466,20 @@ html[data-theme="dark"] .color-recent {
 
 .safe-mode-project {
   font-weight: 700;
+}
+
+/* What to try when the browser gave the 3D view no WebGL context. */
+.safe-mode-steps {
+  display: grid;
+  gap: 6px;
+}
+
+.safe-mode-steps ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-inline-start: 22px;
+  list-style: decimal;
 }
 
 .safe-mode-details {
@@ -16623,6 +19580,13 @@ html[data-theme="dark"] .color-recent {
   color: var(--muted-strong);
   font-size: 12px;
   line-height: 1.45;
+}
+
+/* The sizes of several parts (#2293): where they differ, the field says so in a word that must fit. */
+.selection-sizes .range-value-control input:placeholder-shown {
+  width: 84px;
+  font-size: 12px;
+  text-overflow: ellipsis;
 }
 
 /* A tool panel never runs off the bottom of the window (forum post 617808: the pattern panel in
@@ -16769,6 +19733,70 @@ html[data-theme="dark"] .color-recent {
   margin-bottom: -14px;
   padding-bottom: 14px;
   background: inherit;
+}
+
+/* The Split panel's buttons stay at its foot in the same way: a panel dragged low keeps them in view (Discussion #2158). */
+.split-panel > .split-panel-footer {
+  position: sticky;
+  bottom: -14px;
+  z-index: 1;
+  margin-bottom: -14px;
+  padding-bottom: 14px;
+  background: inherit;
+}
+
+/* The Split panel's message stays in view with its buttons in the same way (Discussion #2568): the
+   Stretch button's message stood at the very foot, out of sight until one scrolled down. 60px is the
+   buttons' row: gap 15 + line 1 + padding 12 + button 32. */
+.split-panel > .split-panel-error:has(+ .split-panel-footer) {
+  position: sticky;
+  bottom: 60px;
+  z-index: 1;
+  max-height: 30dvh;
+  overflow-y: auto;
+}
+
+/* What scrolls past must not show in the gap between the message and the buttons' line. */
+.split-panel > .split-panel-error + .split-panel-footer::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 1px);
+  left: 0;
+  height: 15px;
+  background: inherit;
+}
+
+html[data-theme="dark"] .split-panel > .split-panel-error:has(+ .split-panel-footer) {
+  background: #4e181d;
+}
+
+/* The message why a tool refused stays in view with the buttons (Discussion #1869): in a panel that
+   scrolls, the buttons were always there, but the message stood at the very foot, out of sight until
+   one scrolled down - a click on "Hollow" then seemed to do nothing. 60px is the height of the
+   buttons' row with its line and the gap above it; a long message scrolls inside itself. */
+.edge-modifier-panel > .edge-modifier-error:has(+ .edge-modifier-footer) {
+  position: sticky;
+  bottom: 60px;
+  z-index: 1;
+  max-height: 30dvh;
+  overflow-y: auto;
+}
+
+/* What scrolls past must not show in the gap between the message and the buttons' line. */
+.edge-modifier-panel > .edge-modifier-error + .edge-modifier-footer::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 1px);
+  left: 0;
+  height: 15px;
+  background: inherit;
+}
+
+/* The dark message is a little see-through; over the fields that scroll under it, it is not. */
+html[data-theme="dark"] .edge-modifier-panel > .edge-modifier-error:has(+ .edge-modifier-footer) {
+  background: #4e181d;
 }
 
 /* The angles at a selected point's two neighbouring corners (#149): the same, a touch quieter. */
@@ -17029,6 +20057,7 @@ html[data-theme="dark"] .top-action-body .icon-tag-ok {
 /* The window is taller than a small screen: its body scrolls, so OK stays within reach. */
 .qr-code-panel .top-action-body {
   max-height: calc(100vh - var(--editor-toolbar-height) - var(--editor-footer-height) - 96px);
+  max-height: calc(100dvh - var(--editor-toolbar-height) - var(--editor-footer-height) - 96px);
   overflow-y: auto;
 }
 
@@ -17058,6 +20087,242 @@ html[data-theme="dark"] .top-action-body .icon-tag-ok {
 html[data-theme="dark"] .qr-code-text small.qr-code-warning,
 html[data-theme="dark"] .qr-code-panel small.qr-code-warning {
   color: #ff8a70;
+}
+
+/* The tool insert window: the photo with the sheet's corners to drag, or the sheet seen from above with the
+   pockets, the insert's edge and the grip recesses. The picture is worked in, so it is larger than an icon's. */
+.tool-insert-panel .top-action-body {
+  max-height: calc(100vh - var(--editor-toolbar-height) - var(--editor-footer-height) - 96px);
+  max-height: calc(100dvh - var(--editor-toolbar-height) - var(--editor-footer-height) - 96px);
+  overflow-y: auto;
+}
+
+.tool-insert-panel .tool-insert-preview {
+  position: relative;
+  height: 264px;
+  padding: 6px;
+}
+
+/* The button that shows the picture large, at the preview's top right corner. */
+.top-action-body .tool-insert-enlarge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  place-items: center;
+  padding: 0;
+  color: #523c26;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #ebe1cf;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.top-action-body .tool-insert-enlarge:hover {
+  border-color: #d07210;
+}
+
+.tool-insert-shown-large {
+  padding: 0 24px;
+  color: #8a7663;
+  font-size: 12px;
+  text-align: center;
+}
+
+/* The picture shown large over the editor (#2427), to set the grip recesses exactly. */
+.tool-insert-large {
+  position: fixed;
+  inset: 3vh 3vw;
+  z-index: 70;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px 12px;
+  color: var(--foreground);
+  background: #fffdf9;
+  border: 1px solid #ebe1cf;
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(43, 30, 16, 0.28);
+}
+
+.tool-insert-large-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.tool-insert-large-bar small {
+  flex: 1 1 240px;
+  color: #8a7663;
+  font-size: 12px;
+}
+
+.tool-insert-large-bar .shell-openings {
+  flex: 0 1 auto;
+}
+
+.tool-insert-large-bar > button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  margin-left: auto;
+  padding: 0;
+  color: #523c26;
+  background: #fff;
+  border: 1px solid #ebe1cf;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tool-insert-large-picture {
+  display: grid;
+  min-height: 0;
+  place-items: center;
+  background: #fff;
+  border: 1px solid #ebe1cf;
+  border-radius: 8px;
+}
+
+.tool-insert-large-picture > svg {
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+}
+
+.tool-insert-preview > svg {
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+}
+
+.tool-insert-paper select {
+  height: 32px;
+  min-width: 0;
+  padding: 0 6px;
+  color: #523c26;
+  font: inherit;
+  background: #fff;
+  border: 1px solid #ebe4d7;
+  border-radius: 6px;
+}
+
+.tool-insert-panel .tool-insert-paper {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.tool-insert-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.tool-insert-sheet-edge {
+  fill: rgba(208, 114, 16, 0.12);
+  stroke: #d07210;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.tool-insert-corner {
+  fill: rgba(255, 255, 255, 0.55);
+  stroke: #d07210;
+  stroke-width: 2.5;
+  vector-effect: non-scaling-stroke;
+  cursor: grab;
+}
+
+.tool-insert-ground {
+  fill: #fff;
+  cursor: crosshair;
+}
+
+.tool-insert-edge {
+  fill: none;
+  stroke: #2f6fb3;
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.tool-insert-pocket {
+  fill: rgba(208, 114, 16, 0.22);
+  stroke: #d07210;
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+}
+
+/* A pocket taken out: drawn faint and dashed, a click puts it back. */
+.tool-insert-pocket.dropped {
+  fill: rgba(120, 120, 120, 0.12);
+  stroke: #8a8f96;
+  stroke-dasharray: 4 3;
+}
+
+/* While pockets are taken out, the pointer says so. */
+svg.taking-out .tool-insert-ground {
+  cursor: pointer;
+}
+
+.tool-insert-grip {
+  fill: rgba(47, 111, 179, 0.3);
+  stroke: #2f6fb3;
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+  cursor: move;
+}
+
+.tool-insert-grip-middle {
+  fill: #2f6fb3;
+}
+
+/* Where a click would set a grip recess, as large as it will be. */
+.tool-insert-grip-ghost {
+  fill: rgba(47, 111, 179, 0.12);
+  stroke: #2f6fb3;
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.top-action-body .tool-insert-clear {
+  justify-self: start;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.tool-insert-panel .tool-insert-size {
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+html[data-theme="dark"] .tool-insert-paper select {
+  color: #ddccb9;
+  background: #35281b;
+  border-color: #5e4c3a;
+}
+
+html[data-theme="dark"] .tool-insert-large {
+  background: #2a2017;
+  border-color: #5e4c3a;
+}
+
+html[data-theme="dark"] .tool-insert-large-bar small,
+html[data-theme="dark"] .tool-insert-shown-large {
+  color: #bba893;
+}
+
+html[data-theme="dark"] .top-action-body .tool-insert-enlarge,
+html[data-theme="dark"] .tool-insert-large-bar > button {
+  color: #ddccb9;
+  background: #35281b;
+  border-color: #5e4c3a;
 }
 
 /* An update arrived while this page was open: offer to reload (lib/newVersionWatch.ts). */
@@ -17119,6 +20384,33 @@ html[data-theme="dark"] .qr-code-panel small.qr-code-warning {
   color: white;
   background: #cf6a12;
   border-color: #b45a0c;
+}
+
+.new-version-notice-actions .primary:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+/* The open design could not be stored (#1639): reloading would lose its newest changes. */
+.new-version-notice .new-version-notice-unsaved {
+  margin: 0;
+  padding: 8px 10px;
+  color: #ffffff;
+  font-weight: 600;
+  background: #c82031;
+  border-radius: 6px;
+}
+
+.new-version-notice-actions .danger {
+  color: #ffffff;
+  background: #c82031;
+  border-color: #a81a29;
+}
+
+/* A panel whose code did not load (lib/lazyPanel.tsx): at the left, so the offer to reload can stand beside it. */
+.new-version-notice.lazy-panel-failed {
+  right: auto;
+  left: 16px;
 }
 
 /* Interactive Help (#424): while it is on the pointer is a question mark and whatever has a name
@@ -17240,6 +20532,11 @@ html[data-theme="dark"] .interactive-help-window a:not(.primary):not(.secondary)
   color: inherit;
   font: inherit;
   cursor: pointer;
+  /* Held on a phone or tablet: no text selection, magnifier or long-press menu, and the touch stays with the button (#1671). */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
 }
 
 .simple-mode-hold::after {
@@ -17264,6 +20561,7 @@ html[data-theme="dark"] .interactive-help-window a:not(.primary):not(.secondary)
 .dashboard-welcome-switch a,
 .dashboard-welcome-videos a,
 .whats-new-note a,
+.announcement-body a,
 .guide-videos a,
 .interactive-help-more a {
   color: #8f4700;
@@ -17276,6 +20574,7 @@ html[data-theme="dark"] .interactive-help-window a:not(.primary):not(.secondary)
 .dashboard-welcome-switch a:hover,
 .dashboard-welcome-videos a:hover,
 .whats-new-note a:hover,
+.announcement-body a:hover,
 .guide-videos a:hover,
 .interactive-help-more a:hover {
   color: #ad6206;
@@ -17285,6 +20584,7 @@ html[data-theme="dark"] .interactive-help-window a:not(.primary):not(.secondary)
 .dashboard-welcome-switch a[target="_blank"]::after,
 .dashboard-welcome-videos a[target="_blank"]::after,
 .whats-new-note a[target="_blank"]::after,
+.announcement-body a[target="_blank"]::after,
 .guide-videos a[target="_blank"]::after,
 .interactive-help-more a[target="_blank"]::after {
   content: "\00a0\2197\FE0E";
@@ -17296,6 +20596,7 @@ html[data-theme="dark"] .interactive-help-window a:not(.primary):not(.secondary)
 html[data-theme="dark"] .dashboard-welcome-switch a,
 html[data-theme="dark"] .dashboard-welcome-videos a,
 html[data-theme="dark"] .whats-new-note a,
+html[data-theme="dark"] .announcement-body a,
 html[data-theme="dark"] .guide-videos a,
 html[data-theme="dark"] .interactive-help-more a {
   color: #f3a452;
@@ -17304,9 +20605,15 @@ html[data-theme="dark"] .interactive-help-more a {
 html[data-theme="dark"] .dashboard-welcome-switch a:hover,
 html[data-theme="dark"] .dashboard-welcome-videos a:hover,
 html[data-theme="dark"] .whats-new-note a:hover,
+html[data-theme="dark"] .announcement-body a:hover,
 html[data-theme="dark"] .guide-videos a:hover,
 html[data-theme="dark"] .interactive-help-more a:hover {
   color: #ffc784;
+}
+
+/* The picture of an announcement is a link too, but without the arrow after it. */
+.announcement-body a.announcement-image-link[target="_blank"]::after {
+  content: none;
 }
 
 /* The bar of build plates (Discussion #456): at the foot of the view, in the middle, like the camera column in look. */
@@ -17329,12 +20636,30 @@ html[data-theme="dark"] .interactive-help-more a:hover {
   font-size: 13px;
 }
 
+/* The lines under the view stand above the bar of build plates while it is open (Issue #1991). */
+body:has(.plate-bar) {
+  --plate-bar-room: 54px;
+}
+
 .plate-bar-chips,
 .plate-bar-tools {
   display: flex;
   align-items: center;
   gap: 3px;
   min-width: 0;
+}
+
+/* The chips scroll before a tool is pushed out of the bar. */
+.plate-bar-tools {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 860px) {
+  .plate-bar-tools {
+    flex: 0 1 auto;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
 }
 
 .plate-bar-chips {
@@ -17417,6 +20742,32 @@ html[data-theme="dark"] .interactive-help-more a:hover {
   font: inherit;
 }
 
+/* Beside the docked properties the bar stays clear of them, so its last buttons are in reach; the chips scroll. */
+@media (min-width: 1200px) {
+  .workplane-stage:has(> .shape-inspector) .plate-bar {
+    left: calc(50% - 125px);
+    max-width: calc(100% - 420px);
+  }
+}
+
+.plate-bar-per-row {
+  flex: 0 0 auto;
+  height: 32px;
+  max-width: 130px;
+  padding: 0 6px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid #e3d2bf;
+  border-radius: 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+html[data-theme="dark"] .plate-bar-per-row {
+  background: #281e14;
+  border-color: #5b4b3a;
+}
+
 .plate-bar-separator {
   flex: 0 0 auto;
   width: 1px;
@@ -17429,6 +20780,80 @@ html[data-theme="dark"] .interactive-help-more a:hover {
   margin: 6px 0 0;
   opacity: 0.75;
   font-size: 12px;
+}
+
+/* The colours of a 3MF as the slicer's filaments (export window). */
+.export-color-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.export-color-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.export-color-number {
+  min-width: 1.2em;
+  font-weight: 700;
+  text-align: right;
+}
+
+/* The filament number of a colour, chosen to match the printer (#2636). */
+.export-color-number-select {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-color-unused {
+  opacity: 0.6;
+  font-style: italic;
+}
+
+.export-color-renumber {
+  display: block;
+  width: fit-content;
+  margin-top: 8px;
+}
+
+.export-color-swatch {
+  width: 16px;
+  height: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: 4px;
+}
+
+.export-color-code {
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-color-similar {
+  margin-top: 8px;
+}
+
+.export-color-combine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.export-color-combine select {
+  font-variant-numeric: tabular-nums;
+}
+
+.export-color-combine button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 html[data-theme="dark"] .plate-bar {
@@ -17475,4 +20900,1304 @@ html[data-theme="dark"] .plate-bar-separator {
   width: 32px;
   height: 32px;
   color: inherit;
+}
+
+/* Tinted tiles for the inspector cards: each fold-away section keeps its own colour, in both themes. */
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) {
+  background: rgba(217, 118, 28, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(217, 118, 28, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) > .property-card-header {
+  color: #9A520F;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) > .property-card-header:hover {
+  background: rgba(217, 118, 28, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(217, 118, 28) 0 var(--slider-pos), rgba(217, 118, 28, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(217, 118, 28);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(217, 118, 28, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(217, 118, 28);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(217, 118, 28);
+}
+.property-card:has(> .property-card-header[aria-controls^="properties-"]) .check-property input {
+  accent-color: rgb(217, 118, 28);
+  --sw: rgb(217, 118, 28);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="properties-"]) {
+  background: rgba(217, 118, 28, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(217, 118, 28, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="properties-"]) > .property-card-header {
+  color: #F2A453;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(217, 118, 28) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="properties-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) {
+  background: rgba(70, 130, 200, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(70, 130, 200, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) > .property-card-header {
+  color: #245C99;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) > .property-card-header:hover {
+  background: rgba(70, 130, 200, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(70, 130, 200) 0 var(--slider-pos), rgba(70, 130, 200, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(70, 130, 200);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(70, 130, 200, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(70, 130, 200);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(70, 130, 200);
+}
+.property-card:has(> .property-card-header[aria-controls^="position-"]) .check-property input {
+  accent-color: rgb(70, 130, 200);
+  --sw: rgb(70, 130, 200);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="position-"]) {
+  background: rgba(70, 130, 200, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(70, 130, 200, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="position-"]) > .property-card-header {
+  color: #9CC4F2;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(70, 130, 200) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="position-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) {
+  background: rgba(40, 170, 140, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(40, 170, 140, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) > .property-card-header {
+  color: #17705D;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) > .property-card-header:hover {
+  background: rgba(40, 170, 140, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(40, 170, 140) 0 var(--slider-pos), rgba(40, 170, 140, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(40, 170, 140);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(40, 170, 140, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(40, 170, 140);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(40, 170, 140);
+}
+.property-card:has(> .property-card-header[aria-controls^="rotation-"]) .check-property input {
+  accent-color: rgb(40, 170, 140);
+  --sw: rgb(40, 170, 140);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="rotation-"]) {
+  background: rgba(40, 170, 140, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(40, 170, 140, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="rotation-"]) > .property-card-header {
+  color: #7FDEC6;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(40, 170, 140) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="rotation-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) {
+  background: rgba(140, 110, 210, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(140, 110, 210, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) > .property-card-header {
+  color: #5B3FA8;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) > .property-card-header:hover {
+  background: rgba(140, 110, 210, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(140, 110, 210) 0 var(--slider-pos), rgba(140, 110, 210, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(140, 110, 210);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(140, 110, 210, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(140, 110, 210);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(140, 110, 210);
+}
+.property-card:has(> .property-card-header[aria-controls^="taper-"]) .check-property input {
+  accent-color: rgb(140, 110, 210);
+  --sw: rgb(140, 110, 210);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="taper-"]) {
+  background: rgba(140, 110, 210, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(140, 110, 210, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="taper-"]) > .property-card-header {
+  color: #C3AFF2;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(140, 110, 210) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="taper-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) {
+  background: rgba(210, 90, 120, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(210, 90, 120, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) > .property-card-header {
+  color: #A02B52;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) > .property-card-header:hover {
+  background: rgba(210, 90, 120, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(210, 90, 120) 0 var(--slider-pos), rgba(210, 90, 120, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(210, 90, 120);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(210, 90, 120, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(210, 90, 120);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(210, 90, 120);
+}
+.property-card:has(> .property-card-header[aria-controls^="twist-"]) .check-property input {
+  accent-color: rgb(210, 90, 120);
+  --sw: rgb(210, 90, 120);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="twist-"]) {
+  background: rgba(210, 90, 120, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(210, 90, 120, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="twist-"]) > .property-card-header {
+  color: #F29DB4;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(210, 90, 120) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="twist-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) {
+  background: rgba(130, 170, 50, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(130, 170, 50, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) > .property-card-header {
+  color: #4F6B12;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) > .property-card-header:hover {
+  background: rgba(130, 170, 50, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(130, 170, 50) 0 var(--slider-pos), rgba(130, 170, 50, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(130, 170, 50);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(130, 170, 50, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(130, 170, 50);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(130, 170, 50);
+}
+.property-card:has(> .property-card-header[aria-controls^="slope-"]) .check-property input {
+  accent-color: rgb(130, 170, 50);
+  --sw: rgb(130, 170, 50);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="slope-"]) {
+  background: rgba(130, 170, 50, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(130, 170, 50, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="slope-"]) > .property-card-header {
+  color: #BFE070;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(130, 170, 50) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="slope-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) {
+  background: rgba(196, 150, 30, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(196, 150, 30, 0.45);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) > .property-card-header {
+  color: #7A5C06;
+  font-weight: 650;
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) > .property-card-header:hover {
+  background: rgba(196, 150, 30, 0.2);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(196, 150, 30) 0 var(--slider-pos), rgba(196, 150, 30, 0.24) var(--slider-pos) 100%);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-webkit-slider-thumb {
+  border-color: rgb(196, 150, 30);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(196, 150, 30, 0.24);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-moz-range-progress {
+  background: rgb(196, 150, 30);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-moz-range-thumb {
+  border-color: rgb(196, 150, 30);
+}
+.property-card:has(> .property-card-header[aria-controls^="narrow-"]) .check-property input {
+  accent-color: rgb(196, 150, 30);
+  --sw: rgb(196, 150, 30);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="narrow-"]) {
+  background: rgba(196, 150, 30, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(196, 150, 30, 0.5);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="narrow-"]) > .property-card-header {
+  color: #E8C660;
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, rgb(196, 150, 30) 0 var(--slider-pos), rgba(255, 255, 255, 0.16) var(--slider-pos) 100%);
+}
+html[data-theme="dark"] .property-card:has(> .property-card-header[aria-controls^="narrow-"]) .range-control input[type="range"]::-moz-range-track {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* A symbol before each section title, so the sections are told apart by more than their colour. */
+.property-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.property-card-title svg {
+  flex: 0 0 auto;
+}
+
+/* A switch that belongs to the slider above it: a little in, with a small line up to that slider. */
+.check-property-sub {
+  position: relative;
+  margin-left: 6px;
+  padding-left: 24px;
+}
+.check-property-sub::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: -12px;
+  width: 11px;
+  height: 21px;
+  border-left: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  border-bottom-left-radius: 4px;
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Sliding switches instead of tick boxes inside the inspector cards: the label on the left, the switch on the right, in the colour of its section. */
+.property-card .check-property {
+  flex-direction: row-reverse;
+  justify-content: space-between;
+}
+.property-card .check-property > span {
+  flex: 1 1 auto;
+}
+.property-card .check-property input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  border: 1.5px solid #8a7b6a;
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.06);
+  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.property-card .check-property input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #8a7b6a;
+  transition: left 0.15s, background-color 0.15s;
+}
+.property-card .check-property input[type="checkbox"]:checked {
+  border-color: var(--sw, #b3711f);
+  background: var(--sw, #b3711f);
+}
+.property-card .check-property input[type="checkbox"]:checked::after {
+  left: 21px;
+  background: #fff;
+}
+.property-card .check-property input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--sw, #b3711f);
+  outline-offset: 2px;
+}
+.property-card .check-property input[type="checkbox"]:disabled {
+  opacity: 0.5;
+}
+html[data-theme="dark"] .property-card .check-property input[type="checkbox"] {
+  border-color: #7d7d7d;
+  background: rgba(0, 0, 0, 0.25);
+}
+html[data-theme="dark"] .property-card .check-property input[type="checkbox"]::after {
+  background: #989898;
+}
+html[data-theme="dark"] .property-card .check-property input[type="checkbox"]:checked {
+  border-color: var(--sw, #b3711f);
+  background: color-mix(in srgb, var(--sw, #b3711f) 22%, #0a0a0a);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--sw, #b3711f) 50%, transparent);
+}
+html[data-theme="dark"] .property-card .check-property input[type="checkbox"]:checked::after {
+  background: color-mix(in srgb, var(--sw, #b3711f) 65%, white);
+}
+
+/* The other cards of the inspector (Wrap around a cylinder, Surface texture, ...) are tiles of the same shape in a
+   neutral colour, so that the colours stay the signs of the object's own sections. The coloured sections above are
+   more specific and keep theirs. */
+.property-card {
+  background: rgba(93, 71, 49, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(93, 71, 49, 0.24);
+}
+html[data-theme="dark"] .property-card {
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+}
+
+/* Choice fields in the dark theme: the closed field is dark like the number fields beside it. The list that opens
+   keeps the light colour scheme (see .select-property select above, the Chrome-on-Linux hover fix), and its
+   options say their colours outright, dark text on a light ground, so the row under the pointer stays readable. */
+html[data-theme="dark"] .select-property select {
+  color: #f1eee9;
+  background-color: rgba(0, 0, 0, 0.35);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: none;
+}
+html[data-theme="dark"] .select-property select option {
+  color: #3b2f22;
+  background-color: #fff;
+}
+
+/* The title bar of a card reaches the edges of its tile, so the shade under the pointer fills the whole bar. The shade
+   is a lighter touch of the tile's own colour (coloured sections above), or a neutral one for the other cards. */
+.property-card > button.property-card-header {
+  width: calc(100% + 28px);
+  margin: 0 -14px;
+  padding: 0 14px;
+  border-radius: 8px 8px 0 0;
+}
+.property-card.collapsed > button.property-card-header {
+  border-radius: 8px;
+}
+.property-card > button.property-card-header:hover {
+  background: rgba(93, 71, 49, 0.1);
+}
+html[data-theme="dark"] .property-card > button.property-card-header:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* Shown with every pointer: a tablet has no Alt/Ctrl key, and many Linux desktops take Alt+click to move the window (#1770, #2659). */
+.align-mode-toggles {
+  position: absolute;
+  left: 12px;
+  bottom: 72px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.align-size-toggle {
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--foreground);
+  font: 600 13px var(--font-ui);
+  box-shadow: 0 2px 8px rgba(40, 27, 13, 0.22);
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.align-middle-toggle {
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--foreground);
+  font: 600 13px var(--font-ui);
+  box-shadow: 0 2px 8px rgba(40, 27, 13, 0.22);
+  pointer-events: auto;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+/* With a mouse the tool rail stands at the left edge; the switches go beside it. The rail is two buttons wide (10 to about
+   110 pixels) and lies above the switches, so 76 pixels hid the first half of the label under it. */
+@media not all and (any-pointer: coarse) {
+  .align-mode-toggles {
+    left: 122px;
+    bottom: 16px;
+  }
+}
+
+.align-size-toggle.on,
+.align-middle-toggle.on {
+  background: rgba(173, 89, 0, 0.92);
+  border-color: rgba(173, 89, 0, 0.92);
+  color: #fff;
+}
+
+/* Print analysis (Druckanalyse) and its layer view. */
+.layer-check-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 8px;
+  align-items: center;
+}
+
+.layer-check-progress .tool-status {
+  margin: 0;
+}
+
+.layer-check-progress progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 8px;
+  accent-color: #e8851a;
+}
+
+.layer-check-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.layer-check-filters label,
+.layer-view-play label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: #6d5133;
+}
+
+.layer-check-filters select,
+.layer-view-play select {
+  min-width: 120px;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: 12px;
+  color: #3a2816;
+  background: #fffdf9;
+  border: 1px solid #dccdb8;
+  border-radius: 6px;
+}
+
+/* Findings in the mold window: each with its level, what it is and what helps. */
+.layer-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layer-check-list.stale {
+  opacity: 0.55;
+}
+
+.layer-check-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px 8px;
+  color: #3a2816;
+  background: #fbf8f3;
+  border: 1px solid #ede5d6;
+  border-left: 4px solid #f2c230;
+  border-radius: 6px;
+}
+
+.layer-check-row.problem {
+  border-left-color: #e5484d;
+}
+
+.layer-check-row.active {
+  background: #fff1de;
+  box-shadow: 0 0 0 2px rgba(232, 133, 26, 0.45);
+}
+
+.layer-check-row > .print-check-show {
+  align-self: flex-end;
+}
+
+.layer-check-row-main {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.layer-check-row-main > svg {
+  flex: none;
+  margin-top: 1px;
+  color: #c79a00;
+}
+
+.layer-check-row.problem .layer-check-row-main > svg {
+  color: #e5484d;
+}
+
+.layer-check-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.layer-check-row-level {
+  color: #867360;
+  font-size: 11px;
+}
+
+.layer-check-remedy {
+  color: #8a5a1c;
+}
+
+.layer-check-clear {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0 0;
+  color: #2f7d4a;
+  font-size: 12px;
+}
+
+.layer-check-note {
+  margin: 8px 0 0;
+  color: #867360;
+  font-size: 11px;
+  font-style: italic;
+}
+
+.layer-view-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.layer-view-steps {
+  display: flex;
+  gap: 4px;
+}
+
+.layer-view-steps button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  color: #6d5133;
+  background: #fffdf9;
+  border: 1px solid #dccdb8;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.layer-view-steps button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.layer-view {
+  margin-top: 10px;
+}
+
+.layer-view-readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: #6d5133;
+}
+
+.layer-view-readout strong {
+  color: #3a2816;
+  font-size: 13px;
+}
+
+.layer-view-active {
+  padding: 1px 6px;
+  color: #5c4300;
+  background: #fbe9a6;
+  border-radius: 999px;
+}
+
+.layer-view-active.problem {
+  color: #7a1418;
+  background: #f9d0d1;
+}
+
+.layer-view-slider {
+  display: grid;
+  grid-template-columns: 22px 10px 1fr;
+  gap: 6px;
+  align-items: start;
+  margin-bottom: 10px;
+}
+
+.layer-view-track {
+  position: relative;
+  width: 10px;
+  margin: 0 auto;
+  background: #ede5d6;
+  border-radius: 5px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.layer-view-track:focus-visible {
+  outline: 2px solid #e8851a;
+  outline-offset: 3px;
+}
+
+.layer-view-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: #8fb3e0;
+  border-radius: 0 0 5px 5px;
+}
+
+.layer-view-range {
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  background: rgba(47, 95, 158, 0.25);
+  border-radius: 3px;
+}
+
+.layer-view-thumb {
+  position: absolute;
+  left: -6px;
+  width: 22px;
+  height: 12px;
+  background: #fffdf9;
+  border: 2px solid #2f5f9e;
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.layer-view-marks {
+  position: relative;
+}
+
+.layer-view-mark {
+  position: absolute;
+  left: 0;
+  width: 10px;
+  padding: 0;
+  background: #f2c230;
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.layer-view-mark.problem {
+  background: #e5484d;
+}
+
+.layer-view-mark.active {
+  box-shadow: 0 0 0 2px #2f5f9e;
+}
+
+.layer-view-chart {
+  width: 100%;
+  background: #fbf8f3;
+  border: 1px solid #ede5d6;
+  border-radius: 6px;
+  cursor: crosshair;
+}
+
+.layer-view-chart path {
+  fill: rgba(47, 95, 158, 0.28);
+  stroke: #2f5f9e;
+  stroke-width: 0.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.layer-view-chart line {
+  stroke: #e8851a;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.layer-view-from {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.layer-view-play {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  margin: 8px 0;
+}
+
+html[data-theme="dark"] .layer-check-row {
+  color: #ecdcc9;
+  background: #2f2418;
+  border-color: #53412f;
+}
+
+html[data-theme="dark"] .layer-check-row.active {
+  background: #3f2c18;
+}
+
+html[data-theme="dark"] .layer-check-row-level,
+html[data-theme="dark"] .layer-check-note,
+html[data-theme="dark"] .layer-view-readout,
+html[data-theme="dark"] .layer-check-filters label,
+html[data-theme="dark"] .layer-view-play label {
+  color: #bfa98f;
+}
+
+html[data-theme="dark"] .layer-check-remedy {
+  color: #f0b46c;
+}
+
+.tool-plain-section > strong {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.mold-analysis p {
+  margin: 4px 0;
+  font-size: 13px;
+}
+
+.mold-analysis.stale {
+  opacity: 0.6;
+}
+
+.mold-option-figure {
+  font-weight: 500;
+  opacity: 0.8;
+}
+
+.mold-vents {
+  display: grid;
+  gap: 4px;
+}
+
+.mold-openings ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mold-openings li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.mold-openings li button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.mold-openings li button:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.18);
+}
+
+html[data-theme="dark"] .layer-view-readout strong {
+  color: #ecdcc9;
+}
+
+html[data-theme="dark"] .layer-check-filters select,
+html[data-theme="dark"] .layer-view-play select,
+html[data-theme="dark"] .layer-view-steps button {
+  color: #ecdcc9;
+  background: #35281b;
+  border-color: #6a5440;
+}
+
+html[data-theme="dark"] .layer-view-track {
+  background: #53412f;
+}
+
+html[data-theme="dark"] .layer-view-chart {
+  background: #2f2418;
+  border-color: #53412f;
+}
+
+html[data-theme="dark"] .layer-view-chart path {
+  fill: rgba(143, 179, 224, 0.3);
+  stroke: #8fb3e0;
+}
+
+/* A multicolour group's parts, each with its own colour, under the Multicolor switch. */
+.part-colors {
+  display: grid;
+  gap: 4px;
+  grid-column: 1 / -1;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.part-colors > span {
+  opacity: 0.8;
+}
+
+.part-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.part-color-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.part-color-row input[type="color"] {
+  flex: none;
+  width: 32px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 5px;
+  background: none;
+  cursor: pointer;
+}
+
+/* Fill gaps: its size and its button, under the paint tool's settings. */
+.paint-panel .paint-gaps {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+}
+
+.paint-panel .paint-gaps > .paint-gaps-button {
+  justify-content: center;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.paint-panel .paint-gaps > .paint-gaps-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* The material look at the bottom of the colour card (Discussion #1529): finishes as small chips, ready materials as swatches with their name. */
+.finish-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.finish-choice {
+  padding: 4px 8px;
+  border: 1px solid rgba(68, 50, 31, 0.22);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.finish-choice[aria-pressed="true"] {
+  border-color: #c4682c;
+  background: rgba(196, 104, 44, 0.14);
+  font-weight: 700;
+}
+
+.finish-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.finish-preset {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 3px 6px 3px 3px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.finish-preset > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finish-preset:hover:not(:disabled),
+.finish-choice:hover:not(:disabled) {
+  background: rgba(152, 132, 111, 0.12);
+}
+
+.finish-preset.selected {
+  border-color: #c4682c;
+}
+
+.finish-preset-swatch {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(68, 50, 31, 0.22);
+  border-radius: 999px;
+  background: var(--shape-swatch);
+}
+
+/* A hint of the look on the swatch itself: a highlight for metal, rings for wood, mottling for stone. */
+.finish-preset[data-finish="metal"] .finish-preset-swatch,
+.finish-preset[data-finish="brushed"] .finish-preset-swatch {
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.85), transparent 45%), linear-gradient(160deg, var(--shape-swatch) 30%, rgba(0, 0, 0, 0.35)), var(--shape-swatch);
+}
+
+.finish-preset[data-finish="wood"] .finish-preset-swatch {
+  background: repeating-radial-gradient(circle at 0% 50%, transparent 0 3px, rgba(60, 30, 10, 0.28) 3px 4px), var(--shape-swatch);
+}
+
+.finish-preset[data-finish="stone"] .finish-preset-swatch {
+  background: radial-gradient(circle at 30% 60%, rgba(0, 0, 0, 0.22) 0 2px, transparent 3px), radial-gradient(circle at 70% 30%, rgba(0, 0, 0, 0.18) 0 2px, transparent 3px), linear-gradient(135deg, transparent 45%, rgba(0, 0, 0, 0.25) 50%, transparent 55%), var(--shape-swatch);
+}
+
+.finish-hint {
+  color: #84715d;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+html[data-theme="dark"] .finish-choice,
+html[data-theme="dark"] .finish-preset-swatch {
+  border-color: #6a5640;
+}
+
+html[data-theme="dark"] .finish-hint {
+  color: #b9a68f;
+}
+
+/* Lock, shield and eye in the properties header (#2413): larger, and a lock or hidden state is a filled orange button that stands out on any colour scheme. */
+.shape-inspector-header .inspector-header-actions .inspector-header-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.shape-inspector-header .inspector-header-actions .inspector-header-icon > svg {
+  width: 20px;
+  height: 20px;
+}
+
+.shape-inspector-header .inspector-header-actions .inspector-header-icon.active,
+.shape-inspector-header.movable .inspector-header-actions .inspector-header-icon.active,
+html[data-theme="dark"] .shape-inspector-header.movable .inspector-header-actions .inspector-header-icon.active {
+  color: #ffffff;
+  background: #d3710c;
+}
+
+.shape-inspector-header .inspector-header-actions .inspector-header-icon.active:hover,
+.shape-inspector-header.movable .inspector-header-actions .inspector-header-icon.active:hover,
+html[data-theme="dark"] .shape-inspector-header.movable .inspector-header-actions .inspector-header-icon.active:hover {
+  color: #ffffff;
+  background: #b85f08;
+}
+
+/* The legal pages sit in the trademark line on the start page (Discussion #2450): a little room round their dots. */
+.dashboard-trademark .dashboard-legal-dot {
+  margin: 0 6px;
+}
+
+/* Pinned sizes (Discussion #2458): sizes that stay on screen and follow their body. */
+.pinned-size-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.pinned-size-guides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pinned-size-guides .dimension-line {
+  marker-start: url("#pinned-dimension-arrow");
+  marker-end: url("#pinned-dimension-arrow");
+}
+
+.pinned-size-guides marker path {
+  fill: rgba(33, 27, 20, 0.88);
+}
+
+html[data-theme="dark"] .pinned-size-guides .dimension-extension,
+html[data-theme="dark"] .pinned-size-guides .dimension-line {
+  stroke: rgba(240, 232, 222, 0.88);
+}
+
+html[data-theme="dark"] .pinned-size-guides marker path {
+  fill: rgba(240, 232, 222, 0.88);
+}
+
+.dimension-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 11;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(235, 228, 220, 0.86);
+  color: #6b5a47;
+  cursor: pointer;
+  pointer-events: auto;
+  /* Beside the number's box, on its right; --pin-shift follows the width of the number. */
+  transform: translate3d(var(--overlay-x, 0), var(--overlay-y, 0), 0) translate(calc(-50% + var(--pin-shift, 36px)), -50%);
+  will-change: transform;
+  box-shadow: 0 1px 4px rgba(58, 40, 20, 0.09);
+}
+
+.dimension-pin svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+
+.dimension-pin:hover,
+.dimension-pin:focus-visible {
+  color: #e17709;
+  outline: none;
+}
+
+.dimension-pin.pinned {
+  color: #fff;
+  background: #e17709;
+  border-color: #b45a00;
+}
+
+html[data-theme="dark"] .dimension-pin:not(.pinned) {
+  background: rgba(44, 38, 32, 0.94);
+  border-color: rgba(120, 104, 88, 0.7);
+  color: #d8c9b8;
+}
+
+html[data-theme="dark"] .dimension-pin:not(.pinned):hover,
+html[data-theme="dark"] .dimension-pin:not(.pinned):focus-visible {
+  color: #e17709;
+}
+
+/* Folders of the object list (Discussion #2311). */
+.outliner-folder-icon {
+  flex: none;
+  color: #b7791f;
+}
+
+.outliner-folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 16px;
+  border-top: 1px dashed #ede6da;
+  border-left: 3px solid #ede6da;
+}
+
+/* A selected folder shows its own line as selected; its objects mark themselves. */
+.outliner-item.outliner-folder.selected {
+  background: transparent;
+  box-shadow: none;
+}
+
+.outliner-item.outliner-folder.selected > .outliner-row-main {
+  background: #f6d9ae;
+  box-shadow: inset 4px 0 0 #d97a1c;
+}
+
+.outliner-item.outliner-folder:hover {
+  background: transparent;
+}
+
+.outliner-item.outliner-folder > .outliner-row-main:hover {
+  background: rgba(240, 234, 224, 0.6);
+}
+
+/* Only the buttons of the row under the mouse, not of every object in the folder. */
+.outliner-item.outliner-folder:hover .outliner-folder-list .outliner-item:not(:hover) .outliner-action-btn.rename-btn {
+  opacity: 0;
+}
+
+.outliner-item.outliner-folder.drop-before {
+  box-shadow: inset 0 2px 0 #d9832b;
+}
+
+.outliner-item.outliner-folder.drop-into {
+  box-shadow: inset 0 0 0 2px #d9832b;
+}
+
+html[data-theme="dark"] .outliner-folder-list {
+  border-color: #443a30;
+}
+
+html[data-theme="dark"] .outliner-item.outliner-folder.selected {
+  background: transparent;
+  box-shadow: none;
+}
+
+html[data-theme="dark"] .outliner-item.outliner-folder.selected > .outliner-row-main {
+  background: #5a4424;
+  box-shadow: inset 4px 0 0 #f6ad55;
+}
+
+html[data-theme="dark"] .outliner-item.outliner-folder > .outliner-row-main:hover {
+  background: rgba(48, 41, 34, 0.6);
+}
+
+/* A name tag's logo (Discussion #2604): a section of its own on the card, closed while the tag has none. */
+.name-tag-logo {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #e4d6c6;
+  border-radius: 10px;
+}
+
+.name-tag-logo-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  color: #746352;
+  font: 700 14px/1.2 var(--font-ui);
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.name-tag-logo-header > small {
+  margin-left: auto;
+  overflow: hidden;
+  color: #9a8a79;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.name-tag-logo-header > svg.collapsed {
+  transform: rotate(-90deg);
+}
+
+.name-tag-logo-body {
+  display: grid;
+  gap: 8px;
+}
+
+.name-tag-logo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+html[data-theme="dark"] .name-tag-logo {
+  border-color: #3b4046;
+}
+
+html[data-theme="dark"] .name-tag-logo-header {
+  color: #c9ccd1;
 }

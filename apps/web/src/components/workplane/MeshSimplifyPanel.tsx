@@ -2,17 +2,22 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { installSafariBufferUploads } from "@/lib/safariBufferUploads";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { leftButtonCameraAction } from "@/lib/cameraMouseButtons";
 import { AlertTriangle, Check, LoaderCircle, X } from "lucide-react";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { numberLocale, t } from "@/lib/i18n";
-import { simplifyTrianglePositionsOffThread } from "@/lib/geometryWorker";
+import { escapeWasHandled, markEscapeHandled } from "@/lib/escapeHandled";
+import { isNonTextControl, isTypingTarget, modalHoldsKeys } from "@/lib/editorKeyTargets";
+import { forgetSimplifySourceOffThread, simplifyKeptSourceOffThread } from "@/lib/geometryWorker";
 import { simplifyStoppedShort, type SimplifiedMesh } from "@/lib/meshSimplify";
 import { displayShapeName } from "@/lib/shapeCatalog";
+import { bodyLocked } from "@/lib/shapeLock";
 import { useLanguage } from "@/lib/useLanguage";
 import { useMovablePanel, type MovablePanelOptions } from "@/lib/useMovablePanel";
-import { shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
+import { meshSimplifySourcePositions } from "@/lib/simplifiedMeshShape";
+import { preservesEdgeTreatmentSize, shapeDepth, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
 
 type CompareState = {
@@ -29,6 +34,8 @@ type CompareState = {
 const MIN_KEEP_PERCENT = 1;
 const MAX_KEEP_PERCENT = 99;
 const KEEP_EDGES_KEY = "layerling.editor.simplifyKeepEdges";
+/** Above this many triangles the panel opens without the lines of the mesh; the box still shows them. */
+const WIRE_FROM_START_TRIANGLES = 250_000;
 
 /** "Keep edges and holes" is on until it is switched off once; then it stays off for the next mesh too. */
 function storedKeepEdges() {
@@ -78,13 +85,22 @@ export function MeshSimplifyPanel({
   onCancel,
 }: {
   shape: WorkplaneShape;
-  /** Takes the simplified triangle soup, in the frame of the shape's mesh, and whether its edges were kept. */
+  /** Takes the simplified triangle soup, in the frame of meshSimplifySourcePositions, and whether its edges were kept. */
   onApply: (positions: number[], keepEdges: boolean) => void;
   onCancel: () => void;
 }) {
   useLanguage();
   const mesh = shape.importedMesh;
-  const positions = mesh?.positions;
+  // A body whose fillets kept their size while it was resized is simplified as it stands (Antigravity round 28): its
+  // stored mesh, stretched evenly, would come out with oval fillets and bores. Kept while the body stays that size.
+  const asStanding = Boolean(mesh) && preservesEdgeTreatmentSize(shape);
+  const standingWidth = shapeWidth(shape);
+  const standingDepth = shapeDepth(shape);
+  const positions = useMemo(
+    () => (asStanding ? meshSimplifySourcePositions(shape) : mesh?.positions),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [asStanding, mesh, standingWidth, standingDepth, shape.height],
+  );
   const sourceTriangles = Math.floor((positions?.length ?? 0) / 9);
   const minTarget = Math.max(4, Math.ceil(sourceTriangles * MIN_KEEP_PERCENT / 100));
   const maxTarget = Math.max(minTarget, Math.floor(sourceTriangles * MAX_KEEP_PERCENT / 100));
@@ -100,7 +116,13 @@ export function MeshSimplifyPanel({
   const [percentDraft, setPercentDraft] = useState<string | null>(null);
   const [result, setResult] = useState<SimplifiedMesh | null>(null);
   const [busy, setBusy] = useState(true);
-  const [showTriangles, setShowTriangles] = useState(true);
+  // The last count asked for could not be worked out: the panel says so instead of working on forever (#2163).
+  const [failed, setFailed] = useState(false);
+  // The lines of a large mesh take a list of six numbers per triangle from the view (48 MB and as much graphics memory
+  // for two million triangles) and blur into grey anyway: they start switched off there.
+  const [showTriangles, setShowTriangles] = useState(() => sourceTriangles <= WIRE_FROM_START_TRIANGLES);
+  // The worker keeps the mesh between two counts; it lets it go with the panel.
+  useEffect(() => forgetSimplifySourceOffThread, []);
   const [keepEdges, setKeepEdges] = useState(storedKeepEdges);
   // The panel leaves the settings panel free, so the body's name and size stay in view.
   const [rightInset, setRightInset] = useState(16);
@@ -109,6 +131,8 @@ export function MeshSimplifyPanel({
   // A mesh that changed under the panel (applied, undone) starts over at half of what it has now.
   useEffect(() => {
     setTarget(clampTarget(sourceTriangles / 2));
+    setTargetDraft(null);
+    setPercentDraft(null);
     setResult(null);
     // clampTarget only depends on sourceTriangles.
   }, [positions, sourceTriangles]);
@@ -119,9 +143,10 @@ export function MeshSimplifyPanel({
     // A value that is no longer wanted is called off in the worker too (lib/geometryWorker.ts).
     const controller = new AbortController();
     setBusy(true);
+    setFailed(false);
     // The slider reports every step of a drag; only where it rests is worked out.
     const timer = window.setTimeout(() => {
-      simplifyTrianglePositionsOffThread(positions, target, controller.signal, { keepEdges })
+      simplifyKeptSourceOffThread(positions, target, controller.signal, { keepEdges })
         .then((next) => {
           if (stale) return;
           setResult(next);
@@ -131,6 +156,7 @@ export function MeshSimplifyPanel({
           if (stale) return;
           setResult(null);
           setBusy(false);
+          setFailed(true);
         });
     }, 180);
     return () => {
@@ -161,11 +187,16 @@ export function MeshSimplifyPanel({
   }, [movable.moved, movable.panelRef]);
 
   useEffect(() => {
+    // On the document, after React's handlers (the fields keep their Esc) and ahead of the editor's listener on the
+    // window, which would otherwise take the body's selection away with the same key (round 24). A dialog open above
+    // the panel has the key for itself, as it has every key from the editor.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || escapeWasHandled(event) || modalHoldsKeys() || (isTypingTarget(event.target) && !isNonTextControl(event.target))) return;
+      markEscapeHandled(event);
+      onCancel();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [onCancel]);
 
   useEffect(() => {
@@ -176,6 +207,7 @@ export function MeshSimplifyPanel({
     // must not inherit a canvas whose context is lost.
     const canvas = document.createElement("canvas");
     stage.prepend(canvas);
+    installSafariBufferUploads();
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setScissorTest(true);
@@ -214,6 +246,9 @@ export function MeshSimplifyPanel({
     const state: CompareState = { renderer, scene, camera, controls, sides: [side(), side()], solid, wire, needsRender: true };
     stateRef.current = state;
     controls.addEventListener("change", () => { state.needsRender = true; });
+    // three.js keeps a lost context and uploads everything again once it is back; the panel draws only on a change.
+    const onContextRestored = () => { state.needsRender = true; };
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
 
     const resize = () => {
       const width = canvas.clientWidth;
@@ -249,6 +284,7 @@ export function MeshSimplifyPanel({
       window.cancelAnimationFrame(frame);
       observer.disconnect();
       canvas.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       controls.dispose();
       state.sides.forEach((group) => setSideGeometry(group, null).dispose());
       solid.dispose();
@@ -262,11 +298,11 @@ export function MeshSimplifyPanel({
     };
   }, []);
 
-  const scale = useMemo<[number, number, number]>(() => mesh ? [
+  const scale = useMemo<[number, number, number]>(() => mesh && !asStanding ? [
     shapeWidth(shape) / Math.max(0.001, mesh.baseWidth),
     shape.height / Math.max(0.001, mesh.baseHeight),
     shapeDepth(shape) / Math.max(0.001, mesh.baseDepth),
-  ] : [1, 1, 1], [mesh, shape.width, shape.depth, shape.height, shape.size]);
+  ] : [1, 1, 1], [asStanding, mesh, shape.width, shape.depth, shape.height, shape.size]);
 
   // The mesh as it is: also what the camera is set up for, once per mesh.
   useEffect(() => {
@@ -317,19 +353,42 @@ export function MeshSimplifyPanel({
   const stoppedShort = Boolean(!busy && result && simplifyStoppedShort(result.triangleCount, target));
   // A cut or merge keeps its parts for "Edit group"; the simplified mesh cannot, and should say so beforehand.
   const dissolvesGroup = Boolean(shape.groupedShapes?.length);
+  // A field left empty keeps the count it had; Number("") would be 0 and drop the target to the least (#2163).
+  // Escape drops what was typed: the blur it ends with must not take the draft after all (Antigravity round 32).
+  const draftCancelledRef = useRef(false);
   const commitTargetDraft = () => {
+    if (draftCancelledRef.current) {
+      draftCancelledRef.current = false;
+      setTargetDraft(null);
+      return;
+    }
     const parsed = Number(targetDraft);
-    if (targetDraft !== null && Number.isFinite(parsed)) setTarget(clampTarget(parsed));
+    if (targetDraft?.trim() && Number.isFinite(parsed)) setTarget(clampTarget(parsed));
     setTargetDraft(null);
   };
   const commitPercentDraft = () => {
+    if (draftCancelledRef.current) {
+      draftCancelledRef.current = false;
+      setPercentDraft(null);
+      return;
+    }
     const parsed = Number(percentDraft?.replace(",", "."));
-    if (percentDraft !== null && Number.isFinite(parsed)) setTarget(clampTarget(sourceTriangles * parsed / 100));
+    if (percentDraft?.trim() && Number.isFinite(parsed)) setTarget(clampTarget(sourceTriangles * parsed / 100));
     setPercentDraft(null);
   };
   const blurOnEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") event.currentTarget.blur();
-    // Escape belongs to the field while one is being typed into.
+    // Escape belongs to the field while one is being typed into; marked, so the panel's listener on the document leaves it.
+    // It puts the value back and leaves the field, so the next Escape closes the panel and keys reach the view again.
+    if (event.key === "Escape") markEscapeHandled(event.nativeEvent);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setTargetDraft(null);
+      setPercentDraft(null);
+      draftCancelledRef.current = true;
+      event.currentTarget.blur();
+      draftCancelledRef.current = false;
+    }
     event.stopPropagation();
   };
 
@@ -359,7 +418,7 @@ export function MeshSimplifyPanel({
       <div className="mesh-compare-stage" ref={stageRef}>
         <span className="mesh-compare-label before">{t("simplify.before", { count: count(sourceTriangles) })}</span>
         <span className={`mesh-compare-label after ${busy ? "busy" : ""}`}>
-          {result ? t("simplify.after", { count: count(result.triangleCount) }) : t("simplify.working")}
+          {result ? t("simplify.after", { count: count(result.triangleCount) }) : t(failed ? "simplify.failed" : "simplify.working")}
         </span>
         <span className="mesh-compare-divider" aria-hidden="true" />
         <span className="mesh-compare-hint">{t("simplify.hint")}</span>
@@ -369,6 +428,12 @@ export function MeshSimplifyPanel({
           <p className="mesh-compare-warning" role="status">
             <AlertTriangle size={17} strokeWidth={2.4} aria-hidden="true" />
             <span>{t("simplify.groupNote")}</span>
+          </p>
+        ) : null}
+        {failed ? (
+          <p className="mesh-compare-warning" role="alert">
+            <AlertTriangle size={17} strokeWidth={2.4} aria-hidden="true" />
+            <span>{t("simplify.failedHint")}</span>
           </p>
         ) : null}
         {stoppedShort && result ? (
@@ -431,7 +496,7 @@ export function MeshSimplifyPanel({
         </label>
         <div className="mesh-compare-actions">
           <button type="button" className="secondary" onClick={onCancel}>{t("common.cancel")}</button>
-          <button type="button" className="primary" disabled={busy || !result || !reduces || Boolean(shape.locked)} onClick={() => result && onApply(result.positions, keepEdges)}>
+          <button type="button" className="primary" disabled={busy || !result || !reduces || bodyLocked(shape)} onClick={() => result && onApply(result.positions, keepEdges)}>
             {busy ? <LoaderCircle className="edge-modifier-spinner" size={17} /> : <Check size={17} />}
             {t("simplify.apply")}
           </button>

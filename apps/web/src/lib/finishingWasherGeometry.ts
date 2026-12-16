@@ -50,6 +50,15 @@ export type FinishingWasherMeasures = {
   rim: number;
 };
 
+export type FinishingWasherLimits = {
+  /** Bore diameter limits, in mm. */
+  shaft: { min: number; max: number };
+  /** Seat lip (head) diameter limits for the current bore, height and angle, in mm. */
+  head: { min: number; max: number };
+  /** Seat depth limits, in mm. */
+  seatDepth: { min: number; max: number };
+};
+
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
@@ -58,15 +67,31 @@ function finite(value: number | undefined, fallback: number) {
   return Number.isFinite(value) ? (value as number) : fallback;
 }
 
+/** The washer's bore and seat limits in millimetres, matching what `finishingWasherMeasures` builds. */
+export function finishingWasherLimits({ width, height, screwHoleShaft, screwHoleAngle }: Pick<FinishingWasherOptions, "width" | "height" | "screwHoleShaft" | "screwHoleAngle">): FinishingWasherLimits {
+  const safeHeight = Math.max(0.05, height);
+  const outer = Math.max(0.05, width / 2);
+  const shaftMin = Math.min(MIN_SHAFT, outer * 0.25);
+  const shaftMax = outer - Math.min(MIN_DOME, outer * 0.25);
+  const shaft = clamp(finite(screwHoleShaft, DEFAULT_FINISHING_WASHER_SHAFT) / 2, shaftMin, shaftMax);
+  const slope = Math.tan(THREE.MathUtils.degToRad(normalizeScrewHoleAngle(screwHoleAngle)) / 2);
+  // The lip stays inside the rim, and the seat leaves a ring under it.
+  const deepest = Math.max(0, Math.min(safeHeight - Math.min(MIN_BASE, safeHeight * 0.25), (outer - Math.min(MIN_DOME, (outer - shaft) / 2) - shaft) / slope));
+  return {
+    shaft: { min: shaftMin * 2, max: shaftMax * 2 },
+    head: { min: shaft * 2, max: (shaft + deepest * slope) * 2 },
+    seatDepth: { min: 0, max: deepest },
+  };
+}
+
 /** The washer's measures, each kept within what the others leave: the bore inside the rim, the seat inside the height. */
 export function finishingWasherMeasures({ width, height, screwHoleShaft, screwHoleHeadDepth, screwHoleAngle }: FinishingWasherOptions): FinishingWasherMeasures {
   const safeHeight = Math.max(0.05, height);
   const outer = Math.max(0.05, width / 2);
-  const shaft = clamp(finite(screwHoleShaft, DEFAULT_FINISHING_WASHER_SHAFT) / 2, Math.min(MIN_SHAFT, outer * 0.25), outer - Math.min(MIN_DOME, outer * 0.25));
+  const limits = finishingWasherLimits({ width, height, screwHoleShaft, screwHoleAngle });
+  const shaft = limits.head.min / 2;
   const slope = Math.tan(THREE.MathUtils.degToRad(normalizeScrewHoleAngle(screwHoleAngle)) / 2);
-  // The lip stays inside the rim, and the seat leaves a ring under it.
-  const deepest = Math.min(safeHeight - Math.min(MIN_BASE, safeHeight * 0.25), (outer - Math.min(MIN_DOME, (outer - shaft) / 2) - shaft) / slope);
-  const seatDepth = clamp(finite(screwHoleHeadDepth, DEFAULT_FINISHING_WASHER_SEAT_DEPTH), 0, Math.max(0, deepest));
+  const seatDepth = clamp(finite(screwHoleHeadDepth, DEFAULT_FINISHING_WASHER_SEAT_DEPTH), limits.seatDepth.min, limits.seatDepth.max);
   return { outer, height: safeHeight, shaft, seatDepth, seat: shaft + seatDepth * slope, rim: (safeHeight - seatDepth) * RIM_SHARE };
 }
 
@@ -95,9 +120,9 @@ export function finishingWasherProfile(options: FinishingWasherOptions, arcSteps
 
 /** A closed, watertight ring: the section turned around the y axis, stretched along z when depth and width differ. */
 export function createFinishingWasherGeometry(options: FinishingWasherOptions & { depth: number; sides?: number }): THREE.BufferGeometry {
-  const segments = Math.max(3, Math.round(options.sides ?? DEFAULT_SEGMENTS));
+  const segments = Math.max(3, Math.round(finite(options.sides, DEFAULT_SEGMENTS)));
   const profile = finishingWasherProfile(options, Math.max(8, Math.round(segments / 3)));
-  const stretch = Math.max(0.01, options.depth) / Math.max(0.01, options.width);
+  const stretch = Math.max(0.01, options.depth) / Math.max(0.1, options.width);
   const positions: number[] = [];
   const indices: number[] = [];
   profile.forEach(({ r, y }) => {

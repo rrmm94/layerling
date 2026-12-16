@@ -6,8 +6,8 @@ import { MyShapesSection } from "@/components/workplane/MyShapesSection";
 import { ShapeLibraryList } from "@/components/workplane/ShapeLibraryList";
 import { searchCustomShapes } from "@/lib/customShapeSearch";
 import { setLanguage } from "@/lib/i18n";
-import { libraryShapeAssets, shapeAssetMenuLabel } from "@/lib/shapeCatalog";
-import { CLOSED_SECTIONS_STORAGE_KEY, storeRecentShape } from "@/lib/shapeLibrarySections";
+import { libraryShapeAssets, shapeAssetMenuLabel, shapeAssetTileTitle } from "@/lib/shapeCatalog";
+import { CLOSED_SECTIONS_STORAGE_KEY, SHAPE_LIBRARY_SECTIONS, storeRecentShape } from "@/lib/shapeLibrarySections";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,17 +57,32 @@ const searchFor = (panel: HTMLElement, text: string) => {
   return input;
 };
 
+describe("thread insert in the shape library (#1828)", () => {
+  it("lists the thread insert under holes and finds it by search", () => {
+    const panel = library();
+
+    expect(tiles(section(panel, "Holes & cut-outs")!)).toContain("threadInsert");
+
+    searchFor(panel, "Thread insert");
+
+    expect(tiles(panel)).toContain("threadInsert");
+    expect(section(panel, "Holes & cut-outs")).not.toBeNull();
+  });
+});
+
 describe("the shape library in sections (#1170)", () => {
   it("shows every section open the first time, with its count, and each shape once", () => {
     const panel = library();
     const headings = [...panel.querySelectorAll(".shape-library-toggle")].map((button) => button.textContent);
-    expect(headings).toEqual([
-      "Basic shapes15", "Vessels, tubes & transitions4", "Holes & cut-outs4", "Connections4", "Enclosure parts3", "Mechanics & moving parts4",
-      "Systems & templates2", "Lettering & signs4", "Decorative outlines4", "Helpers1",
-    ]);
+    // The names in their order, each with the number of shapes its row in SHAPE_LIBRARY_SECTIONS names: a new shape
+    // changes a number there, not here.
+    const names = ["Basic shapes", "Vessels, tubes & transitions", "Holes & cut-outs", "Connections", "Enclosure parts", "Mechanics & moving parts",
+      "Systems & templates", "Wall-System", "Lettering & signs", "Decorative outlines", "Helpers", "Houses & building parts"];
+    expect(SHAPE_LIBRARY_SECTIONS).toHaveLength(names.length);
+    expect(headings).toEqual(names.map((name, index) => `${name}${SHAPE_LIBRARY_SECTIONS[index].shapes.length}`));
     expect([...panel.querySelectorAll(".shape-library-toggle")].every((button) => button.getAttribute("aria-expanded") === "true")).toBe(true);
-    expect(tiles(panel)).toHaveLength(45);
-    expect(new Set(tiles(panel)).size).toBe(45);
+    expect(tiles(panel)).toHaveLength(libraryShapeAssets.length);
+    expect(new Set(tiles(panel)).size).toBe(libraryShapeAssets.length);
     expect(panel.querySelector(".custom-stand-in")).not.toBeNull();
     // Nothing put in yet: no "Recently used".
     expect(section(panel, "Recently used")).toBeNull();
@@ -94,7 +109,7 @@ describe("the shape library in sections (#1170)", () => {
     act(() => toggle(panel, "Holes & cut-outs").click());
     searchFor(panel, "USB");
     expect([...panel.querySelectorAll("section")].map((entry) => entry.getAttribute("aria-label"))).toEqual(["Holes & cut-outs"]);
-    expect(section(panel, "Holes & cut-outs")!.textContent).toContain("1 of 4");
+    expect(section(panel, "Holes & cut-outs")!.textContent).toContain("1 of 6");
     expect(tiles(panel)).toEqual(["port"]);
     expect(panel.querySelector(".custom-stand-in")).toBeNull();
     act(() => panel.querySelector<HTMLButtonElement>(".shape-library-clear")!.click());
@@ -115,7 +130,7 @@ describe("the shape library in sections (#1170)", () => {
     });
     expect(escape.defaultPrevented).toBe(true);
     expect(input.value).toBe("");
-    expect(tiles(panel)).toHaveLength(45);
+    expect(tiles(panel)).toHaveLength(libraryShapeAssets.length);
   });
 
   it("lists the last four shapes put in on top, newest first, also while the library stays open", () => {
@@ -226,5 +241,22 @@ describe("the custom shapes in the search and in order (Discussion #1537)", () =
     expect(sorted.indexOf("anchor")).toBeLessThan(sorted.indexOf("Moth"));
     expect(sorted.indexOf("Moth")).toBeLessThan(sorted.indexOf("Zebra"));
     expect(window.localStorage.getItem("layerling.myShapesOrder")).toBe("name");
+  });
+});
+
+describe("the building parts' tiles say how many parts they hold (Issue #2510)", () => {
+  it("names each style's count and the 62 in all, in the interface's language", async () => {
+    const cottage = libraryShapeAssets.find((shape) => shape.id === "archPart-cottage")!;
+    expect(shapeAssetTileTitle(cottage)).toBe("English cottage: 8 parts in this style, 62 in all");
+    expect(shapeAssetTileTitle(libraryShapeAssets.find((shape) => shape.id === "archPart")!)).toBe("Classic: 9 parts in this style, 62 in all");
+    // Other shapes keep their plain name.
+    const box = libraryShapeAssets.find((shape) => shape.kind === "box")!;
+    expect(shapeAssetTileTitle(box)).toBe(shapeAssetMenuLabel(box).replace(/\s+/g, " "));
+    await setLanguage("de", false);
+    try {
+      expect(shapeAssetTileTitle(cottage)).toMatch(/^.+: 8 Teile in diesem Stil, 62 insgesamt$/);
+    } finally {
+      await setLanguage("en", false);
+    }
   });
 });

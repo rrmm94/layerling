@@ -9,16 +9,59 @@ import { HOLE_CUT_FAILED_MESSAGE, isCadModifierWasmMemoryFault } from "@/lib/cad
  */
 export const HOLE_CUT_FUZZY = 1e-3;
 
+const isMemoryFault = (error: unknown) => isCadModifierWasmMemoryFault(error instanceof Error ? error.message : String(error ?? ""), error instanceof Error ? error.name : "");
+
+/** Lets go of bodies made on the way that are not handed on; one already gone is no reason to lose the cut. */
+function letGo(cad: OcctKernel, ...handles: Array<ShapeHandle | null>) {
+  for (const handle of new Set(handles)) {
+    if (handle === null) continue;
+    try {
+      cad.release(handle);
+    } catch (error) {
+      if (isMemoryFault(error)) throw error;
+    }
+  }
+}
+
 /** The body less the hole, with nearly coincident faces and edges within HOLE_CUT_FUZZY taken as one. The plain cut when that fails. */
 export function fuzzyCut(cad: OcctKernel, body: ShapeHandle, hole: ShapeHandle): ShapeHandle {
+  let cut: ShapeHandle | null = null;
   try {
-    const cut = cad.booleanOp(BooleanOp.Cut, [body], [hole], { fuzzyValue: HOLE_CUT_FUZZY }).result;
-    if (cad.isSolid(cut) || cad.getSubShapes(cut, "solid").length > 0) return cut;
+    cut = cad.booleanOp(BooleanOp.Cut, [body], [hole], { fuzzyValue: HOLE_CUT_FUZZY }).result;
+    // Counted in the kernel: getSubShapes would make a handle for every solid only to count them.
+    if (cad.isSolid(cut) || cad.subShapeCount(cut, "solid") > 0) return cut;
   } catch (error) {
     // A kernel that has run out of memory is no case for a second try; the worker restarts it.
-    if (isCadModifierWasmMemoryFault(error instanceof Error ? error.message : String(error ?? ""), error instanceof Error ? error.name : "")) throw error;
+    if (isMemoryFault(error)) throw error;
   }
+  letGo(cad, cut);
   return cad.cut(body, hole);
+}
+
+/**
+ * Two parts of a group joined, with faces and edges within HOLE_CUT_FUZZY taken as one, as a hole cuts (#1954): a hook
+ * set onto a plate stood 0.00024 mm off it, the plain fuse kept two solids, and a fillet along the joint rounded the
+ * hook's own edge inward. The plain fuse comes first and is kept whenever it already makes one body, so a group that
+ * joined before keeps its body and the edge numbers its fillets and chamfers refer to; only when it leaves the parts
+ * apart is the fuzzy fuse tried, and it is taken when it is valid and joins more of them.
+ */
+export function fuzzyFuse(cad: OcctKernel, body: ShapeHandle, part: ShapeHandle, isValid: (cad: OcctKernel, shape: ShapeHandle) => boolean = (kernel, shape) => kernel.isValid(shape)): ShapeHandle {
+  const plain = cad.fuse(body, part);
+  const apart = cad.subShapeCount(plain, "solid");
+  if (apart <= 1) return plain;
+  let fused: ShapeHandle | null = null;
+  try {
+    fused = cad.booleanOp(BooleanOp.Fuse, [body], [part], { fuzzyValue: HOLE_CUT_FUZZY }).result;
+    const solids = cad.subShapeCount(fused, "solid");
+    if (solids > 0 && solids < apart && isValid(cad, fused)) {
+      letGo(cad, plain);
+      return fused;
+    }
+  } catch (error) {
+    if (isMemoryFault(error)) throw error;
+  }
+  letGo(cad, fused);
+  return plain;
 }
 
 /**
@@ -29,13 +72,21 @@ export function fuzzyCut(cad: OcctKernel, body: ShapeHandle, hole: ShapeHandle):
  * was is kept.
  */
 export function tidiedIfValid(cad: OcctKernel, cut: ShapeHandle, isValid: (cad: OcctKernel, shape: ShapeHandle) => boolean = (kernel, shape) => kernel.isValid(shape)) {
+  let simplified: ShapeHandle | null = null;
+  let tidied: ShapeHandle | null = null;
   try {
-    const tidied = cad.unifySameDomain(cad.simplify(cut));
-    if (isValid(cad, tidied) || !isValid(cad, cut)) return tidied;
+    simplified = cad.simplify(cut);
+    tidied = cad.unifySameDomain(simplified);
+    if (isValid(cad, tidied) || !isValid(cad, cut)) {
+      if (simplified !== tidied && simplified !== cut) letGo(cad, simplified);
+      return tidied;
+    }
   } catch (error) {
-    if (isCadModifierWasmMemoryFault(error instanceof Error ? error.message : String(error ?? ""), error instanceof Error ? error.name : "")) throw error;
+    if (isMemoryFault(error)) throw error;
     // The tidying itself failed; the cut stands.
   }
+  // The cut stands, and what the tidying made on the way goes (the cut itself stays the caller's).
+  letGo(cad, ...[simplified, tidied].filter((handle) => handle !== cut));
   return cut;
 }
 
@@ -50,21 +101,34 @@ const CUT_VOLUME_SLACK = 1e-3;
  * #1523). A roller-skate plate held two nearly identical tilted holes in one spot; the second left the body invalid, and a later
  * hole cut into that body came back taller than the plate, with the hole standing on it as a solid cylinder.
  */
-export function cutLooksRight(cad: OcctKernel, body: ShapeHandle, hole: ShapeHandle, cut: ShapeHandle, isValid: Validity) {
+type CutReference = {
+  before: ReturnType<OcctKernel["getBoundingBox"]>;
+  slack: number;
+  bodyVolume: number;
+  holeVolume: number;
+  volumeSlack: number;
+};
+
+function readCutReference(cad: OcctKernel, body: ShapeHandle, hole: ShapeHandle): CutReference {
+  const before = cad.getBoundingBox(body);
+  const slack = CUT_BOX_SLACK + 1e-3 * Math.max(before.xmax - before.xmin, before.ymax - before.ymin, before.zmax - before.zmin);
+  const bodyVolume = Math.abs(cad.getVolume(body));
+  const holeVolume = Math.abs(cad.getVolume(hole));
+  const volumeSlack = CUT_VOLUME_SLACK * Math.max(1, bodyVolume);
+  return { before, slack, bodyVolume, holeVolume, volumeSlack };
+}
+
+export function cutLooksRight(cad: OcctKernel, body: ShapeHandle, hole: ShapeHandle, cut: ShapeHandle, isValid: Validity, cachedRef?: CutReference) {
   try {
     if (!isValid(cad, cut)) return false;
-    const before = cad.getBoundingBox(body);
+    const { before, slack, bodyVolume, holeVolume, volumeSlack } = cachedRef ?? readCutReference(cad, body, hole);
     const after = cad.getBoundingBox(cut);
-    const slack = CUT_BOX_SLACK + 1e-3 * Math.max(before.xmax - before.xmin, before.ymax - before.ymin, before.zmax - before.zmin);
     if (after.xmin < before.xmin - slack || after.ymin < before.ymin - slack || after.zmin < before.zmin - slack) return false;
     if (after.xmax > before.xmax + slack || after.ymax > before.ymax + slack || after.zmax > before.zmax + slack) return false;
-    const bodyVolume = Math.abs(cad.getVolume(body));
-    const holeVolume = Math.abs(cad.getVolume(hole));
     const cutVolume = Math.abs(cad.getVolume(cut));
-    const volumeSlack = CUT_VOLUME_SLACK * Math.max(1, bodyVolume);
     return cutVolume <= bodyVolume + volumeSlack && bodyVolume - cutVolume <= holeVolume + volumeSlack;
   } catch (error) {
-    if (isCadModifierWasmMemoryFault(error instanceof Error ? error.message : String(error ?? ""), error instanceof Error ? error.name : "")) throw error;
+    if (isMemoryFault(error)) throw error;
     return false;
   }
 }
@@ -76,23 +140,50 @@ export function cutLooksRight(cad: OcctKernel, body: ShapeHandle, hole: ShapeHan
  * the one on screen.
  */
 export function checkedHoleCut(cad: OcctKernel, body: ShapeHandle, hole: ShapeHandle, isValid: Validity): ShapeHandle {
+  let cachedRef: CutReference | undefined;
+  const looksRight = (candidate: ShapeHandle) => {
+    if (!cachedRef) {
+      try {
+        cachedRef = readCutReference(cad, body, hole);
+      } catch (error) {
+        if (isMemoryFault(error)) throw error;
+        return false;
+      }
+    }
+    return cutLooksRight(cad, body, hole, candidate, isValid, cachedRef);
+  };
   const attempts: (() => ShapeHandle)[] = [
     () => fuzzyCut(cad, body, hole),
     () => cad.cut(body, hole),
     () => cad.booleanOp(BooleanOp.Cut, [body], [hole], { fuzzyValue: HOLE_CUT_FUZZY * 10 }).result,
-    () => cad.fixShape(fuzzyCut(cad, body, hole)),
+    () => {
+      const cut = fuzzyCut(cad, body, hole);
+      try {
+        return cad.fixShape(cut);
+      } finally {
+        letGo(cad, cut);
+      }
+    },
   ];
   for (const attempt of attempts) {
     let cut: ShapeHandle;
     try {
       cut = attempt();
     } catch (error) {
-      if (isCadModifierWasmMemoryFault(error instanceof Error ? error.message : String(error ?? ""), error instanceof Error ? error.name : "")) throw error;
+      if (isMemoryFault(error)) throw error;
       continue;
     }
     const tidied = tidiedIfValid(cad, cut, isValid);
-    if (cutLooksRight(cad, body, hole, tidied, isValid)) return tidied;
-    if (tidied !== cut && cutLooksRight(cad, body, hole, cut, isValid)) return cut;
+    if (looksRight(tidied)) {
+      if (tidied !== cut) letGo(cad, cut);
+      return tidied;
+    }
+    if (tidied !== cut && looksRight(cut)) {
+      letGo(cad, tidied);
+      return cut;
+    }
+    // Neither came out right: both go before the next way is tried.
+    letGo(cad, tidied, cut);
   }
   throw new Error(HOLE_CUT_FAILED_MESSAGE);
 }

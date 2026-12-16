@@ -6,6 +6,7 @@
 import { SHAPE_KEYWORDS } from "@/lib/commandKeywords";
 import { searchCommands } from "@/lib/commandSearch";
 import type { MessageKey } from "@/lib/messages.en";
+import { mergedLibraryId } from "@/lib/favoriteTools";
 
 export type ShapeLibrarySectionId =
   | "basic"
@@ -15,9 +16,11 @@ export type ShapeLibrarySectionId =
   | "enclosure"
   | "mechanics"
   | "systems"
+  | "wallSystem"
   | "lettering"
   | "decorative"
   | "helpers"
+  | "architecture"
   | "other";
 
 /**
@@ -26,16 +29,20 @@ export type ShapeLibrarySectionId =
  * that no section names lands in "other", at the end, so a new shape is never missing from the library.
  */
 export const SHAPE_LIBRARY_SECTIONS: readonly { id: Exclude<ShapeLibrarySectionId, "other">; shapes: readonly string[] }[] = [
-  { id: "basic", shapes: ["box", "roundedBox", "cylinder", "slot", "ellipse", "polygon", "wedge", "sphere", "cone", "curvedCone", "pyramid", "round-roof", "half-sphere", "paraboloid", "torus"] },
-  { id: "vessels", shapes: ["loft", "tube", "bentTube", "vase"] },
-  { id: "holes", shapes: ["counterbore", "countersink", "teardrop", "port"] },
-  { id: "connections", shapes: ["thread", "finishingWasher", "hinge", "dovetail"] },
-  { id: "enclosure", shapes: ["screwBoss", "snapFit", "rib"] },
-  { id: "mechanics", shapes: ["spring", "gear", "hirth", "pulley"] },
-  { id: "systems", shapes: ["gridfinity", "sbcBoard"] },
+  { id: "basic", shapes: ["box", "roundedBox", "cylinder", "slot", "ellipse", "polygon", "wedge", "cove", "sphere", "cone", "curvedCone", "pyramid", "roof", "round-roof", "half-sphere", "paraboloid", "torus", "sector"] },
+  { id: "vessels", shapes: ["loft", "tube", "bentTube", "vase", "planter", "lampshade"] },
+  { id: "holes", shapes: ["counterbore", "countersink", "teardrop", "port", "threadInsert", "magnetPocket"] },
+  { id: "connections", shapes: ["thread", "washer", "finishingWasher", "hinge", "foldingHandle", "dovetail", "pipeClamp"] },
+  { id: "enclosure", shapes: ["screwBoss", "snapFit", "latch", "rib"] },
+  { id: "mechanics", shapes: ["spring", "gear", "wormGearSet", "hirth", "pulley", "ropePulley"] },
+  { id: "systems", shapes: ["gridfinity", "toolInsert", "sbcBoard", "fan", "vesaPlate75"] },
+  // The hook, the box, the cup and the board for pegboards with 5 × 15 mm slots, the slot back with its peg for walls
+  // on a 25 mm grid, openGrid's board, snap and connector, and the T-Clip with its seat: one kind (`skadis`), one section.
+  { id: "wallSystem", shapes: ["skadis", "skadisBin", "skadisCup", "skadisBoard", "skadisRail", "skadisRailPeg", "skadisOpenGrid", "skadisOpenGridSnap", "skadisOpenGridConnector", "skadisTClip", "skadisTClipSeat", "skadisJoiner", "skadisEdgeJoiner"] },
   { id: "lettering", shapes: ["text", "nameTag", "iconTag", "qrCode"] },
-  { id: "decorative", shapes: ["star", "heart", "crescent", "knurl"] },
+  { id: "decorative", shapes: ["star", "heart", "crescent", "knurl", "patties", "pictureFrame"] },
   { id: "helpers", shapes: ["ruler"] },
+  { id: "architecture", shapes: ["archPart-cottage", "archPart-brick", "archPart-victorian", "archPart-industrial", "archPart-western", "archPart-gothic", "archPart-signs", "archPart", "archPart-roof", "windowFrame", "cagedLadder", "entryStairs", "gratingPlatform"] },
 ];
 
 export const SHAPE_LIBRARY_SECTION_LABELS: Record<ShapeLibrarySectionId, MessageKey> = {
@@ -46,9 +53,11 @@ export const SHAPE_LIBRARY_SECTION_LABELS: Record<ShapeLibrarySectionId, Message
   enclosure: "library.section.enclosure",
   mechanics: "library.section.mechanics",
   systems: "library.section.systems",
+  wallSystem: "library.section.wallSystem",
   lettering: "library.section.lettering",
   decorative: "library.section.decorative",
   helpers: "library.section.helpers",
+  architecture: "library.section.architecture",
   other: "library.section.other",
 };
 
@@ -105,6 +114,64 @@ export const RECENT_SHAPE_LIMIT = 4;
 export const RECENT_SHAPES_STORAGE_KEY = "layerling.editor.recentShapes";
 /** Sent on the window when a shape was put in, so an open (pinned) library shows it at once. */
 export const RECENT_SHAPES_EVENT = "layerling:recent-shapes";
+/** Prefix for custom shapes in "Recently used" (Discussion #2664), so their ids cannot clash with library ids. */
+export const RECENT_CUSTOM_SHAPE_PREFIX = "custom:";
+
+export function customRecentShapeKey(id: string): string {
+  return `${RECENT_CUSTOM_SHAPE_PREFIX}${id}`;
+}
+
+/** Returns the custom shape id if `entry` is a custom recent-shape key, or null for a library shape id. */
+export function customRecentShapeId(entry: string): string | null {
+  if (!entry.startsWith(RECENT_CUSTOM_SHAPE_PREFIX)) return null;
+  const id = entry.slice(RECENT_CUSTOM_SHAPE_PREFIX.length);
+  return id.length > 0 ? id : null;
+}
+
+/** Normalises a stored list of recent shape keys: keeps custom keys as-is, maps old library ids, dedupes and trims. */
+export function normalizeRecentShapes(stored: unknown, limit = RECENT_SHAPE_LIMIT): string[] {
+  if (!Array.isArray(stored)) return [];
+  const normalized: string[] = [];
+  for (const entry of stored) {
+    if (typeof entry !== "string" || entry.length === 0) continue;
+    let key: string;
+    if (entry.startsWith(RECENT_CUSTOM_SHAPE_PREFIX)) {
+      if (customRecentShapeId(entry) === null) continue;
+      key = entry;
+    } else {
+      key = mergedLibraryId(entry);
+    }
+    if (!normalized.includes(key)) normalized.push(key);
+    if (normalized.length >= limit) break;
+  }
+  return normalized;
+}
+
+export type ResolvedRecentShape<T extends LibraryShape, C extends { id: string }> =
+  | { kind: "library"; key: string; shape: T }
+  | { kind: "custom"; key: string; shape: C };
+
+/** Resolves stored recent entries against the library and available custom shapes, silently dropping unknown or deleted ones. */
+export function resolveRecentShapes<T extends LibraryShape, C extends { id: string }>(
+  recentIds: readonly string[],
+  libraryShapes: readonly T[],
+  customShapes: readonly C[] = [],
+): ResolvedRecentShape<T, C>[] {
+  const libraryById = new Map(libraryShapes.map((shape) => [shape.id, shape]));
+  const customById = new Map(customShapes.map((shape) => [shape.id, shape]));
+  const result: ResolvedRecentShape<T, C>[] = [];
+  for (const entry of recentIds) {
+    const customId = customRecentShapeId(entry);
+    if (customId !== null) {
+      const shape = customById.get(customId);
+      if (shape) result.push({ kind: "custom", key: entry, shape });
+    } else {
+      const shape = libraryById.get(entry);
+      if (shape) result.push({ kind: "library", key: entry, shape });
+    }
+  }
+  return result;
+}
 
 /** The recently used shapes after `id` was put in: newest first, each once, at most RECENT_SHAPE_LIMIT. */
 export function rememberRecentShape(recent: readonly string[], id: string, limit = RECENT_SHAPE_LIMIT): string[] {
@@ -115,7 +182,7 @@ export function rememberRecentShape(recent: readonly string[], id: string, limit
 export function readRecentShapes(): string[] {
   try {
     const stored = JSON.parse(window.localStorage.getItem(RECENT_SHAPES_STORAGE_KEY) ?? "[]") as unknown;
-    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string").slice(0, RECENT_SHAPE_LIMIT) : [];
+    return normalizeRecentShapes(stored, RECENT_SHAPE_LIMIT);
   } catch {
     return [];
   }

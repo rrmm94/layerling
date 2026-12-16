@@ -2,7 +2,7 @@ import { scopedDatabase } from "@/lib/classroom/client";
 import { createLocalId } from "@/lib/localIds";
 import { CUSTOM_SHAPE_FOLDER_DEPTH, FOLDER_PATH_SEPARATOR, folderAncestry, folderDescendantIds } from "@/lib/customShapeFolders";
 import { storeFolderNameProblem } from "@/lib/storeFolderName";
-import { backupEntryNames, CUSTOM_SHAPES_BACKUP_FOLDER, CUSTOM_SHAPES_MANIFEST, unpackCustomShapes, type BackupEntry } from "@/lib/projectBackup";
+import { backupEntryNames, CUSTOM_SHAPES_BACKUP_FOLDER, CUSTOM_SHAPES_MANIFEST, type BackupEntry } from "@/lib/projectBackupNames";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /*
@@ -310,7 +310,7 @@ function manifestEntries(manifest: unknown): ManifestEntry[] {
   return shapes.filter((entry): entry is ManifestEntry => Boolean(entry)
     && typeof entry.file === "string"
     && typeof entry.name === "string"
-    && typeof entry.createdAt === "number"
+    && typeof entry.createdAt === "number" && Number.isFinite(entry.createdAt)
     && typeof entry.thumbnail === "string"
     && (entry.thumbnail === "" || entry.thumbnail.startsWith("data:image/png;base64,"))
     && typeof entry.bodyCount === "number"
@@ -330,6 +330,7 @@ function manifestFolders(manifest: unknown) {
  * caller, which can draw a picture for them.
  */
 export async function restoreCustomShapesFromBackup(bytes: Uint8Array): Promise<{ added: number; skipped: number; unlisted: BackupEntry[] }> {
+  const { unpackCustomShapes } = await import("@/lib/projectBackup");
   const { entries, manifest } = unpackCustomShapes(bytes);
   if (entries.length === 0) return { added: 0, skipped: 0, unlisted: [] };
   const listed = new Map(manifestEntries(manifest).map((entry) => [entry.file, entry]));
@@ -358,7 +359,9 @@ export async function restoreCustomShapesFromBackup(bytes: Uint8Array): Promise<
       continue;
     }
     const name = cleanMyShapeName(record.name, myShapeNameFromFile(entry.name, "Shape"));
-    if (existing.some((shape) => shape.name === name && (record.fingerprint ? shape.fingerprint === record.fingerprint : shape.byteLength === entry.bytes.byteLength))) {
+    // The same shape in another folder is another entry (a washer kept under M3 and under M4), not one already here.
+    const folderId = await folderFor(record.folder);
+    if (existing.some((shape) => shape.name === name && (shape.folderId ?? undefined) === folderId && (record.fingerprint ? shape.fingerprint === record.fingerprint : shape.byteLength === entry.bytes.byteLength))) {
       skipped += 1;
       continue;
     }
@@ -370,7 +373,7 @@ export async function restoreCustomShapesFromBackup(bytes: Uint8Array): Promise<
       bodyCount: record.bodyCount,
       byteLength: entry.bytes.byteLength,
       fingerprint: record.fingerprint,
-      folderId: await folderFor(record.folder),
+      folderId,
     };
     await saveMyShape(meta, entry.bytes);
     existing.push(meta);

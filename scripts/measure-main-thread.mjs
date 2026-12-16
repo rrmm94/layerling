@@ -24,16 +24,17 @@
  * binary STL and as OBJ, 60 boxes with 20 cylinder holes, and so on.
  */
 import { createRequire } from "node:module";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 
 const option = (name, fallback) => {
   const index = process.argv.indexOf(`--${name}`);
-  return index >= 0 && process.argv[index + 1] ? process.argv[index + 1] : fallback;
+  const next = index >= 0 ? process.argv[index + 1] : undefined;
+  return next !== undefined && !next.startsWith("--") ? next : fallback;
 };
 const BASE = option("url", "http://localhost:3021").replace(/\/$/, "");
 const TOKEN = option("token", process.env.LAYERLING_MCP_TOKEN ?? "");
@@ -399,13 +400,17 @@ const ACTIONS = [
       return file;
     },
     run: async (file, page) => {
+      // Editors of earlier runs are closed but may still be listed; asking them would wait for nothing.
+      const current = editorNumber;
+      const earlier = new Set((await listEditors()).map((editor) => editor.editorNumber).filter((number) => number !== current));
       await page.locator("input[type=file][accept*='.lyl']").first().setInputFiles(file);
       // The file opens as a design of its own, and the page may join the bridge again under another number.
       for (let attempt = 0; attempt < 600; attempt += 1) {
         await page.waitForTimeout(100);
         for (const editor of await listEditors()) {
+          if (earlier.has(editor.editorNumber)) continue;
           editorNumber = editor.editorNumber;
-          const listed = await mcp("list_objects").catch(() => null);
+          const listed = await mcp("list_objects", {}, 2000).catch(() => null);
           if ((listed?.objects?.length ?? 0) >= 61) return;
         }
       }
@@ -444,49 +449,53 @@ const ACTIONS = [
 
 // --gpu draws with the computer's graphics card instead of software rendering (SwiftShader).
 const browser = await chromium.launch({ ...(CHANNEL ? { channel: CHANNEL } : {}), args: GPU ? ["--enable-gpu", "--ignore-gpu-blocklist", "--use-gl=angle"] : ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
-const context = await browser.newContext({ viewport: { width: 1500, height: 950 }, locale: "de-DE", acceptDownloads: true });
-{
-  const page = await context.newPage();
-  const renderer = await page.evaluate(() => {
-    const gl = document.createElement("canvas").getContext("webgl2");
-    const info = gl?.getExtension("WEBGL_debug_renderer_info");
-    return gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "no WebGL2";
-  });
-  console.error(`renderer: ${renderer}`);
-  await page.close();
-}
 const results = [];
-for (const action of ACTIONS.filter((entry) => !ONLY?.length || ONLY.includes(entry.key))) {
-  const runs = [];
-  for (let run = 0; run < RUNS; run += 1) {
-    const page = await openEditor(context);
-    try {
-      const data = action.setup ? await action.setup(page) : undefined;
-      const session = PROFILE_DIR ? await context.newCDPSession(page) : null;
-      if (session) {
-        await session.send("Profiler.enable");
-        await session.send("Profiler.setSamplingInterval", { interval: 200 });
-        await session.send("Profiler.start");
-      }
-      runs.push(await measure(page, () => action.run(data, page)));
-      if (session) {
-        const { profile } = await session.send("Profiler.stop");
-        writeFileSync(join(PROFILE_DIR, `${action.key}-${run + 1}.cpuprofile`), JSON.stringify(profile));
-      }
-    } catch (error) {
-      runs.push({ error: String(error.message ?? error).slice(0, 200) });
-    }
+try {
+  const context = await browser.newContext({ viewport: { width: 1500, height: 950 }, locale: "de-DE", acceptDownloads: true });
+  {
+    const page = await context.newPage();
+    const renderer = await page.evaluate(() => {
+      const gl = document.createElement("canvas").getContext("webgl2");
+      const info = gl?.getExtension("WEBGL_debug_renderer_info");
+      return gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "no WebGL2";
+    });
+    console.error(`renderer: ${renderer}`);
     await page.close();
   }
-  const ok = runs.filter((entry) => !entry.error);
-  const median = (key) => { const values = ok.map((entry) => entry[key]).sort((a, b) => a - b); return values.length ? values[Math.floor((values.length - 1) / 2)] : null; };
-  const row = { key: action.key, label: action.label, duration: median("duration"), blocked: median("blocked"), longest: median("longest"), frameGap: median("frameGap"), lag: median("lag"), runs };
-  // A click waits as long as the main thread is busy: that, not the frame rate, decides.
-  row.freezes = row.lag !== null ? row.lag >= FREEZE_MS : null;
-  results.push(row);
-  console.error(`${action.key}: ${JSON.stringify(runs)}`);
+  for (const action of ACTIONS.filter((entry) => !ONLY?.length || ONLY.includes(entry.key))) {
+    const runs = [];
+    for (let run = 0; run < RUNS; run += 1) {
+      const page = await openEditor(context);
+      try {
+        const data = action.setup ? await action.setup(page) : undefined;
+        const session = PROFILE_DIR ? await context.newCDPSession(page) : null;
+        if (session) {
+          await session.send("Profiler.enable");
+          await session.send("Profiler.setSamplingInterval", { interval: 200 });
+          await session.send("Profiler.start");
+        }
+        runs.push(await measure(page, () => action.run(data, page)));
+        if (session) {
+          const { profile } = await session.send("Profiler.stop");
+          mkdirSync(PROFILE_DIR, { recursive: true });
+          writeFileSync(join(PROFILE_DIR, `${action.key}-${run + 1}.cpuprofile`), JSON.stringify(profile));
+        }
+      } catch (error) {
+        runs.push({ error: String(error.message ?? error).slice(0, 200) });
+      }
+      await page.close();
+    }
+    const ok = runs.filter((entry) => !entry.error);
+    const median = (key) => { const values = ok.map((entry) => entry[key]).sort((a, b) => a - b); return values.length ? values[Math.floor((values.length - 1) / 2)] : null; };
+    const row = { key: action.key, label: action.label, duration: median("duration"), blocked: median("blocked"), longest: median("longest"), frameGap: median("frameGap"), lag: median("lag"), runs };
+    // A click waits as long as the main thread is busy: that, not the frame rate, decides.
+    row.freezes = row.lag !== null ? row.lag >= FREEZE_MS : null;
+    results.push(row);
+    console.error(`${action.key}: ${JSON.stringify(runs)}`);
+  }
+} finally {
+  await browser.close();
 }
-await browser.close();
 
 const format = (value) => (value === null ? "-" : `${value.toLocaleString("en-US")} ms`);
 console.log("| Action | Duration | Main thread blocked | Longest block | Longest input delay | Longest frame gap | Page freezes |");
@@ -495,4 +504,7 @@ for (const row of results) {
   const failed = row.runs.find((entry) => entry.error);
   console.log(`| ${row.label} | ${format(row.duration)} | ${format(row.blocked)} | ${format(row.longest)} | ${format(row.lag)} | ${format(row.frameGap)} | ${row.freezes === null ? `failed: ${failed?.error}` : row.freezes ? "yes" : "no"} |`);
 }
-if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ base: BASE, runs: RUNS, date: new Date().toISOString(), results }, null, 2));
+if (JSON_OUT) {
+  mkdirSync(dirname(JSON_OUT), { recursive: true });
+  writeFileSync(JSON_OUT, JSON.stringify({ base: BASE, runs: RUNS, date: new Date().toISOString(), results }, null, 2));
+}

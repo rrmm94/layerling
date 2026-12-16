@@ -37,22 +37,45 @@ const FEATURE_KINDS: Record<EdgeTreatmentFeature["kind"], ChangeKind> = {
   surfaceTexture: "edited",
 };
 
-const POSITION_FIELDS = new Set(["x", "z", "elevation"]);
-const ROTATION_FIELDS = new Set(["rotation", "rotationX", "rotationZ", "rotationPivot"]);
+export const POSITION_FIELDS = new Set(["x", "z", "elevation"]);
+export const ROTATION_FIELDS = new Set(["rotation", "rotationX", "rotationZ", "rotationPivot"]);
 const SIZE_FIELDS = new Set(["size", "width", "depth", "height", "groupedBaseWidth", "groupedBaseDepth", "groupedBaseHeight"]);
 const MIRROR_FIELDS = new Set(["mirrorX", "mirrorY", "mirrorZ"]);
 const EDGE_FIELDS = new Set(["edgeTreatments", "edgeTreatmentHistory", "cadDisplayEdges", "cadDisplayEdgesVersion", "cadBrep", "cadBrepFrame", "sketchPose", "cadMeshDeflection"]);
 /** Fields that follow from another change and say nothing of their own. */
-const DERIVED_FIELDS = new Set(["formulas"]);
+export const DERIVED_FIELDS = new Set(["formulas"]);
 
-function sameValue(a: unknown, b: unknown) {
+/**
+ * Whether two values hold the same data, stopping at the first difference. It used to compare them as JSON
+ * text, and a group carrying its parts' CAD data was written out in full for every field of every step: with
+ * 100 steps of such a group the History view's list took 9 to 25 seconds to show (Discussion #1637). As with
+ * JSON, a key set to undefined counts as missing.
+ */
+export function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (a === undefined || b === undefined || a === null || b === null) return false;
-  if (typeof a !== "object" || typeof b !== "object") return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return typeof a === "number" && typeof b === "number" && Number.isNaN(a) && Number.isNaN(b);
+  }
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+    if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b) || a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false;
+    const left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false;
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) if (!sameValue(a[index], b[index])) return false;
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  for (const key of Object.keys(left)) if (left[key] !== undefined && !sameValue(left[key], right[key])) return false;
+  for (const key of Object.keys(right)) if (right[key] !== undefined && left[key] === undefined) return false;
+  return true;
 }
 
-function changedFields(before: WorkplaneShape, after: WorkplaneShape) {
+export function changedFields(before: WorkplaneShape, after: WorkplaneShape) {
   const fields = new Set<string>();
   const record = (shape: WorkplaneShape) => shape as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -175,10 +198,29 @@ function groupedBaseIds(shape: WorkplaneShape) {
   return new Set((shape.groupedShapes ?? []).map((part) => localIdBase(part.id)));
 }
 
-/** A shape's content apart from its id and where it stands: the same for a copy and its source. */
-function contentSignature(shape: WorkplaneShape): string {
-  const { id: _id, x: _x, z: _z, elevation: _elevation, groupedShapes, ...rest } = shape;
-  return JSON.stringify({ ...rest, groupedShapes: groupedShapes?.map(contentSignature) });
+const PLACEMENT_FIELDS = new Set(["id", "x", "z", "elevation", "groupedShapes"]);
+
+/**
+ * Whether two shapes hold the same content apart from their ids and where they stand: true for a copy and its
+ * source. It used to write both out as JSON text and compare the texts; a duplicated mesh of a million
+ * triangles made that a text of some hundred megabytes for each of them, past what the browser can hold as one
+ * string, and the History view fell over. Compared field by field it stops at the first difference, and a mesh
+ * the copy shares with its source is the same object and is not walked at all.
+ */
+function sameContent(a: WorkplaneShape, b: WorkplaneShape): boolean {
+  if (a === b) return true;
+  const left = a as unknown as Record<string, unknown>;
+  const right = b as unknown as Record<string, unknown>;
+  for (const key of Object.keys(left)) {
+    if (!PLACEMENT_FIELDS.has(key) && left[key] !== undefined && !sameValue(left[key], right[key])) return false;
+  }
+  for (const key of Object.keys(right)) {
+    if (!PLACEMENT_FIELDS.has(key) && right[key] !== undefined && left[key] === undefined) return false;
+  }
+  const leftParts = a.groupedShapes;
+  const rightParts = b.groupedShapes;
+  if (!leftParts || !rightParts) return leftParts === rightParts;
+  return leftParts.length === rightParts.length && leftParts.every((part, index) => sameContent(part, rightParts[index]));
 }
 
 /**
@@ -188,20 +230,11 @@ function contentSignature(shape: WorkplaneShape): string {
  * compared in full, so a step with large meshes stays quick.
  */
 function copySources(before: WorkplaneShape[], added: WorkplaneShape[]): WorkplaneShape[] | null {
-  const signatures = new Map<WorkplaneShape, string>();
-  const signature = (shape: WorkplaneShape) => {
-    let known = signatures.get(shape);
-    if (known === undefined) {
-      known = contentSignature(shape);
-      signatures.set(shape, known);
-    }
-    return known;
-  };
   const sources: WorkplaneShape[] = [];
   for (const copy of added) {
     const source = before.find((candidate) => candidate.kind === copy.kind
       && candidate.width === copy.width && candidate.depth === copy.depth && candidate.height === copy.height
-      && signature(candidate) === signature(copy));
+      && sameContent(candidate, copy));
     if (!source) return null;
     sources.push(source);
   }
@@ -318,7 +351,11 @@ function describeNotes(before: EditorHistoryEntry, after: EditorHistoryEntry): H
   if (removed.length > 0 && added.length === 0) {
     return { key: removed.every(isPoint) ? "historyStep.pointRemoved" : "historyStep.noteRemoved" };
   }
-  const changed = afterNotes.filter((note) => beforeIds.has(note.id));
+  const beforeById = new Map(beforeNotes.map((note) => [note.id, note]));
+  const changed = afterNotes.filter((note) => {
+    const previous = beforeById.get(note.id);
+    return previous !== undefined && !sameValue(previous, note);
+  });
   return { key: changed.length > 0 && changed.every(isPoint) && added.length === 0 ? "historyStep.pointChanged" : "historyStep.noteChanged" };
 }
 
@@ -332,6 +369,28 @@ function describeNotes(before: EditorHistoryEntry, after: EditorHistoryEntry): H
 export function describeHistoryStep(before: EditorHistoryEntry | undefined, after: EditorHistoryEntry, openGroups?: OpenGroupCount): HistoryStepDescription {
   if (!before) return { key: "historyStep.start" };
   const openGroupsChange = openGroups ? Math.sign(openGroups(after) - openGroups(before)) : 0;
+  // A history entry is never changed once made, so a step is read once: the list of the History view
+  // reads every step each time it opens, and the arrows read the same steps again.
+  let byAfter = describedSteps.get(before);
+  if (!byAfter) {
+    byAfter = new WeakMap();
+    describedSteps.set(before, byAfter);
+  }
+  let byOpenGroups = byAfter.get(after);
+  if (!byOpenGroups) {
+    byOpenGroups = new Map();
+    byAfter.set(after, byOpenGroups);
+  }
+  const known = byOpenGroups.get(openGroupsChange);
+  if (known) return known;
+  const described = describeStepAfresh(before, after, openGroupsChange);
+  byOpenGroups.set(openGroupsChange, described);
+  return described;
+}
+
+const describedSteps = new WeakMap<EditorHistoryEntry, WeakMap<EditorHistoryEntry, Map<number, HistoryStepDescription>>>();
+
+function describeStepAfresh(before: EditorHistoryEntry, after: EditorHistoryEntry, openGroupsChange: number): HistoryStepDescription {
   const shapes = describeShapes(before.shapes, after.shapes, openGroupsChange);
   if (shapes) return shapes;
   const notes = describeNotes(before, after);

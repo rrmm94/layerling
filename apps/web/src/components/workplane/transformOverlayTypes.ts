@@ -1,6 +1,8 @@
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 
 /** "slide": the red and green arrows that move the selection along X or Y only (Discussion #1434). */
+import type { TransformHandleMode } from "@/lib/touchHandleMode";
+
 export type TransformHandleKind = "scale" | "height" | "lift" | "rotate" | "slide";
 export type RotationAxis = "x" | "y" | "z";
 export type RotationWheelView = { x: number; y: number; radius: number };
@@ -330,6 +332,18 @@ export function snappedWheelRotation(
   };
 }
 
+/**
+ * Where the protractor's needle points, in the wheel's degrees: from its zero line (straight up, -90) on by the turn being
+ * applied, in the wheel's direction. Taken from the pointer itself, it started beside the zero by as much as the arrow was
+ * grabbed beside its middle, while the readout said 0° (#1672).
+ */
+export function rotationNeedleAngle(delta: number, directionSign = 1) {
+  let angle = -90 + delta * (directionSign < 0 ? -1 : 1);
+  while (angle > 180) angle -= 360;
+  while (angle <= -180) angle += 360;
+  return angle;
+}
+
 export function continuousSnappedWheelRotation(
   rotation: { delta: number; pointerAngle: number },
   snapDegrees: number,
@@ -409,19 +423,23 @@ export type TransformOverlayState = {
   height: number;
   guides: Array<{ x1: number; y1: number; x2: number; y2: number }>;
   handles: Array<{ key: string; className: string; kind: TransformHandleKind; x: number; y: number; title: string; angle?: number }>;
-  /** arc/heads: the arrow's SVG paths, relative to x/y (see rotateHandleArrow). */
-  rotateHandles: Array<{ key: string; className: string; x: number; y: number; arc: string; heads: string }>;
+  /** arc/heads: the arrow's SVG paths, relative to x/y (see rotateHandleArrow); room: see withRotateArrowRooms. */
+  rotateHandles: Array<{ key: string; className: string; x: number; y: number; arc: string; heads: string; room: number }>;
   /** The X and Y arrows beside the lift arrow (Discussion #1434); angle: where the tip points on the screen, in degrees. */
   slideHandles: Array<{ key: string; className: string; x: number; y: number; angle: number; title: string }>;
   dimensions: Record<string, DimensionMark[]>;
   /**
-   * Handle keys whose dimension marks stay on screen for a single selected
-   * shape as soon as it is selected. Filled when the workspace setting
+   * Handle keys whose dimension marks stay on screen as soon as a shape, or
+   * several of them, is selected. Filled when the workspace setting
    * dimensionsAlwaysVisible is on: width, depth and height (diameter and
-   * height for a cylinder), each on the side of the shape facing the camera.
-   * Empty when that setting is off, or when more than one shape is selected.
+   * height for a cylinder), each on the side of the selection facing the
+   * camera. Empty when that setting is off.
    */
   alwaysVisibleDimensionKeys: string[];
+  /** The sizes pinned on the lone selected body (Discussion #2458): their handle keys, shown whatever else is. */
+  pinnedDimensionKeys: string[];
+  /** The bore of a lone selected round tube or ring, across its top, with a pin of its own; null for any other body. */
+  boreMark: DimensionMark | null;
   rotationWheel: RotationWheelView | null;
   rotationWheels: Record<RotationAxis, RotationWheelView>;
   rotationPlaneCenters: Record<RotationAxis, { x: number; y: number; z: number }>;
@@ -446,6 +464,8 @@ export type EditingDimension = {
   x: number;
   y: number;
   value: string;
+  /** The text the box opened with: left unchanged, it applies nothing (the label is rounded). */
+  original: string;
 } | null;
 
 /** Click on a corner handle: width and depth open together, like the usual X and Y boxes. */
@@ -474,6 +494,10 @@ export type TransformOverlayProps = {
   locked?: boolean;
   /** Lock shape (#1277): the size handles and size labels are left out; moving and turning stay. */
   sizeLocked?: boolean;
+  /** The red and green arrows that move the selection along X or Y; off in the settings, they are left out. */
+  showSlideArrows?: boolean;
+  /** On a touch screen, which handles a finger can reach (Discussion #1747); "all" shows every one, "none" (Shift+Q, #1893) not one. */
+  handleMode?: TransformHandleMode;
   showRotationWheel: boolean;
   hideSelectionChrome: boolean;
   hideDimensionMarks: boolean;
@@ -489,6 +513,9 @@ export type TransformOverlayProps = {
   onHoverMeasure: (key: string | null) => void;
   onPinMeasure: (key: string | null) => void;
   onBeginDimensionEdit: (mark: DimensionMark) => void;
+  /** The sizes pinned on the lone selected body, and the click on a label's pin that pins or lets one go (Discussion #2458). */
+  pinnedAxes?: readonly import("@/lib/pinnedSizes").PinnedSizeAxis[];
+  onTogglePin?: (axis: import("@/lib/pinnedSizes").PinnedSizeAxis) => void;
   onBeginLiftEdit: (handleKey: string, x: number, y: number) => void;
   onBeginCornerEdit: (handleKey: string) => void;
   onEditingCornerChange: (axis: "width" | "depth", value: string) => void;

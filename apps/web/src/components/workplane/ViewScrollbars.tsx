@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type MutableRefObject, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import { capturePointer } from "@/lib/pointerCapture";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
 import type * as THREE from "three";
 import type { ThreeState } from "@/components/workplane/ViewportOverlays";
@@ -179,7 +180,21 @@ export function ViewScrollbars({ threeRef }: { threeRef: MutableRefObject<ThreeS
     if (repeat.current.interval !== null) window.clearInterval(repeat.current.interval);
     repeat.current = { timer: null, interval: null };
   };
-  useEffect(() => stopRepeat, []);
+  useEffect(() => {
+    const clearOnBlur = () => {
+      stopRepeat();
+      if (drag.current) {
+        drag.current = null;
+        trackX.current?.classList.remove("dragging");
+        trackY.current?.classList.remove("dragging");
+      }
+    };
+    window.addEventListener("blur", clearOnBlur);
+    return () => {
+      window.removeEventListener("blur", clearOnBlur);
+      stopRepeat();
+    };
+  }, []);
 
   /** Slides the view along a bar by a part of what it shows: positive goes right, or down. */
   const step = (axis: Axis, fraction: number) => {
@@ -218,7 +233,7 @@ export function ViewScrollbars({ threeRef }: { threeRef: MutableRefObject<ThreeS
       return;
     }
     // A drag holds on to the track as it was, so the thumb stays under the pointer while the view moves.
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    capturePointer(event.currentTarget as HTMLElement, event.pointerId);
     drag.current = {
       axis,
       pointerId: event.pointerId,

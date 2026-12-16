@@ -13,6 +13,7 @@ import { createPrismGeometry } from "@/lib/prismGeometry";
 import { createRoundedBoxGeometry } from "@/lib/roundedBoxGeometry";
 import { transformMesh } from "@/lib/editorMeshCore";
 import { narrowCurveForShape, shapeHasNarrow, slopeCurveForShape } from "@/lib/slopeAlong";
+import { shellSolid } from "@/lib/cadShell";
 
 /*
  * Slope along: the exact body (a box's side outline pushed across, a round roof's
@@ -43,7 +44,7 @@ function localMesh(source: WorkplaneShape) {
     : source.kind === "roundRoof" ? createBooleanRoundRoofGeometry(width, source.height, depth, 64)
       : source.kind === "wedge" ? wedgeGeometry(width, source.height, depth)
         : source.kind === "tube" || source.kind === "ring" ? createBooleanHollowCylinderGeometry(width, source.height, depth, source.bevel ?? 4, 256)
-          : source.kind === "roundedBox" ? createRoundedBoxGeometry({ width, depth, height: source.height, topBottomFillet: source.topBottomFillet ?? 0 })
+          : source.kind === "roundedBox" ? createRoundedBoxGeometry({ width, depth, height: source.height, cornerFillet: source.cornerFillet, topBottomFillet: source.topBottomFillet ?? 0, bottomFillet: source.bottomFillet })
             : createPrismGeometry(width, source.height, depth, source.kind === "polygon" ? source.sides ?? 6 : 256);
   const flat = geometry.index ? geometry.toNonIndexed() : geometry;
   flat.computeBoundingBox();
@@ -262,6 +263,45 @@ describe("slope along: exact bodies", () => {
       expect(cadProfileSolidMismatch(cad, solid, expected)).toBeNull();
       expect(Math.abs(cad.getVolume(solid) / expected.volume - 1)).toBeLessThan(2e-3);
     }
+  });
+
+  it("builds a sloping rounded box with rounded top and bottom edges, the top's round along the slope (Discussion #1544)", () => {
+    for (const extra of [{ topBottomFillet: 2 }, { topBottomFillet: 3, bottomFillet: 1 }]) {
+      const source = shape("roundedBox", { width: 60, depth: 40, height: 40, cornerFillet: 5, slopeEnd: 25, ...extra });
+      const { solid, expected } = body(source);
+      expect(cadProfileSolidMismatch(cad, solid, expected)).toBeNull();
+      // The display squeezes its rounds with the slope, the exact body keeps them round: close, not equal.
+      expect(Math.abs(cad.getVolume(solid) / expected.volume - 1)).toBeLessThan(1e-2);
+      // A body of its own faces, not the mesh's thousands of facets that Hollow could not take (it hung).
+      const faces = cad.getSubShapes(solid, "face");
+      expect(faces.length).toBeLessThan(40);
+      const types = faces.map((face) => cad.surfaceType(face));
+      expect(types.filter((type) => type !== "plane" && type !== "cylinder").length).toBeGreaterThan(0);
+      // The round over the high end's edge is a true round here: it meets the slope r / tan(half the edge's angle)
+      // from the edge, further than r where the slope makes the edge sharper than a right angle. The display slopes
+      // the box's upright round, which leaves the top r from the wall, so its highest point lies higher: 0.27 mm for
+      // 2 mm and 0.41 mm for 3 mm at this slope, whatever the corner radius (0.69 mm for 5 mm, 1.34 mm for 3 mm down to 12).
+      const bounds = trueBounds(solid);
+      bounds.forEach((value, index) => expect(Math.abs(value - expected.bounds[index])).toBeLessThan(index === 4 ? 0.45 : 0.05));
+      expect(bounds[4]).toBeLessThan(expected.bounds[4]);
+    }
+  });
+
+  it("hollows a sloping rounded box with its sloping top open, in moments (Discussion #1544)", () => {
+    const { solid } = body(shape("roundedBox", { width: 60, depth: 40, height: 40, cornerFillet: 5, topBottomFillet: 2, slopeEnd: 25 }));
+    const started = performance.now();
+    const open = shellSolid(cad, solid, 1.6, "top");
+    const closed = shellSolid(cad, solid, 1.6, "none");
+    expect(performance.now() - started).toBeLessThan(20000);
+    expect(cad.isValid(open)).toBe(true);
+    // The sloping lid the sealed one keeps: about 57 x 37 mm along the slope, 1.6 mm thick.
+    const lid = cad.getVolume(closed) - cad.getVolume(open);
+    expect(lid).toBeGreaterThan(0.8 * 57 * 37 * 1.6);
+    expect(lid).toBeLessThan(1.1 * 60 * 40 * 1.6);
+  });
+
+  it("leaves a sloping rounded box whose low end is too short for both rounds on its display mesh", () => {
+    expect(cadModifierProfileForShape(shape("roundedBox", { width: 60, depth: 40, height: 40, topBottomFillet: 2, slopeEnd: 3 }))).toBeNull();
   });
 
   it.each([

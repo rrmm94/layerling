@@ -80,7 +80,8 @@ export type PrinterPlaySettingId =
   | "punch.clearance"
   | "vase.fitClearance"
   | "vase.lidClearance"
-  | "split.connectorClearance";
+  | "split.connectorClearance"
+  | "shaftBore.clearance";
 
 /** Where a shape keeps the setting (`key`) and what the inspector calls its row (`property`). */
 type PrinterPlayShapeField = { kind: ShapeKind; key: keyof ShapeCustomization; property: string };
@@ -143,6 +144,9 @@ export const PRINTER_PLAY_SETTINGS: readonly PrinterPlaySetting[] = [
   { id: "vase.lidClearance", takes: null },
   // Split's dowels, plugs and dovetail (Discussion #832): a pin, peg or tongue printed apart from the hole or groove it goes into, room per side.
   { id: "split.connectorClearance", takes: "perSide" },
+  // The bore of a pulley, gear or Hirth joint round a bought motor shaft (Discussion #2436): a steel shaft, not a printed
+  // pin, so the play the fit test measures does not fit it. It starts at 0, the room is the person's, as in Cut out.
+  { id: "shaftBore.clearance", takes: null },
 ];
 
 function settingOf(id: PrinterPlaySettingId) {
@@ -277,19 +281,23 @@ function notify() {
   listeners.forEach((listener) => listener());
 }
 
+function hasOwnPlay(plays: Record<string, number>, printer: string): boolean {
+  return Object.prototype.hasOwnProperty.call(plays, printer);
+}
+
 /**
  * Whose play a printer gets: "printer" when it has one of its own, "general" when it uses the play kept without a
  * printer (it has none of its own, or no printer is chosen), null when neither is measured.
  */
 export function printerPlaySource(printer: string): "printer" | "general" | null {
-  if (printer && printerPlays()[printer] !== undefined) return "printer";
+  if (printer && hasOwnPlay(printerPlays(), printer)) return "printer";
   return generalPlay() === null ? null : "general";
 }
 
 /** The play for this printer ("" for none): its own, else the play kept without a printer, else null. */
 export function getPrinterPlayFor(printer: string): number | null {
-  const own = printer ? printerPlays()[printer] : undefined;
-  return own !== undefined ? own : generalPlay();
+  const plays = printerPlays();
+  return printer && hasOwnPlay(plays, printer) ? plays[printer] : generalPlay();
 }
 
 /**
@@ -300,7 +308,7 @@ export function getPrinterPlayFor(printer: string): number | null {
 export function setPrinterPlayFor(printer: string, value: unknown): number | null {
   const play = normalizePrinterPlay(value);
   const plays = { ...printerPlays() };
-  if (printer && (play !== null || plays[printer] !== undefined)) {
+  if (printer && (play !== null || hasOwnPlay(plays, printer))) {
     if (play === null) delete plays[printer];
     else plays[printer] = play;
     unsavedPlays = savePrinterPlays(plays) ? null : plays;
@@ -309,6 +317,16 @@ export function setPrinterPlayFor(printer: string, value: unknown): number | nul
   }
   notify();
   return getPrinterPlayFor(printer);
+}
+
+/**
+ * Puts these plays per printer in place of the ones kept now, as a settings file brings them: a printer not among
+ * them goes back to the play without a printer. That play itself is left alone (setPrinterPlayFor("", …) sets it).
+ */
+export function replacePrinterPlays(value: unknown) {
+  const plays = normalizePrinterPlays(value);
+  unsavedPlays = savePrinterPlays(plays) ? null : plays;
+  notify();
 }
 
 /** The printer the open design prints on (its settings' Printer, "" for none): the tools start from its play. */

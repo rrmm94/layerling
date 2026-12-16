@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { createContourPrismAlongZ } from "@/lib/teardropGeometry";
 import type { PortProfile } from "@/types/layerling";
+import { PORT_PROFILES } from "@/lib/shapeSettingLimits";
+
+export { PORT_PROFILES } from "@/lib/shapeSettingLimits";
 
 /*
  * The port opening: the hole a USB socket or a similar plug needs in the wall
@@ -110,7 +113,6 @@ export const PORT_PRESETS: Record<PortPreset, { width: number; height: number; c
 };
 
 export const PORT_PRESET_ORDER: PortPreset[] = ["usbC", "usbCPlug", "microUsb", "usbA", "hdmi", "miniHdmi", "microHdmi", "displayPort", "miniDisplayPort", "rj45", "xt30", "xt60", "mt60", "mpx", "dsub9", "powerpole1", "powerpole2", "powerpole3", "powerpole4"];
-export const PORT_PROFILES: PortProfile[] = ["rounded", "hdmi", "miniHdmi", "microHdmi", "displayPort", "miniDisplayPort", "xt60", "xt30", "mt60", "dsub9"];
 export const DEFAULT_PORT_PRESET: PortPreset = "usbC";
 /** How far a new opening reaches through: more than most walls, so it cuts through when placed on one. */
 export const DEFAULT_PORT_DEPTH = 10;
@@ -213,12 +215,13 @@ type Point2D = { x: number; y: number };
 
 /** The outline seen from the front (x right, y up), counter-clockwise, x centred, from y = 0 to y = height. */
 export function portContourPoints(width: number, height: number, corner: number | undefined, circleSegments = PORT_CIRCLE_SEGMENTS, profile?: unknown): Point2D[] {
-  const w = Math.max(0.01, width);
-  const h = Math.max(0.01, height);
+  const w = Math.max(0.01, Number.isFinite(width) ? width : PORT_PRESETS[DEFAULT_PORT_PRESET].width);
+  const h = Math.max(0.01, Number.isFinite(height) ? height : PORT_PRESETS[DEFAULT_PORT_PRESET].height);
   const r = normalizePortCorner(corner, w, h, profile);
   const chamfer = portChamfer(profile, w, h);
   const hw = w / 2;
-  const steps = Math.max(2, Math.ceil(Math.max(4, circleSegments) / 4));
+  const safeSegments = Number.isFinite(circleSegments) ? circleSegments : PORT_CIRCLE_SEGMENTS;
+  const steps = Math.max(2, Math.ceil(Math.max(4, safeSegments) / 4));
   const points: Point2D[] = [];
   const push = (point: Point2D) => {
     const last = points[points.length - 1];
@@ -239,15 +242,17 @@ export function portContourPoints(width: number, height: number, corner: number 
         push({ x: corner.x, y: corner.y });
         continue;
       }
-      const turns = Math.max(1, Math.ceil((Math.max(4, circleSegments) * (corner.end - corner.start)) / (Math.PI * 2)));
+      const turns = Math.max(1, Math.ceil((Math.max(4, safeSegments) * (corner.end - corner.start)) / (Math.PI * 2)));
       for (let i = 0; i <= turns; i += 1) {
         const angle = corner.start + (corner.end - corner.start) * (i / turns);
         push({ x: corner.x + r * Math.cos(angle), y: corner.y + r * Math.sin(angle) });
       }
     }
-    const head = points[0];
-    const tail = points[points.length - 1];
-    if (Math.hypot(head.x - tail.x, head.y - tail.y) <= 1e-9) points.pop();
+    if (points.length > 1) {
+      const head = points[0];
+      const tail = points[points.length - 1];
+      if (Math.hypot(head.x - tail.x, head.y - tail.y) <= 1e-9) points.pop();
+    }
     return points;
   }
   // Lower right, upper right, upper left, lower left; a cut lower corner is its two ends instead.
@@ -261,9 +266,11 @@ export function portContourPoints(width: number, height: number, corner: number 
     push({ x: -hw, y: chamfer.y });
     push({ x: -(hw - chamfer.x), y: 0 });
   } else corner4(-hw, 0, -(hw - r), r, Math.PI);
-  const first = points[0];
-  const last = points[points.length - 1];
-  if (Math.hypot(first.x - last.x, first.y - last.y) <= 1e-9) points.pop();
+  if (points.length > 1) {
+    const first = points[0];
+    const last = points[points.length - 1];
+    if (Math.hypot(first.x - last.x, first.y - last.y) <= 1e-9) points.pop();
+  }
   return points;
 }
 

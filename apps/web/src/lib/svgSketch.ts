@@ -3,7 +3,10 @@ import {
   analyzeTriangleSoup,
   parseSvgForImport,
   svgProfilePaths,
+  svgSketchPaths,
 } from "@/lib/svgImport";
+import { physicalSvgFactor, scaleSvgText } from "@/lib/svgScale";
+import type { ManifoldToplevel } from "manifold-3d";
 import type { SketchPoint, SketchProfile, SketchSegment, WorkplaneShape } from "@/types/layerling";
 
 /*
@@ -14,7 +17,7 @@ import type { SketchPoint, SketchProfile, SketchSegment, WorkplaneShape } from "
  * true ellipse. Too many pieces, or a curve of a kind the loader does not draw, and the import
  * keeps the mesh.
  */
-export const MAX_SVG_SKETCH_SEGMENTS = 2500;
+export const MAX_SVG_SKETCH_SEGMENTS = 10000;
 
 type SvgPoint = { x: number; y: number };
 type SvgPiece = { start: SvgPoint; c1?: SvgPoint; c2?: SvgPoint; end: SvgPoint };
@@ -24,6 +27,10 @@ export function ellipsePieces(curve: THREE.EllipseCurve): SvgPiece[] {
   // The sweep exactly as EllipseCurve.getPoint works it out.
   const twoPi = Math.PI * 2;
   let delta = curve.aEndAngle - curve.aStartAngle;
+  // Angles that are no number, or so large that taking a turn off changes nothing, never left the loops below (Antigravity
+  // round 32). Beyond a few turns the remainder is taken at once, exactly; up to there the loops run as EllipseCurve's.
+  if (!Number.isFinite(delta)) return [];
+  if (Math.abs(delta) > 4 * twoPi) delta %= twoPi;
   const samePoints = Math.abs(delta) < Number.EPSILON;
   while (delta < 0) delta += twoPi;
   while (delta > twoPi) delta -= twoPi;
@@ -203,12 +210,21 @@ export function sketchProfileFromSvgPaths(profilePaths: readonly THREE.ShapePath
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
-  rings.flat().forEach((piece) => [piece.start, piece.end].forEach(({ x, y }) => {
-    minX = Math.min(minX, x);
-    maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y);
-    maxY = Math.max(maxY, y);
-  }));
+  for (const ring of rings) {
+    for (const piece of ring) {
+      for (const point of [piece.start, piece.end, piece.c1, piece.c2]) {
+        if (!point) continue;
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+      }
+      for (const { x, y } of [piece.start, piece.end]) {
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+  if (![minX, maxX, minY, maxY].every(Number.isFinite)) return null;
   const centreX = (minX + maxX) / 2;
   const centreY = (minY + maxY) / 2;
   return sketchFromPieceRings(rings, ({ x, y }) => ({ x: x - centreX, z: y - centreY }));
@@ -246,14 +262,339 @@ export function sketchFromPieceRings(
   return { points, segments };
 }
 
-/** Whether the sketch body came out as the mesh import would have: the same footprint and area. */
-export function svgSketchMatchesMesh(sketch: WorkplaneShape, mesh: WorkplaneShape) {
+/** Pieces shorter than this (in mm) are dropped when importing an SVG into the sketch editor (Discussion #2650). */
+const MIN_SKETCH_SVG_PIECE_MM = 0.01;
+
+export type SvgSketchImportErrorCode = "invalid" | "empty" | "too-complex";
+
+export class SvgSketchImportError extends Error {
+  readonly code: SvgSketchImportErrorCode;
+  readonly limit?: number;
+
+  constructor(code: SvgSketchImportErrorCode, message: string, limit?: number) {
+    super(message);
+    this.name = "SvgSketchImportError";
+    this.code = code;
+    this.limit = limit;
+  }
+}
+
+function pieceSpan(piece: SvgPiece): number {
+  const chord = distance(piece.start, piece.end);
+  if (!piece.c1 || !piece.c2) return chord;
+  const poly = distance(piece.start, piece.c1) + distance(piece.c1, piece.c2) + distance(piece.c2, piece.end);
+  return Math.max(chord, poly);
+}
+
+/** Smooths near-smooth joins along a closed ring or an open chain (never wrapping an open chain's ends). */
+function smoothedChain(chain: SvgPiece[], closed: boolean): SvgPiece[] {
+  if (closed) return smoothedRing(chain);
+  if (chain.length < 2) return chain;
+  const limit = Math.cos((SMOOTH_JOIN_DEGREES * Math.PI) / 180);
+  const unit = (from: SvgPoint, to: SvgPoint) => {
+    const length = distance(from, to);
+    return length > 0 ? { x: (to.x - from.x) / length, y: (to.y - from.y) / length, length } : null;
+  };
+  for (let index = 0; index < chain.length - 1; index += 1) {
+    const piece = chain[index];
+    const next = chain[index + 1];
+    const join = piece.end;
+    const arriving = piece.c2 ? unit(piece.c2, join) : unit(piece.start, join);
+    const leaving = next.c1 ? unit(join, next.c1) : unit(join, next.end);
+    if (!arriving || !leaving || (!piece.c2 && !next.c1)) continue;
+    const cos = arriving.x * leaving.x + arriving.y * leaving.y;
+    if (cos < limit || cos > 1 - 1e-15) continue;
+    const along = !piece.c2 ? arriving : !next.c1 ? leaving : unit({ x: 0, y: 0 }, { x: arriving.x + leaving.x, y: arriving.y + leaving.y });
+    if (!along) continue;
+    if (piece.c2) piece.c2 = { x: join.x - along.x * arriving.length, y: join.y - along.y * arriving.length };
+    if (next.c1) next.c1 = { x: join.x + along.x * leaving.length, y: join.y + along.y * leaving.length };
+  }
+  return chain;
+}
+
+/** One closed ring or open chain from a sub-path, dropping sub-0.01 mm pieces and merging near-coincident ends. */
+function subPathChain(path: THREE.Path, closed: boolean, tolerance: number): SvgPiece[] | null {
+  const mergeTolerance = Math.max(MIN_SKETCH_SVG_PIECE_MM, tolerance * 1000);
+  const pieces: SvgPiece[] = [];
+  for (const curve of path.curves) {
+    const converted = curvePieces(curve as THREE.Curve<THREE.Vector2>);
+    if (!converted) return null;
+    for (const raw of converted) {
+      if (pieceSpan(raw) < MIN_SKETCH_SVG_PIECE_MM) continue;
+      const piece: SvgPiece = {
+        start: { ...raw.start },
+        end: { ...raw.end },
+        ...(raw.c1 && raw.c2 ? { c1: { ...raw.c1 }, c2: { ...raw.c2 } } : {}),
+      };
+      const previous = pieces[pieces.length - 1];
+      if (previous) {
+        const gap = distance(piece.start, previous.end);
+        if (gap <= mergeTolerance) {
+          const dx = previous.end.x - piece.start.x;
+          const dy = previous.end.y - piece.start.y;
+          piece.start = { ...previous.end };
+          if (piece.c1) piece.c1 = { x: piece.c1.x + dx, y: piece.c1.y + dy };
+        } else {
+          pieces.push({ start: { ...previous.end }, end: { ...piece.start } });
+        }
+      }
+      if (pieceSpan(piece) < MIN_SKETCH_SVG_PIECE_MM) continue;
+      pieces.push(piece);
+    }
+  }
+  if (!pieces.length) return [];
+  if (closed) {
+    const first = pieces[0];
+    const last = pieces[pieces.length - 1];
+    const closeGap = distance(last.end, first.start);
+    if (closeGap <= mergeTolerance) {
+      const dx = first.start.x - last.end.x;
+      const dy = first.start.y - last.end.y;
+      last.end = { ...first.start };
+      if (last.c2) last.c2 = { x: last.c2.x + dx, y: last.c2.y + dy };
+    } else {
+      pieces.push({ start: { ...last.end }, end: { ...first.start } });
+    }
+    while (pieces.length < 3) {
+      let longest = 0;
+      pieces.forEach((piece, index) => {
+        if (distance(piece.start, piece.end) > distance(pieces[longest].start, pieces[longest].end)) longest = index;
+      });
+      pieces.splice(longest, 1, ...splitPiece(pieces[longest]));
+    }
+  }
+  return smoothedChain(pieces, closed);
+}
+
+/**
+ * Imports an SVG into the sketch editor (Discussion #2650): supports both closed outlines and open
+ * strokes (e.g. a sweep path), keeps the same mm sizing convention as the 3D SVG import, drops
+ * zero-length / sub-0.01 mm pieces, merges near-coincident consecutive endpoints into one connected
+ * chain, and optionally marks every imported segment as a construction line.
+ */
+export function sketchImportFromSvg(
+  source: string,
+  options: {
+    construction?: boolean;
+    makeId?: (prefix: string) => string;
+    center?: { x: number; z: number };
+  } = {},
+): { points: SketchPoint[]; segments: SketchSegment[] } {
+  let parsed: ReturnType<typeof parseSvgForImport>;
+  try {
+    // A file that states its page size in mm, cm, in or pt comes in at that size (#2694), as in the 3D import.
+    const physical = physicalSvgFactor(source);
+    parsed = parseSvgForImport(physical ? scaleSvgText(source, physical, true) : source);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "SVG is not valid XML";
+    if (/too (?:many|complex|large)/i.test(message)) {
+      throw new SvgSketchImportError("too-complex", message, MAX_SVG_SKETCH_SEGMENTS);
+    }
+    throw new SvgSketchImportError("invalid", message);
+  }
+
+  const subPaths = svgSketchPaths(parsed.paths);
+  if (!subPaths.length) {
+    throw new SvgSketchImportError("empty", "SVG has no drawable paths");
+  }
+
+  let extent = 1;
+  subPaths.forEach(({ subPath }) => subPath.curves.forEach((curve) => {
+    const point = (curve as THREE.Curve<THREE.Vector2>).getPoint(0);
+    extent = Math.max(extent, Math.abs(point.x), Math.abs(point.y));
+  }));
+  const tolerance = extent * 1e-9;
+
+  const chains: Array<{ pieces: SvgPiece[]; closed: boolean }> = [];
+  let totalSegments = 0;
+  for (const { subPath, closed } of subPaths) {
+    const chain = subPathChain(subPath, closed, tolerance);
+    if (!chain || !chain.length) continue;
+    totalSegments += chain.length;
+    if (totalSegments > MAX_SVG_SKETCH_SEGMENTS) {
+      throw new SvgSketchImportError(
+        "too-complex",
+        `SVG has too many segments (maximum ${MAX_SVG_SKETCH_SEGMENTS})`,
+        MAX_SVG_SKETCH_SEGMENTS,
+      );
+    }
+    chains.push({ pieces: chain, closed });
+  }
+  if (!chains.length) {
+    throw new SvgSketchImportError("empty", "SVG has no drawable paths");
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const { pieces } of chains) {
+    for (const piece of pieces) {
+      for (const point of [piece.start, piece.end, piece.c1, piece.c2]) {
+        if (!point) continue;
+        if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+          throw new SvgSketchImportError("invalid", "SVG contains non-finite coordinates");
+        }
+      }
+      for (const { x, y } of [piece.start, piece.end]) {
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+  if (![minX, maxX, minY, maxY].every(Number.isFinite)) {
+    throw new SvgSketchImportError("invalid", "SVG contains non-finite coordinates");
+  }
+  const centreX = (minX + maxX) / 2;
+  const centreY = (minY + maxY) / 2;
+  const target = options.center ?? { x: 0, z: 0 };
+  const place = ({ x, y }: SvgPoint) => ({ x: x - centreX + target.x, z: y - centreY + target.z });
+  const construction = Boolean(options.construction);
+  const points: SketchPoint[] = [];
+  const segments: SketchSegment[] = [];
+
+  chains.forEach(({ pieces, closed }, chainIndex) => {
+    const makePointId = (index: number) => options.makeId ? options.makeId("sketch-point") : `svg-${chainIndex}-${index}`;
+    const makeSegmentId = (index: number) => options.makeId ? options.makeId("sketch-segment") : `svg-${chainIndex}-s${index}`;
+    const chainPoints: SketchPoint[] = pieces.map((piece, index) => ({
+      id: makePointId(index),
+      ...place(piece.start),
+      mode: "corner",
+    }));
+    if (!closed) {
+      chainPoints.push({
+        id: makePointId(pieces.length),
+        ...place(pieces[pieces.length - 1].end),
+        mode: "corner",
+      });
+    }
+    pieces.forEach((piece, index) => {
+      const nextIndex = closed ? (index + 1) % pieces.length : index + 1;
+      const curved = Boolean(piece.c1 && piece.c2);
+      if (curved) {
+        chainPoints[index].handleOut = place(piece.c1!);
+        chainPoints[nextIndex].handleIn = place(piece.c2!);
+      }
+      segments.push({
+        id: makeSegmentId(index),
+        startId: chainPoints[index].id,
+        endId: chainPoints[nextIndex].id,
+        kind: curved ? "bezier" : "line",
+        ...(construction ? { construction: true } : {}),
+      });
+    });
+    chainPoints.forEach((point) => {
+      if (point.handleIn || point.handleOut) point.mode = "split";
+    });
+    points.push(...chainPoints);
+  });
+
+  return { points, segments };
+}
+
+/**
+ * Whether the sketch body came out as the mesh import would have: the same footprint and area. `area` holds the body
+ * to an area of its own instead of the mesh's: an untangled sketch's, which the mesh does not fill alike (Discussion #2210).
+ */
+export function svgSketchMatchesMesh(sketch: WorkplaneShape, mesh: WorkplaneShape, area?: number) {
   const sketchPositions = sketch.importedMesh?.positions;
   const meshPositions = mesh.importedMesh?.positions;
   if (!sketchPositions?.length || !meshPositions?.length) return false;
   const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.05, Math.max(a, b) * 0.01);
   if (!close(sketch.width, mesh.width) || !close(sketch.depth, mesh.depth)) return false;
   const sketchArea = Math.abs(analyzeTriangleSoup(sketchPositions).volume) / Math.max(1e-9, sketch.height);
-  const meshArea = Math.abs(analyzeTriangleSoup(meshPositions).volume) / Math.max(1e-9, mesh.height);
+  const meshArea = area ?? Math.abs(analyzeTriangleSoup(meshPositions).volume) / Math.max(1e-9, mesh.height);
   return Math.abs(sketchArea - meshArea) <= Math.max(meshArea * 0.03, 0.01);
+}
+
+/** Whether the sketch body's mesh is closed. A body with gaps is refused by every cut and by the SVG export as "Not manifold" (#2045). */
+export function svgSketchIsClosed(sketch: WorkplaneShape) {
+  const positions = sketch.importedMesh?.positions;
+  return Boolean(positions?.length) && analyzeTriangleSoup(positions!).boundaryEdges === 0;
+}
+
+/** A ring counts as a sliver when its mean width is below this share of half its length. */
+const SLIVER_SHARE = 0.01;
+
+/**
+ * The sketch without its slivers, or null when it has none (#2045): a curve that runs out and almost the same way back,
+ * left over from editing, is an outline the kernel cannot mesh. Only for a sketch that did not become a closed body.
+ */
+export function withoutSliverRings(profile: SketchProfile): SketchProfile | null {
+  const byId = new Map(profile.points.map((point) => [point.id, point]));
+  const ringOf = (id: string) => id.slice(0, id.lastIndexOf("-"));
+  const rings = new Map<string, { area: number; length: number }>();
+  const steps = 16;
+  for (const segment of profile.segments) {
+    const start = byId.get(segment.startId);
+    const end = byId.get(segment.endId);
+    if (!start || !end) return null;
+    const ring = rings.get(ringOf(start.id)) ?? { area: 0, length: 0 };
+    rings.set(ringOf(start.id), ring);
+    const c1 = segment.kind === "bezier" && start.handleOut ? start.handleOut : start;
+    const c2 = segment.kind === "bezier" && end.handleIn ? end.handleIn : end;
+    let from = { x: start.x, z: start.z };
+    for (let step = 1; step <= steps; step += 1) {
+      const t = step / steps;
+      const u = 1 - t;
+      const mix = (a: number, b: number, c: number, d: number) => u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d;
+      const to = { x: mix(start.x, c1.x, c2.x, end.x), z: mix(start.z, c1.z, c2.z, end.z) };
+      ring.area += (from.x * to.z - to.x * from.z) / 2;
+      ring.length += Math.hypot(to.x - from.x, to.z - from.z);
+      from = to;
+    }
+  }
+  const slivers = new Set([...rings].filter(([, { area, length }]) => Math.abs(area) * 4 < SLIVER_SHARE * length * length).map(([id]) => id));
+  if (!slivers.size || slivers.size === rings.size) return null;
+  return {
+    ...profile,
+    points: profile.points.filter((point) => !slivers.has(ringOf(point.id))),
+    segments: profile.segments.filter((segment) => !slivers.has(ringOf(segment.startId))),
+  };
+}
+
+/**
+ * The sketch with outlines that cross one another untangled, and the area it fills, or null when there is nothing to do it
+ * with (Discussion #2210). A traced picture can bring an outline that runs a hair across a hole in it, or two holes that
+ * overlap: the kernel refuses such a sketch, and the import fell back to the mesh, without the fill settings and without
+ * Make layers - and the mesh fills crossing outlines wrongly too, a whole ring as solid or hole, so a line drawing came in
+ * with some of its gaps filled. The outlines are filled even-odd, as the drawing says, and read back as outlines that do not
+ * cross. Only for a sketch of straight lines, as a traced picture is: curves would come back as lines.
+ */
+export function untangledSketchProfile(runtime: ManifoldToplevel, profile: SketchProfile): { profile: SketchProfile; area: number } | null {
+  if (!profile.segments.length || profile.segments.some((segment) => (segment.kind ?? "line") !== "line")) return null;
+  const byId = new Map(profile.points.map((point) => [point.id, point]));
+  const next = new Map(profile.segments.map((segment) => [segment.startId, segment.endId]));
+  const seen = new Set<string>();
+  const loops: Array<Array<[number, number]>> = [];
+  for (const segment of profile.segments) {
+    if (seen.has(segment.startId)) continue;
+    const loop: Array<[number, number]> = [];
+    let id: string | undefined = segment.startId;
+    while (id !== undefined && !seen.has(id)) {
+      const point = byId.get(id);
+      if (!point) return null;
+      seen.add(id);
+      loop.push([point.x, point.z]);
+      id = next.get(id);
+    }
+    // An outline that does not run back to its start is no area to fill.
+    if (id !== segment.startId) return null;
+    if (loop.length >= 3) loops.push(loop);
+  }
+  if (!loops.length) return null;
+  const section = new runtime.CrossSection(loops, "EvenOdd");
+  try {
+    const polygons = section.toPolygons().filter((polygon) => polygon.length >= 3);
+    if (!polygons.length) return null;
+    const rings = polygons.map((polygon) => polygon.map(([x, y], index) => {
+      const [nx, ny] = polygon[(index + 1) % polygon.length];
+      return { start: { x, y }, end: { x: nx, y: ny } };
+    }));
+    return { profile: { ...profile, ...sketchFromPieceRings(rings, ({ x, y }) => ({ x, z: y })) }, area: section.area() };
+  } finally {
+    section.delete();
+  }
 }

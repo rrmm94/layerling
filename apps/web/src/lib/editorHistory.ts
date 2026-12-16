@@ -1,12 +1,26 @@
 import type { WorkplaneNote, WorkplaneShape } from "@/types/layerling";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
+import { plainHistoryShapes, relievedHistoryEntries, type HistoryReliefAdoption } from "@/lib/historyMeshRelief";
 import { normalizeNotes, notesSignature } from "@/lib/workplaneNotes";
 import {
+  horizontalPlacementWorkplane,
   normalizePlacementWorkplane,
   placementWorkplaneFingerprint,
   placementWorkplaneIsBase,
   type PlacementWorkplane,
 } from "@/lib/placementWorkplane";
+import { normalizePlateNames, normalizePlatesPerRow } from "@/lib/buildPlateNames";
+import {
+  COMPACT_RESOURCE_KEYS,
+  COMPACT_STRING_KEYS,
+  objectResourceSignature,
+  resourceSignatureCache,
+  signatureFromSerialized,
+  stringResourceSignature,
+} from "@/lib/resourceSignature";
+
+export { forgetStringSignatures, immutableResourceFingerprint } from "@/lib/resourceSignature";
+export { notesForHistoryIndex } from "@/lib/workplaneNotes";
 
 export const MAX_EDITOR_HISTORY_ENTRIES = 5000;
 export type EditorHistoryExportLimit = "unlimited" | number;
@@ -26,6 +40,13 @@ export type EditorHistoryEntry = {
    */
   placementWorkplane?: PlacementWorkplane;
   /**
+   * What this step did to the build plates (their names, which also give their count), for the steps that change
+   * them together with the bodies: moving or removing a plate, moving bodies onto a new one, arranging on plates.
+   * Undo puts `before` back, Redo `after`. A step without it leaves the plates as they are, as every step did before
+   * (Antigravity round 24): plates added or renamed on their own are no steps.
+   */
+  plateChange?: HistoryPlateChange;
+  /**
    * Wann dieser Stand entstanden ist, in Millisekunden seit 1970. Neue Staende
    * bekommen die Zeit beim Anlegen; aeltere Projekte tragen sie nicht, und der
    * Verlaufsblick zeigt dann nur die Nummer des Standes.
@@ -40,199 +61,169 @@ export type EditorHistoryState = {
   index: number;
 };
 
-type ResourceSignature = {
-  fingerprint: string;
-  estimatedBytes: number;
-};
+/**
+ * How the plates lie: their size and how many stand in a row (undefined for all in one row). A step that changes it
+ * moves the bodies on the later plates with their plates, so Undo puts it back with them (Antigravity round 37).
+ */
+export type HistoryPlateLayout = { width: number; depth: number; perRow?: number };
 
-const resourceSignatureCache = new WeakMap<object, ResourceSignature>();
-const stringSignatureCache = new Map<string, ResourceSignature>();
-const MAX_CACHED_STRING_SIGNATURES = 64;
-const STREAMED_NUMERIC_ARRAY_LENGTH = 10_000;
-const STREAMED_NUMERIC_ARRAY_MARKER = "$layerlingFloat64Array";
-const COMPACT_RESOURCE_KEYS = new Set([
-  "cadDisplayEdges",
-  "edgeTreatmentHistory",
-  "imagePlate",
-  "importedMesh",
-  "sketchProfile",
-]);
-const COMPACT_STRING_KEYS = new Set(["cadBrep"]);
+/**
+ * The plate names before and after a step; an empty list is the one plate without a name. `layoutBefore` and
+ * `layoutAfter` are there when the step also changed how the plates lie.
+ */
+export type HistoryPlateChange = { before: string[]; after: string[]; layoutBefore?: HistoryPlateLayout; layoutAfter?: HistoryPlateLayout };
 
-function signatureFromSerialized(serialized: string): ResourceSignature {
-  let hashA = 2166136261;
-  let hashB = 5381;
-  for (let index = 0; index < serialized.length; index += 1) {
-    const code = serialized.charCodeAt(index);
-    hashA = Math.imul(hashA ^ code, 16777619);
-    hashB = Math.imul(hashB, 33) ^ code;
-  }
-  return {
-    fingerprint: `${serialized.length}:${hashA >>> 0}:${hashB >>> 0}`,
-    estimatedBytes: serialized.length * 2,
-  };
+function plateNameList(value: unknown): string[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  const names = normalizePlateNames(value);
+  return names ? [...names] : [];
 }
 
-type StreamingHashState = {
-  hashA: number;
-  hashB: number;
-  units: number;
-  estimatedBytes: number;
-};
-
-function streamingHashState(): StreamingHashState {
-  return { hashA: 2166136261, hashB: 5381, units: 0, estimatedBytes: 0 };
+function plateLayout(value: unknown): HistoryPlateLayout | null {
+  if (!value || typeof value !== "object") return null;
+  const { width, depth, perRow } = value as { width?: unknown; depth?: unknown; perRow?: unknown };
+  if (typeof width !== "number" || typeof depth !== "number" || !(width > 0) || !(depth > 0) || !Number.isFinite(width) || !Number.isFinite(depth)) return null;
+  const row = normalizePlatesPerRow(perRow);
+  return row ? { width, depth, perRow: row } : { width, depth };
 }
 
-function appendHashUnit(state: StreamingHashState, unit: number) {
-  state.hashA = Math.imul(state.hashA ^ unit, 16777619);
-  state.hashB = Math.imul(state.hashB, 33) ^ unit;
-  state.units += 1;
+function sameLayout(a: HistoryPlateLayout, b: HistoryPlateLayout): boolean {
+  return a.width === b.width && a.depth === b.depth && a.perRow === b.perRow;
 }
 
-function appendHashText(state: StreamingHashState, value: string) {
-  for (let index = 0; index < value.length; index += 1) {
-    appendHashUnit(state, value.charCodeAt(index));
-  }
-  state.estimatedBytes += value.length * 2;
+/** A step's plate change as stored, or undefined when it is none or cannot be read. */
+export function normalizeHistoryPlateChange(value: unknown): HistoryPlateChange | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const before = plateNameList((value as { before?: unknown }).before);
+  const after = plateNameList((value as { after?: unknown }).after);
+  if (!before || !after) return undefined;
+  const layoutBefore = plateLayout((value as { layoutBefore?: unknown }).layoutBefore);
+  const layoutAfter = plateLayout((value as { layoutAfter?: unknown }).layoutAfter);
+  const layoutChanged = Boolean(layoutBefore && layoutAfter && !sameLayout(layoutBefore, layoutAfter));
+  const namesChanged = before.join("\0") !== after.join("\0") || before.length !== after.length;
+  if (!namesChanged && !layoutChanged) return undefined;
+  return layoutChanged ? { before, after, layoutBefore: layoutBefore!, layoutAfter: layoutAfter! } : { before, after };
 }
 
-function appendHashNumber(state: StreamingHashState, value: number, view: DataView) {
-  view.setFloat64(0, value, true);
-  appendHashUnit(state, view.getUint32(0, true));
-  appendHashUnit(state, view.getUint32(4, true));
-  state.estimatedBytes += 8;
+/** The plate change of a step from the names before and after it; undefined when the plates stayed as they were. */
+export function historyPlateChange(before: readonly string[] | undefined, after: readonly string[] | undefined): HistoryPlateChange | undefined {
+  return normalizeHistoryPlateChange({ before: before ? [...before] : [], after: after ? [...after] : [] });
 }
 
-function signatureFromStreamingState(state: StreamingHashState, prefix: string): ResourceSignature {
-  return {
-    fingerprint: `${prefix}:${state.units}:${state.hashA >>> 0}:${state.hashB >>> 0}`,
-    estimatedBytes: state.estimatedBytes,
-  };
+type PlateLayoutWorkspace = { width: number; depth: number; plates?: readonly string[]; platesPerRow?: number };
+
+/** How the plates of this workspace lie. */
+export function historyPlateLayout(workspace: PlateLayoutWorkspace): HistoryPlateLayout {
+  return workspace.platesPerRow ? { width: workspace.width, depth: workspace.depth, perRow: workspace.platesPerRow } : { width: workspace.width, depth: workspace.depth };
 }
 
-function largeNumericArraySignature(value: unknown) {
-  if (!Array.isArray(value) || value.length <= STREAMED_NUMERIC_ARRAY_LENGTH) return null;
-  const state = streamingHashState();
-  const view = new DataView(new ArrayBuffer(8));
-  appendHashText(state, `float64-array:${value.length}:`);
-  for (let index = 0; index < value.length; index += 1) {
-    const number = value[index];
-    if (typeof number !== "number") return null;
-    appendHashNumber(state, number, view);
-  }
-  return signatureFromStreamingState(state, "float64-v1");
-}
-
-function signatureFromStreamedValue(resource: object) {
-  const state = streamingHashState();
-  const view = new DataView(new ArrayBuffer(8));
-  const active = new WeakSet<object>();
-
-  const appendValue = (value: unknown, arrayValue = false): void => {
-    if (value === null || (arrayValue && (value === undefined || typeof value === "function" || typeof value === "symbol"))) {
-      appendHashText(state, "null;");
-      return;
-    }
-    if (typeof value === "string") {
-      appendHashText(state, `string:${value.length}:`);
-      appendHashText(state, value);
-      return;
-    }
-    if (typeof value === "number") {
-      appendHashText(state, "number:");
-      appendHashNumber(state, value, view);
-      return;
-    }
-    if (typeof value === "boolean") {
-      appendHashText(state, value ? "true;" : "false;");
-      return;
-    }
-    if (typeof value === "bigint") {
-      throw new TypeError("Cannot serialize a BigInt resource");
-    }
-    if (value === undefined || typeof value === "function" || typeof value === "symbol") {
-      appendHashText(state, "undefined;");
-      return;
-    }
-
-    if (active.has(value)) throw new TypeError("Cannot fingerprint a circular resource");
-    active.add(value);
-    if (Array.isArray(value)) {
-      appendHashText(state, `array:${value.length}:`);
-      for (let index = 0; index < value.length; index += 1) appendValue(value[index], true);
-    } else {
-      const record = value as Record<string, unknown>;
-      const keys = Object.keys(record).filter((key) => {
-        const item = record[key];
-        return item !== undefined && typeof item !== "function" && typeof item !== "symbol";
-      });
-      appendHashText(state, `object:${keys.length}:`);
-      for (const key of keys) {
-        appendHashText(state, `key:${key.length}:`);
-        appendHashText(state, key);
-        appendValue(record[key]);
-      }
-    }
-    active.delete(value);
-  };
-
-  appendValue(resource);
-  return signatureFromStreamingState(state, "stream-v1");
-}
-
-function signatureWithStreamedNumericArrays(resource: object) {
-  let streamedBytes = 0;
-  const serialized = JSON.stringify(resource, (_key, value: unknown) => {
-    const signature = largeNumericArraySignature(value);
-    if (!signature) return value;
-    streamedBytes += signature.estimatedBytes;
-    return { [STREAMED_NUMERIC_ARRAY_MARKER]: signature.fingerprint };
+/** The plate change of a step that changed how the plates lie (another plate size, other rows), names included. */
+export function historyPlateLayoutChange(before: PlateLayoutWorkspace, after: PlateLayoutWorkspace): HistoryPlateChange | undefined {
+  return normalizeHistoryPlateChange({
+    before: before.plates ? [...before.plates] : [],
+    after: after.plates ? [...after.plates] : [],
+    layoutBefore: historyPlateLayout(before),
+    layoutAfter: historyPlateLayout(after),
   });
-  const signature = signatureFromSerialized(serialized);
-  return { ...signature, estimatedBytes: signature.estimatedBytes + streamedBytes };
 }
 
-function objectResourceSignature(resource: object) {
-  const cached = resourceSignatureCache.get(resource);
-  if (cached) return cached;
-  let signature: ResourceSignature;
-  try {
-    signature = signatureWithStreamedNumericArrays(resource);
-  } catch (error) {
-    if (!(error instanceof RangeError) || !/string length/i.test(error.message)) throw error;
-    signature = signatureFromStreamedValue(resource);
-  }
-  resourceSignatureCache.set(resource, signature);
-  return signature;
+/** The entry with this plate change, or the entry itself without one. */
+export function withHistoryPlateChange(entry: EditorHistoryEntry, change: HistoryPlateChange | undefined): EditorHistoryEntry {
+  const normalized = normalizeHistoryPlateChange(change);
+  return normalized ? { ...entry, plateChange: normalized } : entry;
 }
 
-export function immutableResourceFingerprint(resource: object) {
-  return objectResourceSignature(resource).fingerprint;
+/**
+ * The plate names after going from state `from` to state `to` of the history, starting from `current` (the names now):
+ * back, the `before` of the earliest step taken back that changed the plates; forward, the `after` of the latest step
+ * done again that did. `changed` is false when no step on the way touched the plates.
+ */
+export function platesAcrossHistory(
+  entries: readonly Pick<EditorHistoryEntry, "plateChange">[],
+  from: number,
+  to: number,
+  current: readonly string[] | undefined,
+): { plates: string[] | undefined; changed: boolean; layout?: HistoryPlateLayout } {
+  let found: string[] | undefined;
+  let layout: HistoryPlateLayout | undefined;
+  if (to < from) {
+    for (let index = from; index > to; index -= 1) {
+      const change = normalizeHistoryPlateChange(entries[index]?.plateChange);
+      if (change) found = change.before;
+      if (change?.layoutBefore) layout = change.layoutBefore;
+    }
+  } else {
+    for (let index = from + 1; index <= to; index += 1) {
+      const change = normalizeHistoryPlateChange(entries[index]?.plateChange);
+      if (change) found = change.after;
+      if (change?.layoutAfter) layout = change.layoutAfter;
+    }
+  }
+  if (!found) return { plates: current ? [...current] : undefined, changed: false };
+  return { plates: normalizePlateNames(found), changed: true, ...(layout ? { layout } : {}) };
 }
 
-function stringResourceSignature(resource: string) {
-  const cached = stringSignatureCache.get(resource);
-  if (cached) {
-    stringSignatureCache.delete(resource);
-    stringSignatureCache.set(resource, cached);
-    return cached;
-  }
-  const signature = signatureFromSerialized(resource);
-  stringSignatureCache.set(resource, signature);
-  while (stringSignatureCache.size > MAX_CACHED_STRING_SIGNATURES) {
-    const oldest = stringSignatureCache.keys().next().value;
-    if (oldest === undefined) break;
-    stringSignatureCache.delete(oldest);
-  }
-  return signature;
+/**
+ * The workspace as state `to` of the history had it, going there from state `from` with `workspace` now: its plate
+ * names and, when a step on the way changed them, how its plates lay (size and rows). For the History view and Undo.
+ */
+export function workspaceAcrossHistory<W extends PlateLayoutWorkspace>(
+  entries: readonly Pick<EditorHistoryEntry, "plateChange">[],
+  from: number,
+  to: number,
+  workspace: W,
+): W {
+  const result = platesAcrossHistory(entries, from, to, workspace.plates);
+  const next = { ...workspace, plates: result.plates };
+  if (!result.layout) return next;
+  return { ...next, width: result.layout.width, depth: result.layout.depth, platesPerRow: result.layout.perRow };
+}
+
+/**
+ * Before states are deleted from the history: the plate change of a deleted step goes to the next step that stays, so
+ * Undo over the gap still puts the plates back (a step that stays and changed them too keeps its own `after`). A
+ * deleted step with no step after it that stays takes its change along. The list given is not changed.
+ */
+export function historyWithPlateChangesFolded(entries: EditorHistoryEntry[], removed: Iterable<number>): EditorHistoryEntry[] {
+  const gone = new Set(removed);
+  let carried: HistoryPlateChange | undefined;
+  let result: EditorHistoryEntry[] | null = null;
+  entries.forEach((entry, index) => {
+    const own = normalizeHistoryPlateChange(entry.plateChange);
+    if (gone.has(index)) {
+      if (own) {
+        carried = {
+          before: carried?.before ?? own.before,
+          after: own.after,
+          layoutBefore: carried?.layoutBefore ?? own.layoutBefore,
+          layoutAfter: own.layoutAfter ?? carried?.layoutAfter,
+        };
+      }
+      return;
+    }
+    if (!carried) return;
+    const merged = normalizeHistoryPlateChange({
+      before: carried.before,
+      after: own?.after ?? carried.after,
+      layoutBefore: carried.layoutBefore ?? own?.layoutBefore,
+      layoutAfter: own?.layoutAfter ?? carried.layoutAfter,
+    });
+    carried = undefined;
+    result ??= entries.slice();
+    const next: EditorHistoryEntry = { ...entry };
+    if (merged) next.plateChange = merged;
+    else delete next.plateChange;
+    result[index] = next;
+  });
+  return result ?? entries;
 }
 
 export function serializedSceneSignature(shapes: WorkplaneShape[]) {
   const countedObjects = new Set<object>();
   const countedStrings = new Set<string>();
   let resourceBytes = 0;
-  const serialized = JSON.stringify(shapes.map(canonicalizeShape), (key, value: unknown) => {
+  const serialized = JSON.stringify(canonicalShapeList(shapes), (key, value: unknown) => {
     if (COMPACT_RESOURCE_KEYS.has(key) && value !== null && typeof value === "object") {
       const signature = objectResourceSignature(value);
       if (!countedObjects.has(value)) {
@@ -258,8 +249,124 @@ export function serializedSceneSignature(shapes: WorkplaneShape[]) {
   };
 }
 
+/**
+ * What a state of the history holds, as the stored design keeps it: the scene itself, written once per state, and the
+ * large parts (meshes, exact bodies, sketch profiles, picture plates) that are stored once however many states share
+ * them, each under its fingerprint with its estimated size. The History view counts with it what deleting a step
+ * would free (memory 14.11.2026, after #1728).
+ */
+export function historyEntryResources(shapes: WorkplaneShape[]): { sceneBytes: number; resources: Map<string, number> } {
+  const resources = new Map<string, number>();
+  const serialized = JSON.stringify(canonicalShapeList(shapes), (key, value: unknown) => {
+    if (COMPACT_RESOURCE_KEYS.has(key) && value !== null && typeof value === "object") {
+      const signature = objectResourceSignature(value);
+      resources.set(`${key}:${signature.fingerprint}`, signature.estimatedBytes);
+      return { $resource: key, fingerprint: signature.fingerprint };
+    }
+    if (COMPACT_STRING_KEYS.has(key) && typeof value === "string" && value.length > 0) {
+      const signature = stringResourceSignature(value);
+      resources.set(`${key}:${signature.fingerprint}`, signature.estimatedBytes);
+      return { $resource: key, fingerprint: signature.fingerprint };
+    }
+    return value;
+  });
+  return { sceneBytes: serialized.length * 2, resources };
+}
+
+/**
+ * The lists of shapes known to be canonical already, and the signature worked out for a list. One change of
+ * the design went through canonicalizeShape and the fingerprint three or four times - for the history step,
+ * for the save and again when the page handed the same list back - each walking every body and every part
+ * of every group. A list is never changed once it is a state of the design, so what was worked out for it
+ * holds; the signature is kept with the shapes it was made of and counts only while the list still holds
+ * those very shapes.
+ */
+const canonicalShapeLists = new WeakSet<readonly WorkplaneShape[]>();
+const sceneSignatures = new WeakMap<readonly WorkplaneShape[], { shapes: WorkplaneShape[]; signature: ReturnType<typeof serializedSceneSignature> }>();
+
+/** The shapes in their canonical form; the list itself when it is known to be canonical. */
+export function canonicalShapeList(shapes: WorkplaneShape[]): WorkplaneShape[] {
+  if (canonicalShapeLists.has(shapes)) return shapes;
+  const canonical = shapes.map(canonicalizeShape);
+  canonicalShapeLists.add(canonical);
+  return canonical;
+}
+
+function sceneSignature(shapes: WorkplaneShape[]) {
+  const known = sceneSignatures.get(shapes);
+  if (known && known.shapes.length === shapes.length && known.shapes.every((shape, index) => shape === shapes[index])) return known.signature;
+  const signature = serializedSceneSignature(shapes);
+  sceneSignatures.set(shapes, { shapes: [...shapes], signature });
+  return signature;
+}
+
+/**
+ * What lets a stand-in of the history (historyMeshRelief.ts) count as the mesh it stands for: the same fingerprint
+ * without reading its numbers, and a list of shapes holding stand-ins as canonical as the one it was made of.
+ */
+const meshAdoptions: Array<HistoryReliefAdoption["mesh"]> = [];
+
+/**
+ * Lets another cache count a stand-in (or the plain mesh made of one) as the mesh it stands for. The project file
+ * registers its encoded mesh payloads here (lylProject.ts): without it the first save after a large mesh was kept
+ * smaller encoded and hashed the whole mesh again from the stand-in's numbers. Registered from there, as this file
+ * is loaded where the project file's code is not.
+ */
+export function onHistoryMeshAdoption(adopt: HistoryReliefAdoption["mesh"]) {
+  if (!meshAdoptions.includes(adopt)) meshAdoptions.push(adopt);
+}
+
+const historyReliefAdoption: HistoryReliefAdoption = {
+  mesh: (from, to) => {
+    if (!resourceSignatureCache.has(to)) resourceSignatureCache.set(to, objectResourceSignature(from));
+    for (const adopt of meshAdoptions) adopt(from, to);
+  },
+  resource: (from, to) => {
+    if (!resourceSignatureCache.has(to)) resourceSignatureCache.set(to, objectResourceSignature(from));
+  },
+  shapes: (from, to) => {
+    if (canonicalShapeLists.has(from)) canonicalShapeLists.add(to);
+    const known = sceneSignatures.get(from);
+    if (known && known.shapes.length === from.length && known.shapes.every((shape, index) => shape === from[index])) {
+      sceneSignatures.set(to, { shapes: [...to], signature: known.signature });
+    }
+  },
+};
+
+/**
+ * The shapes of a history entry as the design works on them: a large mesh that an old step keeps smaller
+ * (historyMeshRelief.ts) comes back as the plain mesh. Undo, Redo and the History view read an entry this way.
+ */
+export function historyEntryShapes(entry: Pick<EditorHistoryEntry, "shapes"> | undefined): WorkplaneShape[] {
+  return plainHistoryShapes(entry?.shapes ?? [], historyReliefAdoption.mesh, historyReliefAdoption.resource);
+}
+
+/**
+ * The history with plain meshes in the step the design stands at. After Undo far back that step still holds a
+ * stand-in, and who takes the design's shapes from the history (the start page's cache, for a copy of the design)
+ * would put the stand-in into the design in use. The entry made for it is kept weakly, so the same history gives the
+ * same entry while someone holds it, and the plain mesh goes when nobody does.
+ */
+const plainCurrentEntries = new WeakMap<object, WeakRef<EditorHistoryEntry>>();
+function withPlainCurrentEntry(state: EditorHistoryState): EditorHistoryState {
+  const entry = state.entries[state.index];
+  if (!entry) return state;
+  const known = plainCurrentEntries.get(entry)?.deref();
+  let plain = known;
+  if (!plain) {
+    const shapes = historyEntryShapes(entry);
+    if (shapes === entry.shapes) return state;
+    historyReliefAdoption.shapes(entry.shapes, shapes);
+    plain = { ...entry, shapes };
+    plainCurrentEntries.set(entry, new WeakRef(plain));
+  }
+  const entries = state.entries.slice();
+  entries[state.index] = plain;
+  return { entries, index: state.index };
+}
+
 export function projectShapesFingerprint(shapes: WorkplaneShape[]) {
-  return serializedSceneSignature(shapes).fingerprint;
+  return sceneSignature(shapes).fingerprint;
 }
 
 /** Koerper, Notizen und Arbeitsebene in einem Fingerabdruck - ein Stand ist alles zusammen. */
@@ -293,11 +400,18 @@ export function editorHistoryEntry(
   workplane?: PlacementWorkplane,
   at?: number,
 ): EditorHistoryEntry {
-  const canonicalShapes = shapes.map(canonicalizeShape);
-  const validSelection = selectedIds.filter((id, index) => selectedIds.indexOf(id) === index && canonicalShapes.some((shape) => shape.id === id));
+  const canonicalShapes = canonicalShapeList(shapes);
+  // Sets instead of a search per selected part (Antigravity, round 29): the first of each id stays, in its order.
+  const present = new Set(canonicalShapes.map((shape) => shape.id));
+  const seen = new Set<string>();
+  const validSelection = selectedIds.filter((id) => {
+    if (seen.has(id) || !present.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   const canonicalNotes = normalizeNotes(notes);
   const normalizedWorkplane = workplane ? normalizePlacementWorkplane(workplane) : undefined;
-  const signature = serializedSceneSignature(canonicalShapes);
+  const signature = sceneSignature(canonicalShapes);
   // Die Notizen gehen in den Fingerabdruck ein, sonst haelt das Paketformat
   // zwei Staende, die sich nur in einer Notiz unterscheiden, fuer denselben und
   // legt sie zusammen - die Notiz waere dann beim naechsten Oeffnen weg.
@@ -335,8 +449,9 @@ export function historyStateAt(entries: EditorHistoryEntry[], requestedIndex: nu
   if (entries.length === 0) return null;
   const index = Math.min(Math.max(0, Math.round(requestedIndex)), entries.length - 1);
   const entry = entries[index];
-  const shapes = (entry?.shapes ?? []).map(canonicalizeShape);
-  const selectedIds = (entry?.selectedIds ?? []).filter((id) => shapes.some((shape) => shape.id === id));
+  const shapes = historyEntryShapes(entry).map(canonicalizeShape);
+  const present = new Set(shapes.map((shape) => shape.id));
+  const selectedIds = (entry?.selectedIds ?? []).filter((id) => present.has(id));
   const placementWorkplane = normalizePlacementWorkplane(entry?.placementWorkplane);
   const horizontal = Math.abs(placementWorkplane.normal.x) < 1e-6
     && Math.abs(placementWorkplane.normal.y - 1) < 1e-6
@@ -364,20 +479,24 @@ export function editorHistoryBranch(
 ): EditorHistoryState {
   if (entries.length === 0) return { entries: [], index: 0 };
   const index = Math.min(Math.max(0, requestedIndex), entries.length - 1);
-  return editorHistoryForExport(entries.slice(0, index + 1), index, limit);
+  return withPlainCurrentEntry(editorHistoryForExport(entries.slice(0, index + 1), index, limit));
 }
 
 /**
- * Die Notizen des Standes, auf den ein Verlauf gerade zeigt. Sie sind die
- * Antwort auf „welche Notizen gehoeren zu diesen Koerpern" - ein gespeicherter
- * Verlauf traegt sie, und wer ihn wieder aufsetzt, muss sie mitgeben, sonst
- * haelt `hydrateEditorHistoryState` den Stand fuer einen anderen und wirft den
- * ganzen Verlauf weg.
+ * Jumps the current position of the history to `requestedIndex` without cutting
+ * the list: steps jumped over stay for Redo (after jumping back) or Undo (after
+ * jumping forward). Returns `changed: false` when already at that state or empty.
  */
-export function notesForHistoryIndex(entries: EditorHistoryEntry[] | undefined, index: number | undefined): WorkplaneNote[] {
-  if (!Array.isArray(entries) || entries.length === 0) return [];
-  const bounded = Number.isInteger(index) ? Math.min(Math.max(0, index as number), entries.length - 1) : entries.length - 1;
-  return normalizeNotes(entries[bounded]?.notes);
+export function jumpEditorHistoryState(
+  entries: EditorHistoryEntry[],
+  currentIndex: number,
+  requestedIndex: number,
+): EditorHistoryState & { changed: boolean; direction: -1 | 0 | 1 } {
+  if (entries.length === 0) return { entries, index: 0, changed: false, direction: 0 };
+  const from = Math.min(Math.max(0, Math.round(currentIndex)), entries.length - 1);
+  const to = Math.min(Math.max(0, Math.round(requestedIndex)), entries.length - 1);
+  if (to === from) return { entries, index: from, changed: false, direction: 0 };
+  return { entries: relievedHistoryEntries(entries, to, historyReliefAdoption), index: to, changed: true, direction: to < from ? -1 : 1 };
 }
 
 /**
@@ -446,7 +565,9 @@ export function appendEditorHistorySnapshot(
 ) {
   const index = Math.min(Math.max(0, requestedIndex), Math.max(0, entries.length - 1));
   const current = entries[index];
-  if (current?.fingerprint === entry.fingerprint) {
+  // A step that changed only the build plates (an empty plate removed or moved) is a step all the same: without it,
+  // Undo past it would put back bodies on plates that are gone (Antigravity round 24, R2).
+  if (current?.fingerprint === entry.fingerprint && !normalizeHistoryPlateChange(entry.plateChange)) {
     const selectionChanged = current.selectedIds.join("\0") !== entry.selectedIds.join("\0");
     return {
       entries: selectionChanged ? entries.map((candidate, candidateIndex) => candidateIndex === index ? { ...candidate, selectedIds: entry.selectedIds } : candidate) : entries,
@@ -460,13 +581,70 @@ export function appendEditorHistorySnapshot(
   const stamped: EditorHistoryEntry = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry : { ...entry, at: now };
   if (replaceCurrent && index > 0 && index === entries.length - 1) {
     const before = entries[index - 1];
-    const nextEntries = before.fingerprint === entry.fingerprint
+    // The step replaced keeps what it did to the plates: one step from the plates before it to the ones after both.
+    const replacedPlates = normalizeHistoryPlateChange(current?.plateChange);
+    const ownPlates = normalizeHistoryPlateChange(stamped.plateChange);
+    let replacing = stamped;
+    if (replacedPlates) {
+      const { plateChange: _own, ...rest } = stamped;
+      void _own;
+      replacing = withHistoryPlateChange(rest, {
+        before: replacedPlates.before,
+        after: ownPlates?.after ?? replacedPlates.after,
+        layoutBefore: replacedPlates.layoutBefore ?? ownPlates?.layoutBefore,
+        layoutAfter: ownPlates?.layoutAfter ?? replacedPlates.layoutAfter,
+      });
+    }
+    // Back where the step before stood, and the plates too: no step is left.
+    const nextEntries = before.fingerprint === entry.fingerprint && !replacing.plateChange
       ? entries.slice(0, index)
-      : [...entries.slice(0, index), stamped];
+      : [...entries.slice(0, index), replacing];
     return { entries: nextEntries, index: nextEntries.length - 1, changed: true };
   }
-  const nextEntries = boundedEditorHistory([...entries.slice(0, index + 1), stamped], limit);
+  const bounded = boundedEditorHistory([...entries.slice(0, index + 1), stamped], limit);
+  // Large meshes that only steps well behind this one still hold are kept smaller from here on (historyMeshRelief.ts).
+  const nextEntries = relievedHistoryEntries(bounded, bounded.length - 1, historyReliefAdoption);
   return { entries: nextEntries, index: nextEntries.length - 1, changed: true };
+}
+
+/**
+ * Whether a history entry holds these bodies, asked with the fingerprint of the bodies alone (`projectShapesFingerprint`):
+ * an entry's fingerprint begins with it, and what may follow are its notes (`#`) and its workplane (`@`).
+ */
+export function historyEntryHoldsShapes(entry: Pick<EditorHistoryEntry, "fingerprint"> | undefined, shapesFingerprint: string) {
+  const fingerprint = entry?.fingerprint;
+  if (!fingerprint) return false;
+  return fingerprint === shapesFingerprint || fingerprint.startsWith(`${shapesFingerprint}#`) || fingerprint.startsWith(`${shapesFingerprint}@`);
+}
+
+/**
+ * The history to store with a design whose bodies are not yet the ones its current step holds (Discussion #1909).
+ * A value set with the mouse wheel or the arrow keys in a field that still has the focus, or a drag held still, changes
+ * the bodies at once, but its step is written only when the field is left or the pointer released. A save in between
+ * - two seconds into such an interaction, on leaving the window, Ctrl+S - handed over bodies the history did not end
+ * at, and a history that does not belong to the bodies is thrown away when a design is packed and when it is read
+ * (`hydrateEditorHistoryState`): the stored design kept its newest state and lost every step before it. Closed or
+ * reloaded with the field still in focus, it opened without a history.
+ *
+ * The state is put after the current step, as the step the interaction is about to leave; `current` is only asked
+ * for when it is needed. The history given is not changed.
+ */
+export function historyWithUnfinishedState(
+  entries: EditorHistoryEntry[],
+  requestedIndex: number,
+  shapesFingerprint: string,
+  current: () => EditorHistoryEntry,
+  limit: EditorHistoryExportLimit = "unlimited",
+  now: number = Date.now(),
+  expectedSceneFingerprint?: string,
+): EditorHistoryState {
+  const index = Math.min(Math.max(0, requestedIndex), Math.max(0, entries.length - 1));
+  const matches = expectedSceneFingerprint !== undefined
+    ? entries[index]?.fingerprint === expectedSceneFingerprint
+    : historyEntryHoldsShapes(entries[index], shapesFingerprint);
+  if (entries.length === 0 || matches) return { entries, index };
+  const appended = appendEditorHistorySnapshot(entries, index, current(), limit, now);
+  return { entries: appended.entries, index: appended.index };
 }
 
 /**
@@ -482,11 +660,14 @@ const hydratedEntryCache = new WeakMap<object, {
   selectedIds: unknown;
   notes: unknown;
   placementWorkplane: unknown;
+  plateChange: unknown;
   at: unknown;
-  /** Only matters for an entry without a workplane of its own, which takes the current one. */
+  /** Only matters for an entry without a workplane of its own: the one it was read with. */
   inheritedWorkplane: string | null;
   result: EditorHistoryEntry;
 }>();
+
+const BASE_PLATE_WORKPLANE = horizontalPlacementWorkplane();
 
 export function hydrateEditorHistoryState(
   currentShapes: WorkplaneShape[],
@@ -502,35 +683,51 @@ export function hydrateEditorHistoryState(
   }
 
   try {
-    const inheritedWorkplane = currentWorkplane ? placementWorkplaneFingerprint(currentWorkplane) : "";
-    const normalized = storedEntries.map((entry) => {
+    const index = Number.isInteger(requestedIndex)
+      ? Math.min(Math.max(0, requestedIndex as number), storedEntries.length - 1)
+      : storedEntries.length - 1;
+    // A step made on the base plate carries no workplane (editorHistoryEntry). It must not take the one the editor
+    // is on now: a step before the one that set a face workplane came back as made on that face, was stored so,
+    // and Undo no longer led back to the base plate. Only the step the design stands at is read with the current
+    // workplane, or the history would not belong to the design; and a history stored before steps carried
+    // workplanes at all, in which none has one, takes it for every step as it always did.
+    const currentIsOffBase = currentWorkplane !== undefined && !placementWorkplaneIsBase(normalizePlacementWorkplane(currentWorkplane));
+    const withoutWorkplanes = currentIsOffBase && !storedEntries.some((entry) => entry?.placementWorkplane);
+    const currentFingerprint = currentWorkplane ? placementWorkplaneFingerprint(currentWorkplane) : "";
+    const normalized = storedEntries.map((entry, entryIndex) => {
       const cacheable = entry !== null && typeof entry === "object";
       const cached = cacheable ? hydratedEntryCache.get(entry) : undefined;
-      const inherited = entry?.placementWorkplane ? null : inheritedWorkplane;
+      const takesCurrent = currentIsOffBase && (withoutWorkplanes || entryIndex === index);
+      // The base plate stands in where a workplane was given but is not taken, so the entry is measured as before.
+      const fallbackWorkplane = currentIsOffBase && !takesCurrent ? BASE_PLATE_WORKPLANE : currentWorkplane;
+      const inherited = entry?.placementWorkplane ? null : takesCurrent ? currentFingerprint : currentWorkplane ? "base" : "";
       if (
         cached
         && cached.shapes === entry.shapes
         && cached.selectedIds === entry.selectedIds
         && cached.notes === entry.notes
         && cached.placementWorkplane === entry.placementWorkplane
+        && cached.plateChange === entry.plateChange
         && cached.at === entry.at
         && cached.inheritedWorkplane === inherited
       ) {
         return cached.result;
       }
-      const result = editorHistoryEntry(
+      // A step's plate change rides along; a history stored before steps carried one has none, and leaves the plates.
+      const result = withHistoryPlateChange(editorHistoryEntry(
         Array.isArray(entry?.shapes) ? entry.shapes : [],
         Array.isArray(entry?.selectedIds) ? entry.selectedIds.filter((id): id is string => typeof id === "string") : [],
         normalizeNotes(entry?.notes),
-        entry?.placementWorkplane ?? currentWorkplane,
+        entry?.placementWorkplane ?? fallbackWorkplane,
         typeof entry?.at === "number" && Number.isFinite(entry.at) ? entry.at : undefined,
-      );
+      ), normalizeHistoryPlateChange(entry?.plateChange));
       if (cacheable) {
         hydratedEntryCache.set(entry, {
           shapes: entry.shapes,
           selectedIds: entry.selectedIds,
           notes: entry.notes,
           placementWorkplane: entry.placementWorkplane,
+          plateChange: entry.plateChange,
           at: entry.at,
           inheritedWorkplane: inherited,
           result,
@@ -538,9 +735,6 @@ export function hydrateEditorHistoryState(
       }
       return result;
     });
-    const index = Number.isInteger(requestedIndex)
-      ? Math.min(Math.max(0, requestedIndex as number), normalized.length - 1)
-      : normalized.length - 1;
     // A caller that knows no workplane (the start page building its cache from a loaded design) takes the one
     // the entry itself was recorded on; comparing it to the base plate threw away the whole history of any
     // design whose last step was made on a face workplane (#390).
@@ -552,7 +746,9 @@ export function hydrateEditorHistoryState(
       return { entries: [fallback], index: 0 };
     }
 
-    return boundedEditorHistoryState(normalized, index, limit);
+    const bounded = boundedEditorHistoryState(normalized, index, limit);
+    const relieved = relievedHistoryEntries(bounded.entries, bounded.index, historyReliefAdoption);
+    return withPlainCurrentEntry(relieved === bounded.entries ? bounded : { entries: relieved, index: bounded.index });
   } catch {
     return { entries: [fallback], index: 0 };
   }

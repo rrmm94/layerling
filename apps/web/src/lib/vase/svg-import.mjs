@@ -54,7 +54,9 @@ function lengthMm(text) {
   const m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([a-z%]*)\s*$/i.exec(text ?? '')
   if (!m || m[2] === '%') return null
   const f = MM[m[2].toLowerCase()]
-  return f === undefined ? null : Number(m[1]) * f
+  if (f === undefined) return null
+  const value = Number(m[1]) * f
+  return Number.isFinite(value) && value > 0 ? value : null
 }
 
 /* ---------- Paths: everything as cubic Bezier pieces ---------- */
@@ -215,9 +217,13 @@ function pointsPath(text, closed) {
   if (closed && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) > 1e-9) segs.push(lineSeg(pts.at(-1), pts[0]))
   return [{ start: pts[0], segs, closed }]
 }
+function finiteAttr(value, fallback = 0) {
+  const n = Number(value ?? fallback)
+  return Number.isFinite(n) ? n : fallback
+}
 function rectPath(a) {
-  const x = Number(a.x ?? 0), y = Number(a.y ?? 0), w = Number(a.width), h = Number(a.height)
-  if (!(w > 0 && h > 0)) return []
+  const x = finiteAttr(a.x, 0), y = finiteAttr(a.y, 0), w = Number(a.width), h = Number(a.height)
+  if (!Number.isFinite(w) || !Number.isFinite(h) || !(w > 0 && h > 0)) return []
   let rx = a.rx !== undefined ? Number(a.rx) : NaN, ry = a.ry !== undefined ? Number(a.ry) : NaN
   if (!Number.isFinite(rx) && Number.isFinite(ry)) rx = ry
   if (!Number.isFinite(ry) && Number.isFinite(rx)) ry = rx
@@ -278,15 +284,22 @@ export function readSvg(text) {
     else if (tag === 'polyline') shapes = pointsPath(a.points, false)
     else if (tag === 'line') shapes = pointsPath(`${a.x1 ?? 0},${a.y1 ?? 0} ${a.x2 ?? 0},${a.y2 ?? 0}`, false)
     else if (tag === 'rect') shapes = rectPath(a)
-    else if (tag === 'circle') shapes = Number(a.r) > 0 ? ellipsePath(Number(a.cx ?? 0), Number(a.cy ?? 0), Number(a.r), Number(a.r)) : []
-    else if (tag === 'ellipse') shapes = Number(a.rx) > 0 && Number(a.ry) > 0 ? ellipsePath(Number(a.cx ?? 0), Number(a.cy ?? 0), Number(a.rx), Number(a.ry)) : []
-    else if (tag === 'svg') {
+    else if (tag === 'circle') {
+      const r = Number(a.r)
+      shapes = Number.isFinite(r) && r > 0 ? ellipsePath(finiteAttr(a.cx, 0), finiteAttr(a.cy, 0), r, r) : []
+    } else if (tag === 'ellipse') {
+      const rx = Number(a.rx), ry = Number(a.ry)
+      shapes = Number.isFinite(rx) && Number.isFinite(ry) && rx > 0 && ry > 0 ? ellipsePath(finiteAttr(a.cx, 0), finiteAttr(a.cy, 0), rx, ry) : []
+    } else if (tag === 'svg') {
       // Nested svg: like a group, moved by x/y (its viewBox does not count here).
-      if (!selfClose) stack.push(mul(stack.at(-1), [1, 0, 0, 1, Number(a.x ?? 0), Number(a.y ?? 0)]))
+      if (!selfClose) stack.push(mul(stack.at(-1), [1, 0, 0, 1, finiteAttr(a.x, 0), finiteAttr(a.y, 0)]))
       continue
     }
     if (shapes) {
       for (const sh of shapes) raw.push({ ...sh, m: m2 })
+      // A shape written with its own closing tag (<path ...></path>) is a level as well, or that tag would end the group
+      // round it: the group's transform would be lost for every shape after it.
+      if (!selfClose) stack.push(m2)
       continue
     }
     // Group or unknown container: its transform applies to everything inside it.
@@ -297,7 +310,7 @@ export function readSvg(text) {
   let unit = [MM.px, 0, 0, MM.px, 0, 0]
   const vb = (root?.viewBox ?? '').split(/[\s,]+/).filter(Boolean).map(Number)
   const W = lengthMm(root?.width), H = lengthMm(root?.height)
-  if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+  if (vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0) {
     let sx = W !== null ? W / vb[2] : H !== null ? H / vb[3] : MM.px
     let sy = H !== null ? H / vb[3] : sx
     if (W === null && H !== null) sx = sy
@@ -393,21 +406,30 @@ function simplifyClosed(poly, max) {
     const t = l > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0
     return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
   }
+  // Per section between neighbouring kept points (from a to b, round the end): its largest deviation and where, the
+  // first of equal ones. Splitting a section changes only its two halves; the others keep what they found.
+  const sectionBest = (a, b) => {
+    let at = -1, d = 0
+    for (let i = (a + 1) % n; i !== b; i = (i + 1) % n) {
+      const e = segDist(poly[i], poly[a], poly[b])
+      if (e > d) { d = e; at = i }
+    }
+    return { a, b, at, d }
+  }
+  const sections = far === 0 ? [sectionBest(0, 0)] : [sectionBest(0, far), sectionBest(far, 0)]
   let count = 2
   while (count < max) {
-    // The largest deviation over all sections between kept points.
-    let best = -1, bestD = 0
-    const kept = []
-    for (let i = 0; i < n; i++) if (keep[i]) kept.push(i)
-    for (let k = 0; k < kept.length; k++) {
-      const a = kept[k], b = kept[(k + 1) % kept.length]
-      for (let i = (a + 1) % n; i !== b; i = (i + 1) % n) {
-        const d = segDist(poly[i], poly[a], poly[b])
-        if (d > bestD) { bestD = d; best = i }
-      }
+    // The largest deviation over all sections; of equal ones the first by index, as the points are gone through in order.
+    let pick = -1
+    for (let k = 0; k < sections.length; k++) {
+      const s = sections[k]
+      if (s.at < 0) continue
+      if (pick < 0 || s.d > sections[pick].d || (s.d === sections[pick].d && s.at < sections[pick].at)) pick = k
     }
-    if (best < 0 || bestD < 1e-4) break
-    keep[best] = 1
+    if (pick < 0 || sections[pick].d < 1e-4) break
+    const { a, b, at } = sections[pick]
+    keep[at] = 1
+    sections.splice(pick, 1, sectionBest(a, at), sectionBest(at, b))
     count++
   }
   const out = []
@@ -458,7 +480,9 @@ export function svgToSection(text) {
   // Closed: a last line back to the start, if it is missing.
   const last = segs.at(-1).p
   if (Math.hypot(last[0] - path.start[0], last[1] - path.start[1]) > 1e-9) segs.push(lineSeg(last, path.start))
-  const maxR = Math.max(...poly.map(([x, y]) => Math.hypot(x - c[0], y - c[1])))
+  // (Not Math.max(...): a shape of many pieces has more points than a call takes arguments.)
+  let maxR = -Infinity
+  for (const [x, y] of poly) maxR = Math.max(maxR, Math.hypot(x - c[0], y - c[1]))
   const n = (q) => [(q[0] - c[0]) / maxR, (q[1] - c[1]) / maxR]
   const size = bbox(poly)
   let drawPoints
@@ -549,14 +573,25 @@ export function svgToProfile(text, { tolerance = 0.2 } = {}) {
  * Null when there is nothing.
  */
 export function profileFromSamples(ts, rs, H, { tolerance = 0.2, maxPoints, cornerAngle = 20 } = {}) {
-  const maxR = Math.max(...rs)
-  if (!(maxR > 0) || ts.length < 3 || !(H > 0)) return null
+  if (!Array.isArray(ts) || !Array.isArray(rs) || ts.length < 3 || ts.length !== rs.length || !Number.isFinite(H) || !(H > 0)) return null
+  let maxR = -Infinity
+  let maxIdx = -1
+  for (let k = 0; k < rs.length; k++) {
+    const v = rs[k], t = ts[k]
+    if (!Number.isFinite(v) || !Number.isFinite(t)) return null
+    if (v > maxR) { maxR = v; maxIdx = k }
+  }
+  if (!(maxR > 0) || maxIdx < 0) return null
   const asked = maxPoints !== undefined
   const most = asked ? Math.max(3, Math.min(40, Math.round(maxPoints))) : 40
   const r = rs.map((v) => v / maxR)
   // Slope (radius per height, normalised) left and right of every sample point.
-  const slopeL = (k) => (k > 0 ? (r[k] - r[k - 1]) / (ts[k] - ts[k - 1]) : (r[1] - r[0]) / (ts[1] - ts[0]))
-  const slopeR = (k) => (k < ts.length - 1 ? (r[k + 1] - r[k]) / (ts[k + 1] - ts[k]) : slopeL(k))
+  const slopeBetween = (i, j) => {
+    const dt = ts[j] - ts[i]
+    return Math.abs(dt) > 1e-12 ? (r[j] - r[i]) / dt : 0
+  }
+  const slopeL = (k) => (k > 0 ? slopeBetween(k - 1, k) : slopeBetween(0, 1))
+  const slopeR = (k) => (k < ts.length - 1 ? slopeBetween(k, k + 1) : slopeL(k))
   const angleMm = (s) => Math.atan((s * maxR) / H)
   // A kink sharper than `cornerAngle` degrees is a corner; at 180 there are none.
   const isCorner = (k) => cornerAngle < 180 && k > 0 && k < ts.length - 1 && Math.abs(angleMm(slopeL(k)) - angleMm(slopeR(k))) > (cornerAngle * Math.PI) / 180
@@ -567,7 +602,7 @@ export function profileFromSamples(ts, rs, H, { tolerance = 0.2, maxPoints, corn
   }
   // Start with the bottom, the top, the widest place and all kinks; then insert where the
   // curve is furthest off, up to `maxPoints` points.
-  const chosen = new Set([0, ts.length - 1, r.indexOf(1)])
+  const chosen = new Set([0, ts.length - 1, maxIdx])
   for (let k = 1; k < ts.length - 1 && chosen.size < Math.min(20, most); k++) if (isCorner(k)) chosen.add(k)
   const build = () => [...chosen].sort((a, b) => a - b).map(pointAt)
   let points = build()

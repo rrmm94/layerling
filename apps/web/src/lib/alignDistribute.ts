@@ -26,22 +26,22 @@ import type { AlignAxis, WorkplaneShape } from "@/types/layerling";
  * With a gap typed in (Alt on the dot) the parts line up that far apart instead: the anchor or a locked
  * part in a row stays and the others line up from it, otherwise the first part stays; in a frame the row
  * comes to the frame's middle. A locked part or the anchor never moves, so one between the outer parts of
- * a row stops equal gaps; and where the parts are longer than the room between the outer ones, or than
- * the frame, nothing moves.
+ * a row stops equal gaps. Where the parts are longer than the room between the outer ones the gap is
+ * negative and they overlap evenly; stacked on one spot, or longer than the frame, nothing moves.
  */
 
 const EPSILON = 0.0005;
 
 /**
  * The plate as the align tool's reference: a click on empty space in Align mode makes it the fixed part.
- * It joins the selection as a thin locked box of the plate's size round the origin, so equal gaps take it
+ * It joins the selection as a thin locked box of the plate's size round the middle of the plate the parts stand on, so equal gaps take it
  * as the frame and spread the parts over the whole plate, and the other dots line them up on its edges or
  * its middle. It is never in the design, so nothing ever moves it or draws it.
  */
 export const ALIGN_PLATE_ID = "align-plate";
 
-export function alignPlateShape(width: number, depth: number): WorkplaneShape {
-  return { id: ALIGN_PLATE_ID, name: "plate", kind: "box", color: "#000000", x: 0, z: 0, elevation: 0, size: Math.max(width, depth), width, depth, height: 0.001, rotation: 0, locked: true } as WorkplaneShape;
+export function alignPlateShape(width: number, depth: number, x = 0, z = 0): WorkplaneShape {
+  return { id: ALIGN_PLATE_ID, name: "plate", kind: "box", color: "#000000", x, z, elevation: 0, size: Math.max(width, depth), width, depth, height: 0.001, rotation: 0, locked: true } as WorkplaneShape;
 }
 
 type Range = { min: number; max: number };
@@ -54,7 +54,7 @@ export type DistributeProblem = "tooFew" | "noRoom" | "lockedBetween";
 export type DistributeResult = {
   nextShapes: WorkplaneShape[];
   moved: number;
-  /** The rows that were spread, each with the gap it got. */
+  /** The rows that were spread, each with the gap it got (negative where its parts overlap). */
   gaps: number[];
   /** The board the parts were spread in, if one was found. */
   frameId: string | null;
@@ -86,15 +86,18 @@ export function shiftedShape(shape: WorkplaneShape, axis: AlignAxis, delta: numb
 }
 
 /** The part that runs past all the others along the axis and is longer than each: the board they lie on. */
-function frameOf(members: Member[], anchorId: string | null): Member | null {
+function frameOf(members: Member[], anchorId: string | null, axis: AlignAxis): Member | null {
   if (members.length < 2) return null;
+  const anchor = anchorId ? members.find((member) => member.shape.id === anchorId) : undefined;
+  // The plate as the reference is the frame across the floor even when a part stands out past its edge: tested as
+  // a part that has to enclose the others, it became a locked part in the row, and spreading said "lockedBetween".
+  if (anchor?.shape.id === ALIGN_PLATE_ID && axis !== "y") return anchor;
   const encloses = (candidate: Member) =>
     members.every((other) => other === candidate || (
       candidate.along.min <= other.along.min + EPSILON
       && candidate.along.max >= other.along.max - EPSILON
       && candidate.along.max - candidate.along.min > other.along.max - other.along.min + EPSILON
     ));
-  const anchor = anchorId ? members.find((member) => member.shape.id === anchorId) : undefined;
   if (anchor && encloses(anchor)) return anchor;
   return members.find(encloses) ?? null;
 }
@@ -138,6 +141,7 @@ function rowsOf(members: Member[], axis: AlignAxis): Unit[][] {
 }
 
 const sizeOf = (unit: Unit) => unit.along.max - unit.along.min;
+const centerOf = (unit: Unit) => (unit.along.min + unit.along.max) / 2;
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
 /** Where each unit of one row starts along the axis, the row in order; or a problem. */
@@ -174,7 +178,9 @@ function placeRow(row: Unit[], frame: Range | null, gap: number | null): { start
     const first = row[0];
     const last = row[count - 1];
     const even = (last.along.min - first.along.max - sum(sizes.slice(1, -1))) / (count - 1);
-    if (even < -EPSILON) return "noRoom";
+    // Longer than the room between the outer ones: they overlap evenly, as nested cups do (Discussion #1968).
+    // Stacked on one spot there is nothing to spread over.
+    if (even < -EPSILON && centerOf(last) - centerOf(first) <= EPSILON) return "noRoom";
     return { starts: laidFrom(first.along.min, even), gap: even };
   }
 
@@ -205,7 +211,7 @@ export function distributedShapesForSelection(
     const bounds = alignBounds(shape, axes);
     return { shape, bounds, along: rangeAlong(bounds, axis), fixed: Boolean(shape.locked) || shape.id === anchorId };
   });
-  const frame = frameOf(members, anchorId);
+  const frame = frameOf(members, anchorId, axis);
   const parts = frame ? members.filter((member) => member !== frame) : members;
   const least = frame ? 1 : gap !== null ? 2 : 3;
   if (parts.length < least) return none("tooFew");
@@ -220,7 +226,7 @@ export function distributedShapesForSelection(
   for (const row of rows) {
     const placed = placeRow(row, frame ? frame.along : null, gap);
     if (typeof placed === "string") return { ...none(placed), frameId: frame?.shape.id ?? null };
-    gaps.push(Math.max(0, placed.gap));
+    gaps.push(Math.abs(placed.gap) <= EPSILON ? 0 : placed.gap);
     row.forEach((unit, index) => {
       const delta = placed.starts[index] - unit.along.min;
       if (unit.fixed || Math.abs(delta) <= EPSILON) return;

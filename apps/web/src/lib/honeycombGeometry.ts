@@ -7,26 +7,32 @@ export const DEFAULT_HONEYCOMB_HEIGHT = 3;
 export const DEFAULT_HONEYCOMB_CELL_SIZE = 8;
 export const DEFAULT_HONEYCOMB_WALL_THICKNESS = 1.6;
 export const DEFAULT_HONEYCOMB_FRAME_WIDTH = 3;
+export const MIN_HONEYCOMB_CELL_SIZE = 2;
+export const MAX_HONEYCOMB_CELL_SIZE = 100;
+export const MIN_HONEYCOMB_WALL_THICKNESS = 0.4;
+export const MAX_HONEYCOMB_WALL_THICKNESS = 50;
+export const MIN_HONEYCOMB_FRAME_WIDTH = 0;
+export const MAX_HONEYCOMB_FRAME_WIDTH = 100;
 
 export function normalizeHoneycombCellSize(value: unknown): number {
   if (typeof value !== "number" || Number.isNaN(value) || !Number.isFinite(value)) {
     return DEFAULT_HONEYCOMB_CELL_SIZE;
   }
-  return Math.max(2, Math.min(100, Math.round(value * 10) / 10));
+  return Math.max(MIN_HONEYCOMB_CELL_SIZE, Math.min(MAX_HONEYCOMB_CELL_SIZE, Math.round(value * 10) / 10));
 }
 
 export function normalizeHoneycombWallThickness(value: unknown): number {
   if (typeof value !== "number" || Number.isNaN(value) || !Number.isFinite(value)) {
     return DEFAULT_HONEYCOMB_WALL_THICKNESS;
   }
-  return Math.max(0.4, Math.min(50, Math.round(value * 10) / 10));
+  return Math.max(MIN_HONEYCOMB_WALL_THICKNESS, Math.min(MAX_HONEYCOMB_WALL_THICKNESS, Math.round(value * 10) / 10));
 }
 
 export function normalizeHoneycombFrameWidth(value: unknown): number {
   if (typeof value !== "number" || Number.isNaN(value) || !Number.isFinite(value)) {
     return DEFAULT_HONEYCOMB_FRAME_WIDTH;
   }
-  return Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+  return Math.max(MIN_HONEYCOMB_FRAME_WIDTH, Math.min(MAX_HONEYCOMB_FRAME_WIDTH, Math.round(value * 10) / 10));
 }
 
 export type HoneycombGeometryOptions = {
@@ -76,35 +82,54 @@ export function buildHoneycombHoles(
   // Radius der Sechseck-Eckpunkte für lichte Weite (Schlüsselweite) S
   const R = S / Math.sqrt(3);
 
-  const maxI = Math.ceil(width / (S + T)) + 2;
-  const maxJ = Math.ceil(depth / v2z) + 2;
+  const maxI = Math.ceil((width / 2) / (S + T)) + 2;
+  const maxJ = Math.ceil((depth / 2) / v2z) + 2;
 
   const roundCoord = (val: number): number => Math.round(val * 1e5) / 1e5;
+
+  // Pointy-topped Sechseck (Winkel 30°, 90°, 150°, 210°, 270°, 330°) — einmal vorberechnen.
+  const hexDx = new Float64Array(6);
+  const hexDz = new Float64Array(6);
+  for (let k = 0; k < 6; k += 1) {
+    const angle = (Math.PI / 6) + k * (Math.PI / 3);
+    hexDx[k] = R * Math.cos(angle);
+    hexDz[k] = R * Math.sin(angle);
+  }
+  const vxBuf = new Float64Array(6);
+  const vzBuf = new Float64Array(6);
 
   const holes: THREE.Vector2[][] = [];
 
   for (let j = -maxJ; j <= maxJ; j += 1) {
-    for (let i = -maxI; i <= maxI; i += 1) {
+    // Each row j is shifted by half a cell per row (v2x), so i runs round -j/2: with i fixed round 0, a long narrow
+    // plate lost every cell more than about maxI rows from the middle (20 x 160 mm stopped at 67 mm from it).
+    const iShift = Math.round(-0.5 * j);
+    for (let i = iShift - maxI; i <= iShift + maxI; i += 1) {
       const cx = i * v1x + j * v2x;
       const cz = i * v1z + j * v2z;
 
       // 1. Prüfen, ob ein ganzes Sechseck vollständig hineinpasst
-      const fullVerts: THREE.Vector2[] = [];
       let fullFits = true;
       for (let k = 0; k < 6; k += 1) {
-        // Pointy-topped Sechseck (Winkel 30°, 90°, 150°, 210°, 270°, 330°)
-        const angle = (Math.PI / 6) + k * (Math.PI / 3);
-        const vx = roundCoord(cx + R * Math.cos(angle));
-        const vz = roundCoord(cz + R * Math.sin(angle));
+        const vx = roundCoord(cx + hexDx[k]);
+        const vz = roundCoord(cz + hexDz[k]);
         if (vx < innerMinX || vx > innerMaxX || vz < innerMinZ || vz > innerMaxZ) {
           fullFits = false;
           break;
         }
-        fullVerts.push(new THREE.Vector2(vx, vz));
+        vxBuf[k] = vx;
+        vzBuf[k] = vz;
       }
 
       if (fullFits) {
-        holes.push(fullVerts);
+        holes.push([
+          new THREE.Vector2(vxBuf[0], vzBuf[0]),
+          new THREE.Vector2(vxBuf[1], vzBuf[1]),
+          new THREE.Vector2(vxBuf[2], vzBuf[2]),
+          new THREE.Vector2(vxBuf[3], vzBuf[3]),
+          new THREE.Vector2(vxBuf[4], vzBuf[4]),
+          new THREE.Vector2(vxBuf[5], vzBuf[5]),
+        ]);
       } else {
         // 2. An den seitlichen Rändern prüfen, ob ein halbes Sechseck Platz findet
         // Linke Hälfte (am rechten Rand: ebener vertikaler Schnitt bei x = cx zum Rahmen)

@@ -1,23 +1,32 @@
 /// <reference lib="webworker" />
 
+import type { StretchOptions } from "@/lib/stretchPattern";
+import { splitBoltForShape, type BoltSplitOptions } from "@/lib/boltSplit";
 import { buildMessage } from "@/lib/buildStamp";
 import { checkClearance, type ClearanceOptions } from "@/lib/clearanceCheck";
 import { articulateShapes, type FlexiOptions } from "@/lib/flexiJoints";
-import { lidForShapes, lidTopForShapes, type LidOptions } from "@/lib/lidTool";
+import { lidForShapes, lidRoomsForShapes, lidTopForShapes, type LidOptions } from "@/lib/lidTool";
+import { analyseKeptMoldMaster, analyseMoldForShapes, forgetMoldMaster, moldForShapes, type MoldOptions } from "@/lib/moldTool";
 import { checkPrint, type PrintCheckOptions } from "@/lib/printCheck";
-import { buildGroupedShapeFromSelection, exportSolidVolume, faceReadPositions, previewSplitConnectors, splitShapeIfCrossed } from "@/lib/editorBooleans";
+import { overhangFigures } from "@/lib/overhangFigures";
+import { checkLayers, type LayerCheckOptions } from "@/lib/layerCheck";
+import { buildGroupedShapeFromSelection, exportSolidVolume, faceReadPositions, previewSplitConnectors, splitShapeIfCrossed, splitShapeIntoHeightBands } from "@/lib/editorBooleans";
 import { getManifoldRuntime, setManifoldAssetBase } from "@/lib/editorMeshCore";
-import { packValue, packedTransfer, unpackValue } from "@/lib/geometryTransfer";
+import { packValue, packedTransfer, unpackValue, viewTransfer } from "@/lib/geometryTransfer";
 import { resultMeshes, type GeometryWorkerRequest, type GeometryWorkerResponse } from "@/lib/geometryWorkerTypes";
+import type { HeightColourPlan } from "@/lib/threemfImport";
+import { meshExportFile, type MeshExportFormat, type MeshExportOptions } from "@/lib/meshExportFile";
 import { prepareImportedMeshDisplay } from "@/lib/importedMeshDisplay";
-import { simplifyTrianglePositions, type SimplifyOptions } from "@/lib/meshSimplify";
+import { meshOffsetPositions } from "@/lib/meshOffset";
+import { openWallPositions, type ShellOpenWall } from "@/lib/shellOpenWall";
+import { forgetSimplifySources, simplifyKeptSource, simplifyTrianglePositions, type SimplifyOptions } from "@/lib/meshSimplify";
 import { importedShapesFromObj } from "@/lib/objImport";
-import { importedShapeFromStl, type StlReadOptions } from "@/lib/stlImport";
+import { importedShapeFromStl, type MeshPlacement, type StlReadOptions } from "@/lib/stlImport";
 import { importedShapesFromStepFile } from "@/lib/stepFileImport";
 import { setLanguage } from "@/lib/i18n";
 import type { ModelSplitPlane } from "@/lib/modelSplit";
 import type { SplitConnectorOptions } from "@/lib/splitConnectors";
-import type { WorkplaneShape } from "@/types/layerling";
+import type { ShellSide, WorkplaneShape } from "@/types/layerling";
 
 /**
  * Groups, cuts, splits, makes flexi links and lids and reads STL and OBJ files off the page, so the editor keeps moving while Manifold works
@@ -31,20 +40,40 @@ function post(message: GeometryWorkerResponse, transfer: Transferable[] = []) {
 // The first thing the page hears: which build this worker is from (lib/buildStamp.ts).
 self.postMessage(buildMessage());
 
-self.onmessage = async (event: MessageEvent<GeometryWorkerRequest>) => {
+/*
+ * One request after the other. The handler awaits (a runtime that loads, the STEP kernel), and a second request run in
+ * between would share the kernel's arena with the first: a STEP export's checkpoint and release could take the import's
+ * shapes along, and forgetting a kept mould master could delete it under a check still reading it.
+ */
+let queue: Promise<void> = Promise.resolve();
+
+/** Tasks that read files or forget kept work: they build no body's display mesh, so they need not wait for Manifold. */
+const MANIFOLD_FREE_TASKS = new Set<GeometryWorkerRequest["task"]>(["stl", "obj", "step", "simplifyForget", "moldCheckForget"]);
+self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
+  // A request that fails past its own catch (an answer that cannot be sent) must not stop the ones after it.
+  queue = queue.then(() => handleRequest(event)).catch(() => undefined);
+};
+
+async function handleRequest(event: MessageEvent<GeometryWorkerRequest>) {
   const request = event.data;
   try {
     setManifoldAssetBase(request.assetBase);
     await setLanguage(request.language, false);
     const received = new Map<unknown[], number>();
     const args = unpackValue(request.payload, request.buffers, [], received);
+    // A body's display mesh is built in full (Skadis holes, Gridfinity dividers, frames' round ends) only once
+    // Manifold has loaded, and a fresh worker - after a timeout or a called-off request - has not loaded it yet:
+    // without this an export, estimate, face read or overhang figure could take the stand-in mesh, and a STEP
+    // export would leave a Gridfinity bin out (report round 34, 19). Loaded once per worker; a failed load leaves
+    // the task as it was.
+    if (!MANIFOLD_FREE_TASKS.has(request.task)) await getManifoldRuntime().catch(() => null);
     let result: unknown;
     if (request.task === "group") {
       const { selected, triangleLimit } = args as { selected: WorkplaneShape[]; triangleLimit: number };
       result = await buildGroupedShapeFromSelection(selected, triangleLimit);
     } else if (request.task === "split") {
-      const { shape, plane, connectors } = args as { shape: WorkplaneShape; plane: Pick<ModelSplitPlane, "axis" | "normal" | "position">; connectors?: SplitConnectorOptions };
-      result = await splitShapeIfCrossed(shape, plane, connectors);
+      const { shape, plane, connectors, stretch, stretchOptions } = args as { shape: WorkplaneShape; plane: Pick<ModelSplitPlane, "axis" | "normal" | "position">; connectors?: SplitConnectorOptions; stretch?: number; stretchOptions?: StretchOptions };
+      result = await splitShapeIfCrossed(shape, plane, connectors, stretch, stretchOptions);
     } else if (request.task === "splitConnectors") {
       const { targets, plane, connectors } = args as { targets: WorkplaneShape[]; plane: Pick<ModelSplitPlane, "axis" | "normal" | "position">; connectors: SplitConnectorOptions };
       result = await previewSplitConnectors(targets, plane, connectors);
@@ -57,18 +86,52 @@ self.onmessage = async (event: MessageEvent<GeometryWorkerRequest>) => {
     } else if (request.task === "printCheck") {
       const { source, options } = args as { source: WorkplaneShape[]; options: Partial<PrintCheckOptions> };
       result = await checkPrint(source, options);
+    } else if (request.task === "layerCheck") {
+      // Says how far it got, at most every 100 ms, so the panel's bar moves.
+      const { source, options } = args as { source: WorkplaneShape[]; options: Partial<LayerCheckOptions> };
+      let told = 0;
+      result = await checkLayers(source, options, {
+        progress: (fraction) => {
+          const now = Date.now();
+          if (now - told < 100 && fraction < 1) return;
+          told = now;
+          post({ requestId: request.requestId, progress: fraction });
+        },
+      });
     } else if (request.task === "lid") {
       const { targets, options } = args as { targets: WorkplaneShape[]; options: LidOptions };
       result = await lidForShapes(targets, options);
+    } else if (request.task === "mold") {
+      const { targets, options } = args as { targets: WorkplaneShape[]; options: MoldOptions };
+      result = await moldForShapes(targets, options);
+    } else if (request.task === "moldCheck") {
+      const { targets, masterKey, options } = args as { targets?: WorkplaneShape[]; masterKey?: number; options: MoldOptions };
+      // The panel's master is built once and kept under its key: the next check comes without the shapes.
+      result = masterKey !== undefined ? await analyseKeptMoldMaster(masterKey, targets, options) : await analyseMoldForShapes(targets ?? [], options);
+    } else if (request.task === "moldCheckForget") {
+      forgetMoldMaster();
+      result = null;
+    } else if (request.task === "heightBands") {
+      const { shape, plan } = args as { shape: WorkplaneShape; plan: HeightColourPlan };
+      result = { parts: await splitShapeIntoHeightBands(shape, plan) };
+    } else if (request.task === "boltSplit") {
+      const { shape, options } = args as { shape: WorkplaneShape; options: Partial<BoltSplitOptions> };
+      result = await splitBoltForShape(shape, options);
+    } else if (request.task === "overhangFigures") {
+      const { shapes, angle } = args as { shapes: WorkplaneShape[]; angle: number };
+      result = overhangFigures(shapes, angle);
     } else if (request.task === "lidTop") {
       const { targets } = args as { targets: WorkplaneShape[] };
       result = await lidTopForShapes(targets);
+    } else if (request.task === "lidRooms") {
+      const { targets } = args as { targets: WorkplaneShape[] };
+      result = await lidRoomsForShapes(targets);
     } else if (request.task === "stl") {
       const { fileName, buffer, options } = args as { fileName: string; buffer: ArrayBuffer; options?: StlReadOptions };
       result = importedShapeFromStl(fileName, buffer, options);
     } else if (request.task === "obj") {
-      const { fileName, text, mtlSources } = args as { fileName: string; text: string; mtlSources: string[] };
-      result = importedShapesFromObj(fileName, text, mtlSources);
+      const { fileName, text, mtlSources, placement } = args as { fileName: string; text: string; mtlSources: string[]; placement?: MeshPlacement };
+      result = importedShapesFromObj(fileName, text, mtlSources, placement);
     } else if (request.task === "step") {
       // The CAD kernel loads here the first time a STEP file comes; reading a file of 390 parts held the page for 4 s.
       const { fileName, buffer } = args as { fileName: string; buffer: ArrayBuffer };
@@ -79,12 +142,25 @@ self.onmessage = async (event: MessageEvent<GeometryWorkerRequest>) => {
       const { exportShapesToStep } = await import("@/lib/stepExport");
       const { blob, exportedCount, skipped } = await exportShapesToStep(shapes);
       result = { text: await blob.text(), exportedCount, skipped };
+    } else if (request.task === "meshExport") {
+      const { shapes, format, title, thumbnail, options } = args as { shapes: WorkplaneShape[]; format: MeshExportFormat; title: string; thumbnail?: Uint8Array; options?: MeshExportOptions };
+      result = await meshExportFile(shapes, format, title, thumbnail, options);
     } else if (request.task === "estimate") {
       const { source } = args as { source: WorkplaneShape[] };
       result = await exportSolidVolume(source);
     } else if (request.task === "simplify") {
-      const { positions, target, options } = args as { positions: number[]; target: number; options?: SimplifyOptions };
-      result = await simplifyTrianglePositions(positions, target, options);
+      const { positions, sourceKey, target, options } = args as { positions?: number[]; sourceKey?: number; target: number; options?: SimplifyOptions };
+      // The panel's mesh is read once and kept under its key: the next count comes without the positions.
+      result = sourceKey !== undefined ? await simplifyKeptSource(sourceKey, positions, target, options) : await simplifyTrianglePositions(positions ?? [], target, options);
+    } else if (request.task === "meshOffset") {
+      const { shape, distance, shrink } = args as { shape: WorkplaneShape; distance: number; shrink: boolean };
+      result = await meshOffsetPositions(shape, distance, shrink);
+    } else if (request.task === "openWall") {
+      const { outer, hollowed, settings, wall, openSides } = args as { outer: WorkplaneShape; hollowed: WorkplaneShape; settings: ShellOpenWall; wall: number; openSides: ShellSide[] };
+      result = await openWallPositions(outer, hollowed, settings, wall, openSides);
+    } else if (request.task === "simplifyForget") {
+      forgetSimplifySources();
+      result = null;
     } else if (request.task === "face") {
       const { shape } = args as { shape: WorkplaneShape };
       result = await faceReadPositions(shape);
@@ -104,6 +180,9 @@ self.onmessage = async (event: MessageEvent<GeometryWorkerRequest>) => {
       transfer.push(...prepared.transfer);
       return prepared.display;
     });
+    // A file's bytes or a face read's positions are handed over, not copied: made for this answer and kept nowhere here,
+    // unlike what other tasks give back (a simplified mesh stays kept under its key for the next count).
+    if (request.task === "meshExport" || request.task === "face") transfer.push(...viewTransfer(result, transfer));
     post({ requestId: request.requestId, ok: true, payload: packed.value, buffers: packed.buffers, displays }, transfer);
   } catch (error) {
     post({
@@ -113,4 +192,4 @@ self.onmessage = async (event: MessageEvent<GeometryWorkerRequest>) => {
       name: error instanceof Error ? error.name : "Error",
     });
   }
-};
+}

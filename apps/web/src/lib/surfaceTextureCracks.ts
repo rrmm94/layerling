@@ -69,8 +69,8 @@ export type CrackNetwork = {
 /** Length of a walk's step, mm. */
 const STEP = 1;
 
-/** Random numbers from a seed (mulberry32): the same seed, the same cracks. */
-function random(seed: number) {
+/** Random numbers from a seed (mulberry32): the same seed, the same numbers. */
+export function seededRandom(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -103,6 +103,9 @@ function turn(d: Vec3, n: Vec3, deg: number) {
 /** A grid key without collisions for cells -65536 to 65535 on each axis. */
 const cellKey = (i: number, j: number, k: number) => ((i + 65536) * 131072 + (j + 65536)) * 131072 + (k + 65536);
 
+/** A face whose box spans more cells than this is kept beside the grid (see surfaceIndex). */
+const WIDE_CELLS = 256;
+
 /** The surface to search on: a grid over the triangles and their normals. */
 export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
   const v = mesh.vertices, I = mesh.indices;
@@ -122,6 +125,8 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
   }
   const cell = Math.min(8, Math.max(1.5, T ? edgeSum / T : 2));
   const grid = new Map<number, number[]>();
+  /** The faces left out of the grid, each as [face, the lowest cell of its box (3), the highest (3)]. */
+  const wide: number[] = [];
   for (let t = 0; t < T; t++) {
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let k = 0; k < 3; k++) {
@@ -133,6 +138,12 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
     }
     const [li, lj, lk] = lo.map((x) => Math.floor(x / cell));
     const [hi0, hj, hk] = hi.map((x) => Math.floor(x / cell));
+    if (!((hi0 - li + 1) * (hj - lj + 1) * (hk - lk + 1) <= WIDE_CELLS)) {
+      // A face far larger than a cell (the side of a large box, more so of one that stands turned): not into every cell
+      // of its box, which are hundreds of thousands, but once, with the cells its box spans.
+      if (li <= hi0 && lj <= hj && lk <= hk) wide.push(t, li, lj, lk, hi0, hj, hk);
+      continue;
+    }
     for (let i = li; i <= hi0; i++) for (let j = lj; j <= hj; j++) for (let k = lk; k <= hk; k++) {
       const key = cellKey(i, j, k);
       const list = grid.get(key);
@@ -140,6 +151,7 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
       else grid.set(key, [t]);
     }
   }
+  const wideFaces = Int32Array.from(wide);
   const stamp = new Uint32Array(T);
   let round = 0;
   const q = [0, 0, 0];
@@ -161,7 +173,8 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
     if (d3 >= 0 && d4 <= d3) return set(v[b], v[b + 1], v[b + 2]);
     const vc = d1 * d4 - d3 * d2;
     if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-      const s = d1 / (d1 - d3);
+      const denom = d1 - d3;
+      const s = denom > 0 ? d1 / denom : 0;
       return set(v[a] + s * abx, v[a + 1] + s * aby, v[a + 2] + s * abz);
     }
     const cpx = p[0] - v[c], cpy = p[1] - v[c + 1], cpz = p[2] - v[c + 2];
@@ -169,15 +182,19 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
     if (d6 >= 0 && d5 <= d6) return set(v[c], v[c + 1], v[c + 2]);
     const vb = d5 * d2 - d1 * d6;
     if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-      const s = d2 / (d2 - d6);
+      const denom = d2 - d6;
+      const s = denom > 0 ? d2 / denom : 0;
       return set(v[a] + s * acx, v[a + 1] + s * acy, v[a + 2] + s * acz);
     }
     const va = d3 * d6 - d5 * d4;
     if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-      const s = (d4 - d3) / (d4 - d3 + (d5 - d6));
+      const denom = (d4 - d3) + (d5 - d6);
+      const s = denom > 0 ? (d4 - d3) / denom : 0;
       return set(v[b] + s * (v[c] - v[b]), v[b + 1] + s * (v[c + 1] - v[b + 1]), v[b + 2] + s * (v[c + 2] - v[b + 2]));
     }
-    const den = 1 / (va + vb + vc), s = vb * den, w = vc * den;
+    const sum = va + vb + vc;
+    if (!(sum > 0)) return set(v[a], v[a + 1], v[a + 2]);
+    const den = 1 / sum, s = vb * den, w = vc * den;
     return set(v[a] + abx * s + acx * w, v[a + 1] + aby * s + acy * w, v[a + 2] + abz * s + acz * w);
   };
   const project = (p: Vec3, hint: Vec3 | null = null, reach = cell): SurfaceHit | null => {
@@ -189,6 +206,8 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
     const r = Math.max(reach, 1e-6);
     const lo = p.map((x) => Math.floor((x - r) / cell)), hi = p.map((x) => Math.floor((x + r) / cell));
     let best = -1, bestD = r * r;
+    // The cell the best face was met in: of faces equally near, the one met last wins.
+    let bi = 0, bj = 0, bk = 0;
     const bq = [0, 0, 0];
     for (let i = lo[0]; i <= hi[0]; i++) for (let j = lo[1]; j <= hi[1]; j++) for (let k = lo[2]; k <= hi[2]; k++) {
       const list = grid.get(cellKey(i, j, k));
@@ -202,11 +221,35 @@ export function surfaceIndex(mesh: Mesh): CrackSurfaceIndex {
         if (d <= bestD) {
           bestD = d;
           best = t;
+          bi = i;
+          bj = j;
+          bk = k;
           bq[0] = q[0];
           bq[1] = q[1];
           bq[2] = q[2];
         }
       }
+    }
+    // The faces kept beside the grid: each one whose box of cells meets the cells searched, as the grid would have
+    // given it. There it would have been met in the first of the cells both share, after the faces before it in that
+    // cell's list (those with a lower number); of faces equally near it wins exactly where it would have been met later.
+    for (let w = 0; w < wideFaces.length; w += 7) {
+      if (wideFaces[w + 1] > hi[0] || wideFaces[w + 4] < lo[0] || wideFaces[w + 2] > hi[1] || wideFaces[w + 5] < lo[1] || wideFaces[w + 3] > hi[2] || wideFaces[w + 6] < lo[2]) continue;
+      const t = wideFaces[w];
+      if (hint && normals[t * 3] * hint[0] + normals[t * 3 + 1] * hint[1] + normals[t * 3 + 2] * hint[2] < -0.2) continue;
+      closest(p, t);
+      const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
+      if (!(d <= bestD)) continue;
+      const i = Math.max(lo[0], wideFaces[w + 1]), j = Math.max(lo[1], wideFaces[w + 2]), k = Math.max(lo[2], wideFaces[w + 3]);
+      if (d === bestD && best >= 0 && (i !== bi ? i < bi : j !== bj ? j < bj : k !== bk ? k < bk : t < best)) continue;
+      bestD = d;
+      best = t;
+      bi = i;
+      bj = j;
+      bk = k;
+      bq[0] = q[0];
+      bq[1] = q[1];
+      bq[2] = q[2];
     }
     if (best < 0) return null;
     return { face: best, point: bq, normal: [normals[best * 3], normals[best * 3 + 1], normals[best * 3 + 2]], distance: Math.sqrt(bestD) };
@@ -254,7 +297,7 @@ export function crackNetwork(mesh: Mesh, settings: CrackSettings, ctx: CrackCont
   const lightning = settings.style === "lightning";
   const jag = settings.jag, rough = settings.rough, branch = settings.branch;
   const hw0 = settings.width / 2;
-  const rng = random(0x9e3779b1 ^ Math.imul(settings.seed | 0, 2654435761));
+  const rng = seededRandom(0x9e3779b1 ^ Math.imul(settings.seed | 0, 2654435761));
   const allowed = ctx.allowed ?? (() => true);
   const lines: CrackLine[] = [];
   const gauss = () => {

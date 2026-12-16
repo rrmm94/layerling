@@ -9,14 +9,23 @@ import { inspectLylProjectPackage, LYL_LIMITS, LYL_MEDIA_TYPE } from "@/lib/lylP
 import { originMatchesRequest } from "@/lib/sameOrigin";
 import { CUSTOM_SHAPES_FOLDER } from "@/lib/customShapesServer";
 import { storeFolderNameProblem } from "@/lib/storeFolderName";
+import { normalizeDesignDescription } from "@/lib/designDescription";
+import { acquireStoreLock, releaseStoreLocks, type HeldStoreLock } from "@/lib/storeLock";
+import { EMBED_HOST_ORIGINS_ENV, parseHostOrigins } from "@/lib/embedHost";
 
 export const runtime = "nodejs";
 export const revalidate = false;
 
 const SHARED_PROJECTS_ENV = "LAYERLING_SHARED_PROJECTS_DIR";
 const USER_HEADER_ENV = "LAYERLING_USER_HEADER";
+/** Signed-in users who may read every user's folder (Discussion #2536), separated by commas. */
+const TEACHERS_ENV = "LAYERLING_TEACHERS";
+/** Where each signed-in user's own folder lies; to a teacher it is the read-only folder of the students. */
+const STUDENTS_FOLDER = ".users";
 const SHARED_THUMBNAILS_DIR = ".thumbnails";
 const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
+/** A description is 2000 characters at most (designDescription.ts); a file beyond this is not one the app wrote. */
+const MAX_DESCRIPTION_BYTES = 16 * 1024;
 const MAX_MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 /** Grenzen der Suche: so viele Treffer, so tief, so viele Ordner. */
@@ -25,6 +34,8 @@ const SEARCH_DEPTH_LIMIT = 12;
 const SEARCH_FOLDER_LIMIT = 2000;
 /** What an export can be called on the server (#779): the files a slicer or a laser software opens. */
 const EXPORT_FILE_EXTENSIONS = ["stl", "3mf", "obj", "step", "stp", "svg", "dxf", "png", "pdf"];
+/** As store.php: an SVG is read whole to be checked. */
+const MAX_SVG_EXPORT_BYTES = 32 * 1024 * 1024;
 
 type SharedProjectFile = {
   fileName: string;
@@ -34,6 +45,8 @@ type SharedProjectFile = {
   size: number;
   revision: string;
   thumbnailUrl?: string;
+  /** The design's description (Discussion #2278), when one came with its last save. */
+  description?: string;
 };
 
 /** A refusal with the status it deserves, so handlers can simply throw. */
@@ -47,7 +60,62 @@ function failureResponse(error: unknown, fallback: string, fallbackStatus = 500)
   if (error instanceof RequestFailure) {
     return NextResponse.json({ error: error.message, ...error.extra }, { status: error.status });
   }
-  return NextResponse.json({ error: error instanceof Error ? error.message : fallback }, { status: fallbackStatus });
+  return NextResponse.json({ error: shownErrorText(error, fallback) }, { status: fallbackStatus });
+}
+
+/**
+ * What the browser is told about an error. One the file system raised ("ENOTEMPTY: directory not empty, rename
+ * '/data/abc' -> ...") carries the server's own paths and is not for the user to read: it goes to the server's log,
+ * and the browser gets the plain sentence.
+ */
+function shownErrorText(error: unknown, fallback: string) {
+  if (!(error instanceof Error)) return fallback;
+  if (typeof (error as NodeJS.ErrnoException).code === "string" || typeof (error as NodeJS.ErrnoException).syscall === "string") {
+    console.error("shared-projects:", error);
+    return fallback;
+  }
+  return error.message;
+}
+
+/**
+ * A step on the disk that failed: store.php answers each with a sentence of its own and 500, so the route does too.
+ * What the file system said carries the server's paths and goes to the log. A refusal thrown inside the step
+ * (a name that is taken) stays what it is.
+ */
+function diskFailure(failure: RequestFailure) {
+  return (error: unknown): never => {
+    if (error instanceof RequestFailure) throw error;
+    console.error("shared-projects:", error);
+    throw failure;
+  };
+}
+
+/**
+ * The request's body, read no further than `limit` bytes. Content-Length alone is no limit: a request sent in chunks
+ * declares none, and its whole body would be held in memory before anything looked at its size.
+ */
+async function limitedBody(request: Request, limit: number, tooLarge: string) {
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw new RequestFailure(tooLarge, 413);
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 /**
@@ -63,14 +131,46 @@ function authenticatedUserFolder(request: Request): string | null {
   }
 
   const identity = request.headers.get(headerName);
-  if (typeof identity === "string" && identity.trim() !== "") {
-    let safe = identity.trim().toLowerCase().replace(/@/g, "_at_");
-    safe = safe.replace(/[^a-z0-9_.-]/g, "_");
-    safe = safe.replace(/^[._-]+|[._-]+$/g, "");
-    return safe !== "" ? safe : null;
-  }
+  return typeof identity === "string" ? userFolderName(identity) : null;
+}
 
-  return null;
+/** The folder a signed-in name gets, or null for an empty one. store.php makes the same name. */
+function userFolderName(identity: string): string | null {
+  if (identity.trim() === "") return null;
+  let safe = identity.trim().toLowerCase().replace(/@/g, "_at_");
+  safe = safe.replace(/[^a-z0-9_.-]/g, "_");
+  safe = safe.replace(/^[._-]+|[._-]+$/g, "");
+  return safe !== "" ? safe : null;
+}
+
+/**
+ * Whether the signed-in user is named in LAYERLING_TEACHERS (Discussion #2536). Compared by folder name, the one
+ * the header already gave: a second look at the header could be fooled where the first one is not.
+ */
+function isTeacher(request: Request) {
+  const me = authenticatedUserFolder(request);
+  if (!me) return false;
+  return (process.env[TEACHERS_ENV] ?? "").split(",").map(userFolderName).includes(me);
+}
+
+/** The rest of a path that goes into the students' folder (".users/anna" gives "anna"), or null when it does not. */
+function studentsPathRest(requested: string | null): string | null {
+  const segments = (requested ?? "").replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "").split("/");
+  if (segments[0].trim() !== STUDENTS_FOLDER) return null;
+  return segments.slice(1).join("/");
+}
+
+/**
+ * A teacher reads the students' designs but never writes there: their files stay as the students left them. A
+ * write into that folder gets a sentence of its own instead of "That folder name is not allowed".
+ */
+function refuseWritesToStudents(request: Request, requestUrl: URL) {
+  if (!isTeacher(request)) return;
+  // A design or a folder moved there (moveTo, moveFolderTo) would be a write into it too.
+  const targets = [requestUrl.searchParams.get("path"), requestUrl.searchParams.get("moveTo"), requestUrl.searchParams.get("moveFolderTo")];
+  if (targets.some((target) => target !== null && studentsPathRest(target) !== null)) {
+    throw new RequestFailure("Designs of students can only be read", 403);
+  }
 }
 
 async function sharedProjectsDirectory(request?: Request) {
@@ -106,12 +206,56 @@ async function ensureSharedRoot(root: string) {
   }
 }
 
-function sharedProjectStem(requestedName: string) {
-  return path.basename(requestedName.replace(/\.(lyl|skf)$/i, ""))
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 115) || "Untitled project";
+/**
+ * The first characters of a name, counted as store.php counts them: whole characters, not UTF-16 units. slice()
+ * cut an emoji at the limit in half, and a name of 115 characters that store.php wrote was refused here as invalid
+ * when some of them lie beyond U+FFFF.
+ */
+function firstCharacters(text: string, count: number) {
+  return Array.from(text).slice(0, count).join("");
+}
+
+const ASCII_WHITESPACE_EDGE = /^[ \t\r\n\v\f]+|[ \t\r\n\v\f]+$/g;
+
+function trimAsciiWhitespace(value: string) {
+  return value.replace(ASCII_WHITESPACE_EDGE, "");
+}
+
+function sharedProjectStem(requestedName: string, wideSpaces = true) {
+  const base = path.basename(requestedName.replace(/\.(lyl|skf)$/i, ""))
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  // Without the wide spaces it is the rule store.php wrote names by before wide blanks counted as spaces.
+  const collapsed = wideSpaces ? base.replace(/\s+/g, " ").trim() : trimAsciiWhitespace(base.replace(/[ \t\r\n\v\f]+/g, " "));
+  // No dot in front, as in an export's name: a ".plan.lyl" is written but shown in no list.
+  const withoutLeadingDots = wideSpaces ? collapsed.replace(/^[.\s]+/, "") : collapsed.replace(/^[. ]+/, "");
+  return firstCharacters(withoutLeadingDots, 115) || "Untitled project";
+}
+
+/**
+ * The letters U+00C0 to U+00FF as a list sorts them: without their accent, in lower case ("*" is no letter and
+ * stays). The same line is in store.php (SORT_FOLD); keep the two in step.
+ */
+const SORT_FOLD = "a a a a a a ae c e e e e i i i i d n o o o o o * o u u u u y th ss a a a a a a ae c e e e e i i i i d n o o o o o * o u u u u y th y".split(" ");
+
+/**
+ * The order of names in a list, the same in store.php (compare_names): A-Z in lower case and the letters of
+ * Latin-1 without their accent ("\u00c4pfel" beside "apfel", not behind "Zebra"), then compared character by
+ * character by their Unicode number; names that are equal that way go by their spelling as it is. localeCompare
+ * follows the server's locale, which store.php cannot repeat.
+ */
+function sharedNameOrder(a: string, b: string) {
+  const key = (name: string) => name.replace(/[A-Z\u00c0-\u00ff]/g, (letter) => {
+    if (letter <= "Z") return letter.toLowerCase();
+    const folded = SORT_FOLD[letter.charCodeAt(0) - 0xc0];
+    return folded === "*" ? letter : folded;
+  });
+  // UTF-8 compared byte by byte is the order of the Unicode numbers.
+  return Buffer.compare(Buffer.from(key(a), "utf8"), Buffer.from(key(b), "utf8")) || Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
+/** Newest first; designs saved at the same moment go by name, so both servers list them alike. */
+function sharedProjectOrder(a: SharedProjectFile, b: SharedProjectFile) {
+  return b.updatedAt - a.updatedAt || sharedNameOrder(a.fileName, b.fileName);
 }
 
 /** The name a new shared project is written under. Saving always writes .lyl. */
@@ -122,9 +266,15 @@ function safeProjectFileName(requestedName: string) {
 /**
  * The name of a file that is already in the folder. A project saved before the
  * rename is an .skf and keeps that name - it is downloaded and deleted under it.
+ * The ending stays as it is written: a "Box.LYL" put into the folder by hand is
+ * listed, so it must open, move and be deleted under that name (as in store.php).
  */
 function existingProjectFileName(requestedName: string) {
-  const extension = /\.(lyl|skf)$/i.exec(requestedName)?.[0].toLowerCase() ?? ".lyl";
+  const extension = /\.(lyl|skf)$/i.exec(requestedName)?.[0] ?? ".lyl";
+  // A file written before wide spaces (a no-break space, say) counted as spaces keeps such a space in its name:
+  // it is listed, so it must still open, move, be renamed and deleted under the name it has (as in store.php).
+  const asWritten = `${sharedProjectStem(requestedName, false)}${extension}`;
+  if (asWritten === requestedName) return asWritten;
   return `${sharedProjectStem(requestedName)}${extension}`;
 }
 
@@ -137,15 +287,26 @@ function existingProjectFileName(requestedName: string) {
  * the resolved result must still sit inside the store.
  */
 async function resolveFolder(root: string, requested: string | null, mustExist = true) {
-  const trimmed = (requested ?? "").replace(/\\/g, "/").trim().replace(/^\/+|\/+$/g, "");
+  // Only plain spaces go here: a wide space at either end may belong to a folder made before those counted as spaces.
+  const trimmed = trimAsciiWhitespace((requested ?? "").replace(/\\/g, "/")).replace(/^\/+|\/+$/g, "");
   if (!trimmed) return root;
-  const segments = trimmed.split("/").map((segment) => segment.trim());
+  const rawSegments = trimmed.split("/");
+  const asWritten = rawSegments.map((segment) => trimAsciiWhitespace(segment));
+  const segments = rawSegments.map((segment) => segment.trim());
   for (const segment of segments) {
     if (storeFolderNameProblem(segment, []) !== null) throw new RequestFailure("That folder name is not allowed", 400);
   }
   const candidate = path.join(root, ...segments);
   if (!mustExist) return candidate;
-  const resolved = await fs.realpath(candidate).catch(() => null);
+  let resolved: string | null = null;
+  if (
+    asWritten.some((segment, index) => segment !== segments[index])
+    && asWritten.every((segment) => !segment.startsWith(".") && segment.length <= 80 && storeFolderNameProblem(segment, []) === null)
+  ) {
+    // Such a folder is listed, so it must still open; looked for first when an old wide-space folder sits beside a plain one.
+    resolved = await fs.realpath(path.join(root, ...asWritten)).catch(() => null);
+  }
+  if (!resolved) resolved = await fs.realpath(candidate).catch(() => null);
   const rootReal = await fs.realpath(root);
   if (!resolved) throw new RequestFailure("That folder is not on the server", 404);
   // realpath has followed every link by now, so this catches the ways out.
@@ -154,7 +315,9 @@ async function resolveFolder(root: string, requested: string | null, mustExist =
   }
   const stat = await fs.lstat(resolved);
   if (!stat.isDirectory()) throw new RequestFailure("That folder is not on the server", 404);
-  return resolved;
+  // Same folder, but under the root the caller passed in. When the root sits behind a link (on macOS /var is a link to
+  // /private/var), the real path would make every folder look outside the store to the callers that compare it with root.
+  return path.join(root, path.relative(rootReal, resolved));
 }
 
 /** The part of a path that goes back to the browser, always with forward slashes. */
@@ -169,6 +332,125 @@ function revisionForStat(stat: { size: number; mtimeMs: number }) {
 
 function sharedThumbnailPath(folder: string, fileName: string, revision: string) {
   return path.join(folder, SHARED_THUMBNAILS_DIR, `${fileName}.${revision}.png`);
+}
+
+/**
+ * The design's description (Discussion #2278) lies beside its picture, named after the same revision, so a
+ * listing has it without opening a single .lyl. The one inside the .lyl stays the true one; this is what the
+ * app sends along when it saves.
+ */
+function sharedDescriptionPath(folder: string, fileName: string, revision: string) {
+  return path.join(folder, SHARED_THUMBNAILS_DIR, `${fileName}.${revision}.txt`);
+}
+
+/** The description of a file as it is now, or "". Found like its picture, also after a sync changed the time (#1874). */
+async function readSharedDescription(folder: string, fileName: string, stat: { size: number; mtimeMs: number }, names?: SharedThumbnailNames) {
+  const found = await findSharedThumbnail(folder, fileName, stat, names, "txt");
+  if (!found || found.imageStat.size > MAX_DESCRIPTION_BYTES) return "";
+  return normalizeDesignDescription(await fs.readFile(found.imagePath, "utf8").catch(() => ""));
+}
+
+/** Takes the description of a file along to its new place or name, or (`copy`) gives a copy of the file one of its own. */
+async function carrySharedDescription(
+  from: { folder: string; fileName: string; stat: { size: number; mtimeMs: number } },
+  to: { folder: string; fileName: string; revision: string },
+  copy = false,
+) {
+  const found = await findSharedThumbnail(from.folder, from.fileName, from.stat, undefined, "txt");
+  if (!found) return "";
+  await fs.mkdir(path.join(to.folder, SHARED_THUMBNAILS_DIR), { recursive: true });
+  const target = sharedDescriptionPath(to.folder, to.fileName, to.revision);
+  await (copy ? fs.copyFile(found.imagePath, target) : fs.rename(found.imagePath, target)).catch(() => undefined);
+  return normalizeDesignDescription(await fs.readFile(target, "utf8").catch(() => ""));
+}
+
+function withDescription(record: SharedProjectFile, description: string): SharedProjectFile {
+  return description ? { ...record, description } : record;
+}
+
+/** The folder's picture names, read once per request: a listing asks for many files of one folder. */
+type SharedThumbnailNames = Map<string, Promise<string[]>>;
+
+/**
+ * The names in a folder's picture directory that are pictures of this one file, each with the revision it was
+ * written under. Only names of exactly the shape `<fileName>.<size hex>-<time hex>.png` count, so a project
+ * whose own name merely starts the same way ("a.lyl" and "a.lyl.1-2.png.lyl") never lends its picture.
+ */
+async function sharedThumbnailsOf(folder: string, fileName: string, names?: SharedThumbnailNames, extension: "png" | "txt" = "png") {
+  let listing = names?.get(folder);
+  if (!listing) {
+    listing = fs.readdir(path.join(folder, SHARED_THUMBNAILS_DIR)).catch(() => [] as string[]);
+    names?.set(folder, listing);
+  }
+  const prefix = `${fileName}.`;
+  const pictures: Array<{ name: string; sizeHex: string; timeMicros: number }> = [];
+  for (const name of await listing) {
+    if (!name.startsWith(prefix)) continue;
+    const match = /^([0-9a-f]{1,13})-([0-9a-f]{1,13})\.(png|txt)$/.exec(name.slice(prefix.length));
+    if (match && match[3] === extension) pictures.push({ name, sizeHex: match[1], timeMicros: parseInt(match[2], 16) });
+  }
+  return pictures;
+}
+
+/**
+ * Finds the picture that belongs to a project file (Issue #1874).
+ *
+ * A picture is stored under the revision of the file it shows, and the revision is the file's size and its
+ * modification time. That is exact on one computer. A store folder that a sync program carries to a second
+ * computer (Google Drive for desktop, in the report) does not arrive with the same modification time - it was
+ * some fifteen seconds off - so there the file has another revision, no picture of that name exists, and the
+ * start page showed "No snapshot" for every design saved on the other computer.
+ *
+ * So when no picture carries the exact revision, a picture of the same file with the same size is taken, the
+ * one whose time is nearest to the file's. The size part must still match: a picture of another size is
+ * certainly of older contents. A picture of the same size can in principle be of older contents too - an
+ * edit outside the app that keeps the file's length to the byte, or a save whose picture has not been synced
+ * yet while an old one of that length is still there. A design is a compressed package, so that is rare, and
+ * the worst that follows is an outdated picture on the start page until the next save; the saved design, and
+ * the revision that guards a save against overwriting someone else's (which stays exact), are not touched.
+ *
+ * Reading never renames or removes a picture: two computers that see different times for the same file would
+ * otherwise take it from each other in turns, with the sync program carrying every change back and forth.
+ *
+ * The names come from the picture directory itself and are checked against the fixed shape above, so nothing
+ * from the request reaches a path here beyond the file name the caller has already validated.
+ */
+async function findSharedThumbnail(folder: string, fileName: string, stat: { size: number; mtimeMs: number }, names?: SharedThumbnailNames, extension: "png" | "txt" = "png") {
+  const revision = revisionForStat(stat);
+  const exactPath = (extension === "png" ? sharedThumbnailPath : sharedDescriptionPath)(folder, fileName, revision);
+  const exactStat = await regularFileStat(exactPath);
+  if (exactStat) return { imagePath: exactPath, imageStat: exactStat, exact: true };
+
+  const sizeHex = stat.size.toString(16);
+  const fileMicros = Math.round(stat.mtimeMs * 1000);
+  const candidates = (await sharedThumbnailsOf(folder, fileName, names, extension))
+    .filter((picture) => picture.sizeHex === sizeHex)
+    .sort((a, b) => Math.abs(a.timeMicros - fileMicros) - Math.abs(b.timeMicros - fileMicros));
+  for (const candidate of candidates) {
+    const imagePath = path.join(folder, SHARED_THUMBNAILS_DIR, candidate.name);
+    const imageStat = await regularFileStat(imagePath).catch(() => null);
+    if (imageStat) return { imagePath, imageStat, exact: false };
+  }
+  return null;
+}
+
+/**
+ * Removes the pictures of a file that no longer show it: after a save every picture but the new one, after a
+ * delete, a move or a rename all that are left under the old name.
+ *
+ * Removing only the picture of the revision this computer saw is not enough since pictures are also found by
+ * size (see findSharedThumbnail): the one written on another computer has another time in its name, would
+ * stay behind, and could be shown again for later contents that happen to have the same length.
+ */
+async function removeSharedThumbnails(folder: string, fileName: string, keepRevisions: string[] = []) {
+  // The descriptions beside the pictures go by the same rule.
+  for (const extension of ["png", "txt"] as const) {
+    const keep = new Set(keepRevisions.map((revision) => `${fileName}.${revision}.${extension}`));
+    for (const picture of await sharedThumbnailsOf(folder, fileName, undefined, extension)) {
+      if (keep.has(picture.name)) continue;
+      await fs.unlink(path.join(folder, SHARED_THUMBNAILS_DIR, picture.name)).catch(() => undefined);
+    }
+  }
 }
 
 /** Relative on purpose: the app may be served from a sub-directory. */
@@ -196,22 +478,26 @@ function isPng(bytes: Uint8Array) {
     && PNG_SIGNATURE.every((value, index) => bytes[index] === value);
 }
 
-async function sharedProjectRequestBytes(request: Request) {
+async function sharedProjectRequestBytes(request: Request, limit: number) {
   const contentType = request.headers.get("content-type") ?? "";
+  const body = await limitedBody(request, limit, ".lyl file exceeds the shared storage size limit");
   if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
-    return { projectBytes: new Uint8Array(await request.arrayBuffer()), thumbnailBytes: null as Uint8Array | null };
+    return { projectBytes: body, thumbnailBytes: null as Uint8Array | null, description: "" };
   }
 
-  const formData = await request.formData();
+  const formData = await new Response(body, { headers: { "content-type": contentType } }).formData();
   const project = formData.get("project");
   const thumbnail = formData.get("thumbnail");
   if (!(project instanceof Blob)) throw new Error("Shared project upload is missing its project file");
-  if (!(thumbnail instanceof Blob)) throw new Error("Shared project upload is missing its thumbnail");
+  const sent = formData.get("description");
+  const description = typeof sent === "string" ? normalizeDesignDescription(sent) : "";
+  // A design without a picture may still come with its description.
+  if (!(thumbnail instanceof Blob) && !description) throw new Error("Shared project upload is missing its thumbnail");
   const projectBytes = new Uint8Array(await project.arrayBuffer());
-  const thumbnailBytes = new Uint8Array(await thumbnail.arrayBuffer());
-  if (thumbnailBytes.byteLength > MAX_THUMBNAIL_BYTES) throw new Error("Shared project thumbnail exceeds the 5 MB size limit");
-  if (!isPng(thumbnailBytes)) throw new Error("Shared project thumbnail must be a PNG image");
-  return { projectBytes, thumbnailBytes };
+  const thumbnailBytes = thumbnail instanceof Blob ? new Uint8Array(await thumbnail.arrayBuffer()) : null;
+  if (thumbnailBytes && thumbnailBytes.byteLength > MAX_THUMBNAIL_BYTES) throw new RequestFailure("Shared project thumbnail exceeds the 5 MB size limit", 413);
+  if (thumbnailBytes && !isPng(thumbnailBytes)) throw new Error("Shared project thumbnail must be a PNG image");
+  return { projectBytes, thumbnailBytes, description };
 }
 
 function unquoteEtag(value: string | null) {
@@ -232,6 +518,11 @@ async function regularFileStat(filePath: string) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+}
+
+/** Whether anything already occupies `targetPath` on disk, including a directory or a broken symbolic link. */
+async function pathExists(targetPath: string) {
+  return fs.lstat(targetPath).then(() => true, () => false);
 }
 
 /** What is inside a folder, without looking any deeper. */
@@ -259,40 +550,14 @@ async function removeFolderTree(folder: string) {
   await fs.rmdir(folder);
 }
 
-/** A lock older than this is a leftover of a request that died (a crash, a server stopped mid-save), as store.php has it. */
-const STALE_LOCK_MS = 60_000;
-
 async function acquireLock(filePath: string) {
-  const lockPath = `${filePath}.lock`;
-  const open = async () => ({ handle: await fs.open(lockPath, "wx"), lockPath });
-  try {
-    return await open();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
-  // Without this a project whose save was cut off stayed "being changed by someone else" for good.
-  const lockStat = await fs.stat(lockPath).catch(() => null);
-  if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-    await fs.unlink(lockPath).catch(() => undefined);
-    try {
-      return await open();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
-  throw new RequestFailure("This shared project is currently being changed by someone else", 409);
+  const lock = await acquireStoreLock(filePath);
+  if (!lock) throw new RequestFailure("This shared project is currently being changed by someone else", 409);
+  return lock;
 }
 
-type HeldLock = Awaited<ReturnType<typeof acquireLock>>;
-
-/** Lets the locks go, the last taken first. */
-async function releaseLocks(...locks: Array<HeldLock | null>) {
-  for (const lock of locks.reverse()) {
-    if (!lock) continue;
-    await lock.handle.close().catch(() => undefined);
-    await fs.unlink(lock.lockPath).catch(() => undefined);
-  }
-}
+type HeldLock = HeldStoreLock;
+const releaseLocks = releaseStoreLocks;
 
 function disabledResponse() {
   return NextResponse.json(
@@ -302,13 +567,28 @@ function disabledResponse() {
 }
 
 async function handleGET(request: Request) {
+  // The origins allowed to use the embedding messages `open` and `saved` (docs/EMBEDDING.md, Discussion #2536). Asked
+  // by a framed editor only; answered whether or not the folder is set up, as store.php does.
+  if (new URL(request.url).searchParams.get("embedHost") === "1") {
+    return NextResponse.json(
+      { embedHostOrigins: parseHostOrigins(process.env[EMBED_HOST_ORIGINS_ENV] ?? "") },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  }
   const root = await sharedProjectsDirectory(request);
   if (!root) return disabledResponse();
   try {
     await ensureSharedRoot(root);
     const requestUrl = new URL(request.url);
-    const folder = await resolveFolder(root, requestUrl.searchParams.get("path"));
-    const folderPath = folderKey(root, folder);
+    // A teacher's path that starts with ".users" reads in the students' folder, and only there (Discussion #2536).
+    const teacher = isTeacher(request);
+    const studentsRest = teacher ? studentsPathRest(requestUrl.searchParams.get("path")) : null;
+    const studentsRoot = path.join((await sharedProjectsDirectory()) ?? root, STUDENTS_FOLDER);
+    const readRoot = studentsRest === null ? root : studentsRoot;
+    const folder = await resolveFolder(readRoot, studentsRest ?? requestUrl.searchParams.get("path"));
+    const folderPath = studentsRest === null
+      ? folderKey(root, folder)
+      : [STUDENTS_FOLDER, folderKey(studentsRoot, folder)].filter(Boolean).join("/");
     // Eine Suche geht ueber den ganzen Speicher, nicht ueber einen Ordner -
     // `path` spielt dabei keine Rolle.
     const searchTerm = requestUrl.searchParams.get("search")?.trim();
@@ -329,13 +609,15 @@ async function handleGET(request: Request) {
         if (requestedRevision && requestedRevision !== revision) {
           return new NextResponse("Shared project thumbnail revision is stale", { status: 404 });
         }
-        const imagePath = sharedThumbnailPath(folder, fileName, revision);
-        const imageStat = await regularFileStat(imagePath);
-        if (!imageStat) return new NextResponse("Shared project thumbnail was not found", { status: 404 });
+        const found = await findSharedThumbnail(folder, fileName, stat);
+        if (!found) return new NextResponse("Shared project thumbnail was not found", { status: 404 });
+        const { imagePath, imageStat } = found;
         const imageStream = Readable.toWeb(createReadStream(imagePath));
         return new Response(imageStream as BodyInit, {
           headers: {
-            "Cache-Control": "public, max-age=31536000, immutable",
+            // A picture found by size only (#1874) may be replaced by the exact one once the sync program has
+            // brought it, under the same address - so the browser must not keep that one for a year.
+            "Cache-Control": found.exact ? "public, max-age=31536000, immutable" : "no-store",
             "Content-Length": String(imageStat.size),
             "Content-Type": "image/png",
             ETag: `"${revision}"`,
@@ -355,32 +637,39 @@ async function handleGET(request: Request) {
     }
 
     const entries = await fs.readdir(folder, { withFileTypes: true });
+    const thumbnailNames: SharedThumbnailNames = new Map();
     const projects = await Promise.all(entries
-      .filter((entry) => entry.isFile() && /\.(lyl|skf)$/i.test(entry.name))
+      // A name with a dot in front is hidden, a design as much as a folder: store.php lists neither.
+      .filter((entry) => entry.isFile() && !entry.name.startsWith(".") && /\.(lyl|skf)$/i.test(entry.name))
       .map(async (entry) => {
         const stat = await regularFileStat(path.join(folder, entry.name));
         if (!stat) return null;
-        const revision = revisionForStat(stat);
-        const thumbnailStat = await regularFileStat(sharedThumbnailPath(folder, entry.name, revision));
-        return projectRecord(entry.name, stat, Boolean(thumbnailStat), folderPath);
+        const thumbnail = await findSharedThumbnail(folder, entry.name, stat, thumbnailNames);
+        return withDescription(projectRecord(entry.name, stat, Boolean(thumbnail), folderPath), await readSharedDescription(folder, entry.name, stat, thumbnailNames));
       }));
     const folders = await Promise.all(entries
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
       .map(async (entry) => ({ name: entry.name, ...(await folderContentsCount(path.join(folder, entry.name))) })));
+    const store = await storeDesigns(root);
+    // At the top of a teacher's own folder, the students' folder comes first.
+    const studentsFolder = teacher && folderPath === "" ? [{ name: STUDENTS_FOLDER, ...(await folderContentsCount(studentsRoot)) }] : [];
     return NextResponse.json(
       {
         enabled: true,
         path: folderPath,
+        ...(teacher ? { teacher: true } : {}),
+        ...(studentsRest === null ? {} : { readOnly: true }),
         // Every design in the store, not only this folder's: the number on the start page's tab.
-        total: (await storeDesigns(root)).designs.length,
-        folders: folders.sort((a, b) => a.name.localeCompare(b.name)),
-        projects: projects.filter((entry): entry is SharedProjectFile => Boolean(entry)).sort((a, b) => b.updatedAt - a.updatedAt),
+        total: store.designs.length,
+        folders: [...studentsFolder, ...folders.sort((a, b) => sharedNameOrder(a.name, b.name))],
+        allFolders: store.allFolders,
+        projects: projects.filter((entry): entry is SharedProjectFile => Boolean(entry)).sort(sharedProjectOrder),
       },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     if (error instanceof RequestFailure) return failureResponse(error, "");
-    return NextResponse.json({ enabled: true, projects: [], error: error instanceof Error ? error.message : "Could not read shared projects" }, { status: 500 });
+    return NextResponse.json({ enabled: true, projects: [], error: shownErrorText(error, "Could not read shared projects") }, { status: 500 });
   }
 }
 
@@ -402,6 +691,7 @@ async function searchStore(root: string, term: string) {
   const folders: Array<{ name: string; path: string; projects: number; folders: number }> = [];
   let truncated = false;
   let visited = 0;
+  const thumbnailNames: SharedThumbnailNames = new Map();
 
   const walk = async (folder: string, depth: number): Promise<void> => {
     if (depth > SEARCH_DEPTH_LIMIT || visited >= SEARCH_FOLDER_LIMIT) {
@@ -427,12 +717,13 @@ async function searchStore(root: string, term: string) {
       }
       if (!entry.isFile() || !/\.(lyl|skf)$/i.test(entry.name)) continue;
       const name = entry.name.replace(/\.(lyl|skf)$/i, "");
-      if (!name.toLowerCase().includes(needle)) continue;
       const stat = await regularFileStat(full);
       if (!stat) continue;
-      const revision = revisionForStat(stat);
-      const thumbnail = await regularFileStat(sharedThumbnailPath(folder, entry.name, revision));
-      projects.push(projectRecord(entry.name, stat, Boolean(thumbnail), folderPath));
+      // The description counts like the name, so words written into it work as tags (Discussion #2278).
+      const description = await readSharedDescription(folder, entry.name, stat, thumbnailNames);
+      if (!name.toLowerCase().includes(needle) && !description.toLowerCase().includes(needle)) continue;
+      const thumbnail = await findSharedThumbnail(folder, entry.name, stat, thumbnailNames);
+      projects.push(withDescription(projectRecord(entry.name, stat, Boolean(thumbnail), folderPath), description));
     }
   };
 
@@ -442,8 +733,8 @@ async function searchStore(root: string, term: string) {
       enabled: true,
       search: term,
       truncated,
-      folders: folders.sort((a, b) => a.name.localeCompare(b.name)),
-      projects: projects.sort((a, b) => b.updatedAt - a.updatedAt),
+      folders: folders.sort((a, b) => sharedNameOrder(a.name, b.name)),
+      projects: projects.sort(sharedProjectOrder),
     },
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -457,6 +748,7 @@ async function searchStore(root: string, term: string) {
 async function storeDesigns(root: string) {
   const designs: Array<{ folder: string; fileName: string }> = [];
   const emptyFolders: string[] = [];
+  const allFolders: string[] = [];
   let truncated = false;
   let visited = 0;
   const walk = async (folder: string, depth: number): Promise<void> => {
@@ -466,25 +758,33 @@ async function storeDesigns(root: string) {
     }
     visited += 1;
     const entries = (await fs.readdir(folder, { withFileTypes: true }).catch(() => [])).filter((entry) => !entry.name.startsWith("."));
-    if (depth > 0 && entries.length === 0) emptyFolders.push(folderKey(root, folder));
+    if (depth > 0) {
+      const key = folderKey(root, folder);
+      allFolders.push(key);
+      if (entries.length === 0) emptyFolders.push(key);
+    }
+    const subfolders = entries
+      .filter((entry) => entry.isDirectory() && !(depth === 0 && entry.name === CUSTOM_SHAPES_FOLDER))
+      .sort((a, b) => sharedNameOrder(a.name, b.name));
     for (const entry of entries) {
-      // The custom shapes keep their own folder in the store; they are shapes, not designs.
-      if (entry.isDirectory() && depth === 0 && entry.name === CUSTOM_SHAPES_FOLDER) continue;
-      if (entry.isDirectory()) await walk(path.join(folder, entry.name), depth + 1);
-      else if (entry.isFile() && /\.(lyl|skf)$/i.test(entry.name)) designs.push({ folder, fileName: entry.name });
+      if (entry.isFile() && /\.(lyl|skf)$/i.test(entry.name)) designs.push({ folder, fileName: entry.name });
+    }
+    for (const entry of subfolders) {
+      await walk(path.join(folder, entry.name), depth + 1);
     }
   };
   await walk(root, 0);
-  return { designs, emptyFolders, truncated };
+  return { designs, emptyFolders, allFolders, truncated };
 }
 
 /** Every design with the folder it is in, and the folders with nothing in them, for "Download all". */
 async function allDesigns(root: string) {
   const { designs, emptyFolders, truncated } = await storeDesigns(root);
+  const thumbnailNames: SharedThumbnailNames = new Map();
   const projects = await Promise.all(designs.map(async ({ folder, fileName }) => {
     const stat = await regularFileStat(path.join(folder, fileName));
     if (!stat) return null;
-    const thumbnail = await regularFileStat(sharedThumbnailPath(folder, fileName, revisionForStat(stat)));
+    const thumbnail = await findSharedThumbnail(folder, fileName, stat, thumbnailNames);
     return projectRecord(fileName, stat, Boolean(thumbnail), folderKey(root, folder));
   }));
   return NextResponse.json(
@@ -498,10 +798,10 @@ async function createFolder(root: string, folder: string, name: string) {
   const wanted = name.trim();
   if (storeFolderNameProblem(wanted, []) !== null) throw new RequestFailure("That folder name is not allowed", 400);
   const target = path.join(folder, wanted);
-  if (await fs.stat(target).then(() => true, () => false)) {
+  if (await pathExists(target)) {
     throw new RequestFailure("A folder of that name is already there", 409);
   }
-  await fs.mkdir(target);
+  await fs.mkdir(target).catch(diskFailure(new RequestFailure("The folder could not be created", 500)));
   return NextResponse.json({ created: true, path: folderKey(root, target) }, { status: 201, headers: { "Cache-Control": "no-store" } });
 }
 
@@ -523,14 +823,50 @@ async function renameFolder(root: string, folder: string, name: string) {
   if (wanted === current) throw new RequestFailure("That folder is already called that", 409);
   const target = path.join(path.dirname(folder), wanted);
   // A file system that ignores case reports the folder itself as being in the
-  // way when only the spelling of the name changes. That one is allowed.
+  // way when only the spelling of the name changes. That one is allowed. One
+  // that minds case may hold a second folder of exactly that name, which
+  // rename() would replace if it is empty - so the parent's own listing decides.
   const sameFolderInOtherCase = wanted.toLowerCase() === current.toLowerCase();
-  if (!sameFolderInOtherCase && await fs.stat(target).then(() => true, () => false)) {
+  if (sameFolderInOtherCase) {
+    if ((await fs.readdir(path.dirname(folder))).includes(wanted)) {
+      throw new RequestFailure("A folder of that name is already there", 409);
+    }
+  } else if (await pathExists(target)) {
     throw new RequestFailure("A folder of that name is already there", 409);
   }
-  await fs.rename(folder, target);
+  await fs.rename(folder, target).catch(diskFailure(new RequestFailure("The folder could not be renamed", 500)));
   return NextResponse.json(
     { renamed: true, from: folderKey(root, folder), path: folderKey(root, target) },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+/**
+ * Moving a folder into another folder (Discussion #2641). Designs, pictures
+ * and descriptions live inside the directory and travel with it.
+ */
+async function moveFolder(root: string, folder: string, requestedTarget: string) {
+  if (folder === root) throw new RequestFailure("The store folder itself cannot be moved", 400);
+  if (isCustomShapesFolder(root, folder)) throw new RequestFailure("The custom shapes folder cannot be moved", 400);
+  const target = await resolveFolder(root, requestedTarget);
+  if (target === folder || target.startsWith(folder + path.sep)) {
+    throw new RequestFailure("A folder cannot be moved into itself", 400);
+  }
+  if (path.dirname(folder) === target) {
+    throw new RequestFailure("That folder is already in this folder", 409);
+  }
+  const name = path.basename(folder);
+  const destination = path.join(target, name);
+  const existing = await fs.readdir(target).catch(diskFailure(new RequestFailure("The folder could not be moved", 500)));
+  if (
+    existing.some((entry) => entry.toLowerCase() === name.toLowerCase())
+    || await pathExists(destination)
+  ) {
+    throw new RequestFailure("A folder of that name is already there", 409);
+  }
+  await fs.rename(folder, destination).catch(diskFailure(new RequestFailure("The folder could not be moved", 500)));
+  return NextResponse.json(
+    { moved: true, from: folderKey(root, folder), path: folderKey(root, destination) },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
@@ -571,20 +907,26 @@ async function moveProject(root: string, folder: string, requestedTarget: string
     // The target name is locked too, as store.php and copying do: a save under that name in the target folder
     // could otherwise land between the question below and the rename, and be overwritten by it.
     targetLock = await acquireLock(targetPath);
-    if (await fs.stat(targetPath).then(() => true, () => false)) {
+    if (await pathExists(targetPath)) {
       throw new RequestFailure("A project of that name is already in that folder", 409);
     }
-    await fs.rename(filePath, targetPath);
+    await fs.rename(filePath, targetPath).catch(diskFailure(new RequestFailure("The project could not be moved", 500)));
 
-    const movedStat = await fs.stat(targetPath);
+    const movedStat = await fs.stat(targetPath).catch(diskFailure(new RequestFailure("The project vanished right after it was moved", 500)));
     const movedRevision = revisionForStat(movedStat);
-    const thumbnail = sharedThumbnailPath(folder, fileName, currentRevision);
+    // What a design of this name left in the target folder, deleted outside the app, is not this one's
+    // (clear before moving the source picture and description, or a stale .txt at the same revision would stay).
+    await removeSharedThumbnails(target, fileName);
+    const thumbnail = await findSharedThumbnail(folder, fileName, currentStat);
     let hasThumbnail = false;
-    if (await regularFileStat(thumbnail)) {
-      await fs.mkdir(path.join(target, SHARED_THUMBNAILS_DIR), { recursive: true });
-      hasThumbnail = await fs.rename(thumbnail, sharedThumbnailPath(target, fileName, movedRevision)).then(() => true, () => false);
+    if (thumbnail) {
+      // A picture that cannot follow is left out; the design is moved all the same, as in store.php.
+      await fs.mkdir(path.join(target, SHARED_THUMBNAILS_DIR), { recursive: true }).catch(() => undefined);
+      hasThumbnail = await fs.rename(thumbnail.imagePath, sharedThumbnailPath(target, fileName, movedRevision)).then(() => true, () => false);
     }
-    const record = projectRecord(fileName, movedStat, hasThumbnail, folderKey(root, target));
+    const description = await carrySharedDescription({ folder, fileName, stat: currentStat }, { folder: target, fileName, revision: movedRevision });
+    await removeSharedThumbnails(folder, fileName);
+    const record = withDescription(projectRecord(fileName, movedStat, hasThumbnail, folderKey(root, target)), description);
     return NextResponse.json(
       { project: record, movedFrom: folderKey(root, folder) },
       { headers: { "Cache-Control": "no-store", ETag: `"${record.revision}"` } },
@@ -623,20 +965,39 @@ async function renameProjectFile(root: string, folder: string, requestedName: st
     if (expectedRevision !== currentRevision) {
       throw new RequestFailure("The shared project changed after you loaded it. Refresh the shared projects list and try again.", 409, { currentRevision });
     }
-    newLock = await acquireLock(newPath);
-    if (await fs.stat(newPath).then(() => true, () => false)) {
-      throw new RequestFailure("A project of that name is already in this folder", 409);
+    // Only the spelling changes ("box" to "Box"): a file system that ignores case finds the file itself under the
+    // new name, and its lock under the new name's lock, and answered "being changed by someone else" every time.
+    // One that minds case may hold a second file of exactly that name, which rename() would overwrite without a
+    // word - so the folder's own listing decides, not the question whether the name is found.
+    let sameFile = false;
+    if (newFileName.toLowerCase() === fileName.toLowerCase()) {
+      if ((await fs.readdir(folder)).includes(newFileName)) {
+        throw new RequestFailure("A project of that name is already in this folder", 409);
+      }
+      // Not listed, yet found: the name is this very file, and the lock held on it covers it.
+      sameFile = await fs.stat(newPath).then(() => true, () => false);
     }
-    await fs.rename(filePath, newPath);
+    if (!sameFile) {
+      newLock = await acquireLock(newPath);
+      if (await pathExists(newPath)) {
+        throw new RequestFailure("A project of that name is already in this folder", 409);
+      }
+    }
+    await fs.rename(filePath, newPath).catch(diskFailure(new RequestFailure("The project could not be renamed", 500)));
 
-    const renamedStat = await fs.stat(newPath);
+    const renamedStat = await fs.stat(newPath).catch(diskFailure(new RequestFailure("The project vanished right after it was renamed", 500)));
     const renamedRevision = revisionForStat(renamedStat);
-    const thumbnail = sharedThumbnailPath(folder, fileName, currentRevision);
+    // What a design of the new name left here, deleted outside the app, is not this one's: pictures are also found by
+    // size, so an old one could show for it (as moving does, Antigravity round 34).
+    if (!sameFile) await removeSharedThumbnails(folder, newFileName);
+    const thumbnail = await findSharedThumbnail(folder, fileName, currentStat);
     let hasThumbnail = false;
-    if (await regularFileStat(thumbnail)) {
-      hasThumbnail = await fs.rename(thumbnail, sharedThumbnailPath(folder, newFileName, renamedRevision)).then(() => true, () => false);
+    if (thumbnail) {
+      hasThumbnail = await fs.rename(thumbnail.imagePath, sharedThumbnailPath(folder, newFileName, renamedRevision)).then(() => true, () => false);
     }
-    const record = projectRecord(newFileName, renamedStat, hasThumbnail, folderKey(root, folder));
+    const description = await carrySharedDescription({ folder, fileName, stat: currentStat }, { folder, fileName: newFileName, revision: renamedRevision });
+    await removeSharedThumbnails(folder, fileName);
+    const record = withDescription(projectRecord(newFileName, renamedStat, hasThumbnail, folderKey(root, folder)), description);
     return NextResponse.json(
       { project: record, renamedFrom: fileName },
       { headers: { "Cache-Control": "no-store", ETag: `"${record.revision}"` } },
@@ -681,25 +1042,46 @@ async function copyProject(root: string, folder: string, requestedName: string, 
     }
 
     const copyPath = path.join(folder, copyFileName);
-    copyLock = await acquireLock(copyPath);
-    // COPYFILE_EXCL rather than asking first: between a question and a write
-    // somebody else could take the name.
-    await fs.copyFile(filePath, copyPath, fsConstants.COPYFILE_EXCL).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new RequestFailure("A project of that name is already in that folder", 409);
-      }
-      throw error;
-    });
-
-    const copyStat = await fs.stat(copyPath);
-    const copyRevision = revisionForStat(copyStat);
-    const thumbnail = sharedThumbnailPath(folder, fileName, currentRevision);
-    let hasThumbnail = false;
-    if (await regularFileStat(thumbnail)) {
-      await fs.mkdir(path.join(folder, SHARED_THUMBNAILS_DIR), { recursive: true });
-      hasThumbnail = await fs.copyFile(thumbnail, sharedThumbnailPath(folder, copyFileName, copyRevision)).then(() => true, () => false);
+    // Only the spelling differs ("box" to "Box"): a file system that ignores case finds the original under the copy's
+    // name, and its lock under the copy's lock, and answered "being changed by someone else" (Antigravity round 37).
+    // There the name is taken by the original itself; one that minds case goes on as for any other name.
+    if (copyFileName.toLowerCase() === fileName.toLowerCase() && await pathExists(copyPath)) {
+      throw new RequestFailure("A project of that name is already in that folder", 409);
     }
-    const record = projectRecord(copyFileName, copyStat, hasThumbnail, folderKey(root, folder));
+    copyLock = await acquireLock(copyPath);
+    if (await pathExists(copyPath)) {
+      throw new RequestFailure("A project of that name is already in that folder", 409);
+    }
+    // Copied beside it under a hidden name and put in place in one step, as an upload is: a list read while a large
+    // design is being copied does not show half of it. The name is held by the lock; a file of that name made from
+    // outside meanwhile is still not overwritten (link fails on it, where rename would replace it).
+    const copyTemporary = path.join(folder, `.${copyFileName}.${randomUUID()}.tmp`);
+    try {
+      await fs.copyFile(filePath, copyTemporary, fsConstants.COPYFILE_EXCL);
+      await fs.link(copyTemporary, copyPath).catch(async (error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new RequestFailure("A project of that name is already in that folder", 409);
+        }
+        // A file system without hard links: the lock keeps the name.
+        await fs.rename(copyTemporary, copyPath);
+      });
+    } catch (error) {
+      diskFailure(new RequestFailure("The project could not be duplicated", 500))(error);
+    } finally {
+      await fs.unlink(copyTemporary).catch(() => undefined);
+    }
+
+    const copyStat = await fs.stat(copyPath).catch(diskFailure(new RequestFailure("The copy vanished right after it was written", 500)));
+    const copyRevision = revisionForStat(copyStat);
+    // What a design of this name left here, deleted outside the app, is not the copy's (as moving does).
+    await removeSharedThumbnails(folder, copyFileName);
+    const thumbnail = await findSharedThumbnail(folder, fileName, currentStat);
+    let hasThumbnail = false;
+    if (thumbnail) {
+      hasThumbnail = await fs.copyFile(thumbnail.imagePath, sharedThumbnailPath(folder, copyFileName, copyRevision)).then(() => true, () => false);
+    }
+    const description = await carrySharedDescription({ folder, fileName, stat: currentStat }, { folder, fileName: copyFileName, revision: copyRevision }, true);
+    const record = withDescription(projectRecord(copyFileName, copyStat, hasThumbnail, folderKey(root, folder)), description);
     return NextResponse.json(
       { project: record, copiedFrom: fileName },
       { status: 201, headers: { "Cache-Control": "no-store", ETag: `"${record.revision}"` } },
@@ -721,7 +1103,7 @@ async function deleteFolder(root: string, folder: string, recursive: boolean) {
   if (!recursive && (counts.projects > 0 || counts.folders > 0 || counts.files > 0)) {
     throw new RequestFailure("That folder is not empty", 409, counts);
   }
-  await removeFolderTree(folder);
+  await removeFolderTree(folder).catch(diskFailure(new RequestFailure("The folder could not be removed", 500)));
   return NextResponse.json({ deleted: true, path: folderKey(root, folder), ...counts }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -733,9 +1115,8 @@ function exportFileName(requestedName: string) {
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
     .replace(/\s+/g, " ")
     .replace(/^[.\s]+/, "")
-    .trim()
-    .slice(0, 115) || "Untitled export";
-  return `${stem}.${extension}`;
+    .trim();
+  return `${firstCharacters(stem, 115) || "Untitled export"}.${extension}`;
 }
 
 /**
@@ -774,6 +1155,17 @@ function svgIsPlainDrawing(svg: string) {
   return tags.every((tag) => allowed.has(tag)) && tags.includes("svg");
 }
 
+/** Writes a file that must not be there yet, and waits until it is on the disk. */
+async function writeNewFile(filePath: string, bytes: Uint8Array) {
+  const handle = await fs.open(filePath, "wx");
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * An export file - STL, 3MF, OBJ, STEP, SVG, DXF, PNG or PDF - written into a folder of the store (#779), so a
  * slicer that shares the folder can open it. It is no project: the list does not show it. A file of that
@@ -782,14 +1174,14 @@ function svgIsPlainDrawing(svg: string) {
 async function saveExportFile(root: string, folder: string, requestedName: string, request: Request) {
   const fileName = exportFileName(requestedName);
   if (!fileName) throw new RequestFailure("That file type cannot be saved on the server", 400);
-  const declaredLength = Number(request.headers.get("content-length") ?? 0);
-  if (Number.isFinite(declaredLength) && declaredLength > LYL_LIMITS.archiveBytes) {
-    throw new RequestFailure("The file exceeds the shared storage size limit", 413);
-  }
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength === 0) throw new RequestFailure("The file was empty", 400);
-  if (bytes.byteLength > LYL_LIMITS.archiveBytes) throw new RequestFailure("The file exceeds the shared storage size limit", 413);
   const extension = path.extname(fileName).slice(1).toLowerCase();
+  // An SVG is checked as one string, tag by tag: at the size a mesh may have it would not fit a string at all.
+  const limit = extension === "svg" ? MAX_SVG_EXPORT_BYTES : LYL_LIMITS.archiveBytes;
+  const tooLarge = extension === "svg" ? "The SVG exceeds the 32 MB size limit for drawings" : "The file exceeds the shared storage size limit";
+  const declaredLength = Number(request.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > limit) throw new RequestFailure(tooLarge, 413);
+  const bytes = await limitedBody(request, limit, tooLarge);
+  if (bytes.byteLength === 0) throw new RequestFailure("The file was empty", 400);
   if (!exportBytesAcceptable(extension, bytes)) {
     throw new RequestFailure(`That is not a ${extension.toUpperCase()} file layerling would write`, 400);
   }
@@ -799,26 +1191,22 @@ async function saveExportFile(root: string, folder: string, requestedName: strin
   const lock = await acquireLock(filePath);
   try {
     const currentStat = await regularFileStat(filePath);
+    if (!currentStat && await pathExists(filePath)) {
+      throw new RequestFailure(`${fileName} is already in that folder`, 409);
+    }
     if (currentStat && new URL(request.url).searchParams.get("overwrite") !== "1") {
       throw new RequestFailure(`${fileName} is already in that folder`, 409, { exists: true, fileName });
     }
-    const handle = await fs.open(temporaryPath, "wx");
-    try {
-      await handle.writeFile(bytes);
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await fs.rename(temporaryPath, filePath);
-    const savedStat = await fs.stat(filePath);
+    await writeNewFile(temporaryPath, bytes).catch(diskFailure(new RequestFailure("The store folder is not writable by the web server", 500)));
+    await fs.rename(temporaryPath, filePath).catch(diskFailure(new RequestFailure("The finished file could not be moved into place", 500)));
+    const savedStat = await fs.stat(filePath).catch(() => null);
     return NextResponse.json(
-      { file: { fileName, path: folderKey(root, folder), size: savedStat.size } },
+      { file: { fileName, path: folderKey(root, folder), size: savedStat ? savedStat.size : bytes.byteLength } },
       { status: currentStat ? 200 : 201, headers: { "Cache-Control": "no-store" } },
     );
   } finally {
     await fs.unlink(temporaryPath).catch(() => undefined);
-    await lock.handle.close().catch(() => undefined);
-    await fs.unlink(lock.lockPath).catch(() => undefined);
+    await releaseLocks(lock);
   }
 }
 
@@ -858,7 +1246,7 @@ async function saveSettings(root: string, requested: string, request: Request) {
   const filePath = settingsPath(root, requested);
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
   if (Number.isFinite(declaredLength) && declaredLength > MAX_SETTINGS_BYTES) throw new RequestFailure("The settings are too large", 413);
-  const text = await request.text();
+  const text = new TextDecoder().decode(await limitedBody(request, MAX_SETTINGS_BYTES, "The settings are too large"));
   if (text.length > MAX_SETTINGS_BYTES) throw new RequestFailure("The settings are too large", 413);
   let parsed: unknown;
   try {
@@ -868,11 +1256,11 @@ async function saveSettings(root: string, requested: string, request: Request) {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new RequestFailure("The settings are not JSON", 400);
   const folder = path.dirname(filePath);
-  await fs.mkdir(folder, { recursive: true });
+  await fs.mkdir(folder, { recursive: true }).catch(diskFailure(new RequestFailure("The store folder is not writable by the web server", 500)));
   const temporaryPath = path.join(folder, `.${requested}.${randomUUID()}.tmp`);
   try {
-    await fs.writeFile(temporaryPath, JSON.stringify(parsed), { flag: "wx" });
-    await fs.rename(temporaryPath, filePath);
+    await fs.writeFile(temporaryPath, JSON.stringify(parsed), { flag: "wx" }).catch(diskFailure(new RequestFailure("The store folder is not writable by the web server", 500)));
+    await fs.rename(temporaryPath, filePath).catch(diskFailure(new RequestFailure("The settings could not be moved into place", 500)));
   } finally {
     await fs.unlink(temporaryPath).catch(() => undefined);
   }
@@ -884,11 +1272,11 @@ async function handleDELETE(request: Request) {
   if (!root) return NextResponse.json({ error: "Shared project storage is disabled" }, { status: 404 });
   if (!sameOriginRequest(request)) return NextResponse.json({ error: "Shared projects only accept same-origin deletes" }, { status: 403 });
 
-  let lockHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
-  let lockPath = "";
+  let lock: HeldLock | null = null;
   try {
     await ensureSharedRoot(root);
     const requestUrl = new URL(request.url);
+    refuseWritesToStudents(request, requestUrl);
     const folder = await resolveFolder(root, requestUrl.searchParams.get("path"));
     if (requestUrl.searchParams.get("deleteFolder") === "1") {
       return await deleteFolder(root, folder, requestUrl.searchParams.get("recursive") === "1");
@@ -900,9 +1288,7 @@ async function handleDELETE(request: Request) {
     if (fileName !== requestedFile) return NextResponse.json({ error: "Invalid shared project name" }, { status: 400 });
 
     const filePath = path.join(folder, fileName);
-    const lock = await acquireLock(filePath);
-    lockHandle = lock.handle;
-    lockPath = lock.lockPath;
+    lock = await acquireLock(filePath);
 
     const currentStat = await regularFileStat(filePath);
     if (!currentStat) return NextResponse.json({ error: "Shared project was not found" }, { status: 404 });
@@ -922,11 +1308,10 @@ async function handleDELETE(request: Request) {
       );
     }
 
-    const thumbnailPath = sharedThumbnailPath(folder, fileName, currentRevision);
-    await fs.unlink(filePath);
-    await fs.unlink(thumbnailPath).catch((error) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    });
+    await fs.unlink(filePath).catch(diskFailure(new RequestFailure("The project could not be removed", 500)));
+    // Its pictures and description go too, also one written on another computer under that computer's time
+    // (#1874). One that cannot be removed does not make the delete fail: the design is gone, as in store.php.
+    await removeSharedThumbnails(folder, fileName);
     return NextResponse.json(
       { deleted: true, fileName },
       { headers: { "Cache-Control": "no-store" } },
@@ -934,8 +1319,7 @@ async function handleDELETE(request: Request) {
   } catch (error) {
     return failureResponse(error, "Could not delete shared project");
   } finally {
-    if (lockHandle) await lockHandle.close().catch(() => undefined);
-    if (lockPath) await fs.unlink(lockPath).catch(() => undefined);
+    await releaseLocks(lock);
   }
 }
 
@@ -944,13 +1328,14 @@ async function handlePOST(request: Request) {
   if (!root) return NextResponse.json({ error: "Shared project storage is disabled" }, { status: 404 });
   if (!sameOriginRequest(request)) return NextResponse.json({ error: "Shared projects only accept same-origin saves" }, { status: 403 });
 
-  let lockHandle: Awaited<ReturnType<typeof fs.open>> | null = null;
-  let lockPath = "";
+  let lock: HeldLock | null = null;
+  let legacyLock: HeldLock | null = null;
   let temporaryPath = "";
   let temporaryThumbnailPath = "";
   try {
     await ensureSharedRoot(root);
     const requestUrl = new URL(request.url);
+    refuseWritesToStudents(request, requestUrl);
     const folder = await resolveFolder(root, requestUrl.searchParams.get("path"));
     const folderPath = folderKey(root, folder);
 
@@ -961,6 +1346,8 @@ async function handlePOST(request: Request) {
     if (newFolder) return await createFolder(root, folder, newFolder);
     const renameTo = requestUrl.searchParams.get("renameTo");
     if (renameTo) return await renameFolder(root, folder, renameTo);
+    const moveFolderTo = requestUrl.searchParams.get("moveFolderTo");
+    if (moveFolderTo !== null) return await moveFolder(root, folder, moveFolderTo);
     const moveTo = requestUrl.searchParams.get("moveTo");
     if (moveTo !== null) return await moveProject(root, folder, moveTo, request);
     const copyTo = requestUrl.searchParams.get("copyTo");
@@ -979,77 +1366,142 @@ async function handlePOST(request: Request) {
       return NextResponse.json({ error: ".lyl file exceeds the shared storage size limit" }, { status: 413 });
     }
 
-    const { projectBytes: bytes, thumbnailBytes } = await sharedProjectRequestBytes(request);
+    const { projectBytes: bytes, thumbnailBytes, description } = await sharedProjectRequestBytes(request, requestLimit);
     if (bytes.byteLength > LYL_LIMITS.archiveBytes) return NextResponse.json({ error: ".lyl file exceeds the shared storage size limit" }, { status: 413 });
-    const summary = await inspectLylProjectPackage(bytes);
-    const fileName = safeProjectFileName(requestUrl.searchParams.get("fileName") ?? summary.projectName);
+    const summary = await inspectLylProjectPackage(bytes, { bounded: true });
+    const requestedFileName = requestUrl.searchParams.get("fileName") ?? summary.projectName;
+    const fileName = safeProjectFileName(requestedFileName);
     const filePath = path.join(folder, fileName);
     temporaryPath = path.join(folder, `.${fileName}.${randomUUID()}.tmp`);
 
-    const lock = await acquireLock(filePath);
-    lockHandle = lock.handle;
-    lockPath = lock.lockPath;
+    lock = await acquireLock(filePath);
 
     const currentStat = await regularFileStat(filePath);
+    const currentOccupied = !currentStat && await pathExists(filePath);
     const currentRevision = currentStat ? revisionForStat(currentStat) : null;
     const expectedRevision = unquoteEtag(request.headers.get("if-match"));
     const createOnly = request.headers.get("if-none-match") === "*";
-    if (currentStat && (createOnly || !expectedRevision || expectedRevision !== currentRevision)) {
-      return NextResponse.json(
-        { error: "The shared project changed after you opened it. Reload it or save under a different name.", currentRevision },
-        { status: 409 },
-      );
+    // A project saved before the rename is an .skf, and saving writes .lyl: saving it back replaces the .skf by an
+    // .lyl of the same name. Its revision is the .skf's, so that is the file the If-Match is checked against; before,
+    // the .lyl was looked for, not found, and every save of such a project was refused as gone (Antigravity round 32).
+    // The same for a design whose name holds a wide space from before those counted as spaces (as in store.php).
+    const nameOnDisk = existingProjectFileName(requestedFileName);
+    const savedBefore = /\.skf$/i.test(requestedFileName.trim())
+      || (nameOnDisk === requestedFileName && nameOnDisk !== fileName);
+    // "Box.LYL" is saved back as "Box.lyl". A file system that ignores case finds the same file under both names: then
+    // it is written over like any other, with one lock, and nothing is removed afterwards - that would be the design
+    // just saved. Only a folder that lists both names holds two files.
+    let otherSpelling = false;
+    if (currentStat && nameOnDisk === requestedFileName && nameOnDisk !== fileName && nameOnDisk.toLowerCase() === fileName.toLowerCase()) {
+      const listed = await fs.readdir(folder);
+      otherSpelling = !(listed.includes(nameOnDisk) && listed.includes(fileName));
     }
-    if (!currentStat && expectedRevision) {
-      return NextResponse.json({ error: "The shared project no longer exists. Save it under a different name." }, { status: 409 });
+    const legacyFileName = expectedRevision && savedBefore && !otherSpelling ? nameOnDisk : "";
+    const legacyPath = legacyFileName ? path.join(folder, legacyFileName) : "";
+    if (legacyPath) legacyLock = await acquireLock(legacyPath);
+    const legacyStat = legacyPath ? await regularFileStat(legacyPath) : null;
+    if (legacyStat) {
+      const legacyRevision = revisionForStat(legacyStat);
+      if (expectedRevision !== legacyRevision) {
+        return NextResponse.json(
+          { error: "The shared project changed after you opened it. Reload it or save under a different name.", currentRevision: legacyRevision },
+          { status: 409 },
+        );
+      }
+      // An .lyl of that name beside it (or a directory or symbolic link occupying that path) must not be written over.
+      if (currentStat || currentOccupied) {
+        return NextResponse.json({ error: "A project of that name is already in this folder. Save it under a different name." }, { status: 409 });
+      }
+    } else {
+      if (currentOccupied) {
+        return NextResponse.json({ error: "A project of that name is already in this folder. Save it under a different name." }, { status: 409 });
+      }
+      if (currentStat && (createOnly || !expectedRevision || expectedRevision !== currentRevision)) {
+        return NextResponse.json(
+          { error: "The shared project changed after you opened it. Reload it or save under a different name.", currentRevision },
+          { status: 409 },
+        );
+      }
+      if (!currentStat && expectedRevision) {
+        return NextResponse.json({ error: "The shared project no longer exists. Save it under a different name." }, { status: 409 });
+      }
     }
 
-    const temporaryHandle = await fs.open(temporaryPath, "wx");
-    try {
-      await temporaryHandle.writeFile(bytes);
-      await temporaryHandle.sync();
-    } finally {
-      await temporaryHandle.close();
-    }
-    const pendingStat = await fs.stat(temporaryPath);
+    await writeNewFile(temporaryPath, bytes).catch(diskFailure(new RequestFailure("The store folder is not writable by the web server", 500)));
+    const pendingStat = await fs.stat(temporaryPath).catch(diskFailure(new RequestFailure("The store folder is not writable by the web server", 500)));
     const savedRevision = revisionForStat(pendingStat);
+    // A picture that could not be written (the picture folder belongs to someone else) is not announced below:
+    // the design is saved without one, as store.php does, instead of not being saved at all.
+    let thumbnailPending = false;
     if (thumbnailBytes) {
       const thumbnailsRoot = path.join(folder, SHARED_THUMBNAILS_DIR);
-      await fs.mkdir(thumbnailsRoot, { recursive: true });
       temporaryThumbnailPath = path.join(thumbnailsRoot, `.${fileName}.${randomUUID()}.tmp`);
-      const thumbnailHandle = await fs.open(temporaryThumbnailPath, "wx");
-      try {
-        await thumbnailHandle.writeFile(thumbnailBytes);
-        await thumbnailHandle.sync();
-      } finally {
-        await thumbnailHandle.close();
-      }
-      await fs.rename(temporaryThumbnailPath, sharedThumbnailPath(folder, fileName, savedRevision));
-      temporaryThumbnailPath = "";
+      thumbnailPending = await fs.mkdir(thumbnailsRoot, { recursive: true })
+        .then(() => writeNewFile(temporaryThumbnailPath, thumbnailBytes))
+        .then(() => true, () => false);
     }
-    await fs.rename(temporaryPath, filePath);
+    await fs.rename(temporaryPath, filePath).catch(diskFailure(new RequestFailure("The finished project could not be moved into place", 500)));
     temporaryPath = "";
-    const savedStat = await fs.stat(filePath);
-    const project = projectRecord(fileName, savedStat, Boolean(thumbnailBytes), folderPath);
+    if (otherSpelling) {
+      // Replacing a file can leave it the spelling it had; the list and the pictures go by the name answered below.
+      if (!(await fs.readdir(folder).catch(() => [fileName])).includes(fileName)) {
+        await fs.rename(path.join(folder, nameOnDisk), filePath).catch(() => undefined);
+      }
+      // Before the new picture is put in place, which may be found under the old spelling as well.
+      await removeSharedThumbnails(folder, nameOnDisk);
+    }
+    // The picture goes to its place once the project is there: moved first, a failed move left it behind under a name
+    // no project had, or over the picture the project already had (Antigravity round 33).
+    if (thumbnailPending) {
+      // The project is saved by now: a picture that cannot follow is left out (and removed below), not a failed save.
+      try {
+        await fs.rename(temporaryThumbnailPath, sharedThumbnailPath(folder, fileName, savedRevision));
+        temporaryThumbnailPath = "";
+      } catch {
+        // see above
+      }
+    }
+    if (legacyStat) {
+      // The .lyl holds it now: the .skf goes, with its pictures and description.
+      // An .skf that cannot be removed stays beside the .lyl; the save itself is done, as in store.php.
+      await fs.unlink(legacyPath).catch(() => undefined);
+      await removeSharedThumbnails(folder, legacyFileName);
+    }
+    const savedStat = await fs.stat(filePath).catch(diskFailure(new RequestFailure("The project vanished right after it was written", 500)));
+    // Only a picture that reached its place is announced, as store.php does.
+    const thumbnailWritten = thumbnailPending && !temporaryThumbnailPath;
+    const project = projectRecord(fileName, savedStat, thumbnailWritten, folderPath);
     // Moving the file can change its modification time, so the thumbnail is
     // named after the revision the project ended up with.
-    if (thumbnailBytes && savedRevision !== project.revision) {
+    if (thumbnailWritten && savedRevision !== project.revision) {
       await fs.rename(sharedThumbnailPath(folder, fileName, savedRevision), sharedThumbnailPath(folder, fileName, project.revision)).catch(() => undefined);
     }
-    if (currentRevision && currentRevision !== project.revision) {
-      await fs.unlink(sharedThumbnailPath(folder, fileName, currentRevision)).catch(() => undefined);
-    }
+    // Every picture of the contents that were just replaced goes, also one that another computer wrote under
+    // its own time (#1874). The name the new picture was first written under is kept as well: if the rename
+    // above failed, that is where it still is, and it is found there by its size.
+    await removeSharedThumbnails(folder, fileName, thumbnailWritten ? [project.revision, savedRevision] : []);
+    // Also one written under this very name before: the save says what the description is now.
+    await fs.unlink(sharedDescriptionPath(folder, fileName, project.revision)).catch(() => undefined);
+    if (savedRevision !== project.revision) await fs.unlink(sharedDescriptionPath(folder, fileName, savedRevision)).catch(() => undefined);
+    // A description that could not be written is not in the answer either, as in store.php: the list would not
+    // show it, and the page would believe it is kept.
+    const descriptionWritten = description !== "" && await fs.mkdir(path.join(folder, SHARED_THUMBNAILS_DIR), { recursive: true })
+      .then(() => fs.writeFile(sharedDescriptionPath(folder, fileName, project.revision), description, "utf8"))
+      .then(() => true, () => false);
     return NextResponse.json(
-      { project: { ...project, name: summary.projectName } },
-      { status: currentStat ? 200 : 201, headers: { "Cache-Control": "no-store", ETag: `"${project.revision}"` } },
+      // Named by its file, as in the listing and as store.php answers (Antigravity round 35); the name inside the
+      // package can differ from the file's.
+      { project: withDescription(project, descriptionWritten ? description : "") },
+      { status: currentStat || legacyStat ? 200 : 201, headers: { "Cache-Control": "no-store", ETag: `"${project.revision}"` } },
     );
   } catch (error) {
-    return failureResponse(error, "Could not save shared project", 400);
+    // What the request got wrong is a 400 with its own sentence; a disk error nobody named above is the server's.
+    const diskError = error instanceof Error && typeof (error as NodeJS.ErrnoException).code === "string";
+    return failureResponse(error, "Could not save shared project", diskError ? 500 : 400);
   } finally {
-    if (lockHandle) await lockHandle.close().catch(() => undefined);
     if (temporaryPath) await fs.unlink(temporaryPath).catch(() => undefined);
     if (temporaryThumbnailPath) await fs.unlink(temporaryThumbnailPath).catch(() => undefined);
-    if (lockPath) await fs.unlink(lockPath).catch(() => undefined);
+    await releaseLocks(lock, legacyLock);
   }
 }
 

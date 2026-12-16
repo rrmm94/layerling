@@ -29,6 +29,11 @@ apps/web/public/navodila/
 apps/web/public/guide-ja/
 # The sitemap is written by the same build on every dev and build run, so it is not kept in Git (#498).
 apps/web/public/sitemap.xml
+# The Graphite and Silver themes are generated from globals.css by the same runs (scripts/generate-graphite-theme.mjs, #2470).
+apps/web/public/assets/theme/graphite-theme.css
+apps/web/public/assets/theme/silver-theme.css
+# "What's new" in one language each is cut from apps/web/src/lib/whatsNew.json by the same runs (scripts/split-whats-new.mjs).
+apps/web/public/whats-new/
 
 # Environment files
 .env
@@ -83,6 +88,7 @@ apps/web/public/vejledning/
 apps/web/public/it/
 # Built Arabic user guide.
 apps/web/public/dalil/
+apps/web/public/madrich/
 # Built Simplified Chinese user guide.
 apps/web/public/zh-cn/
 # Built Traditional Chinese user guide.
@@ -107,3 +113,22 @@ docker/.env.classroom
 .env.backup.*
 # Python-based deployment helper tests.
 __pycache__/
+
+# Built Swedish user guide.
+apps/web/public/handbok/
+
+# Built Malay user guide.
+apps/web/public/guide-ms/
+apps/web/public/guide-th/
+
+# Built Korean user guide.
+apps/web/public/guide-ko/
+
+# Built Finnish user guide.
+apps/web/public/opas/
+
+# Built Norwegian user guide.
+apps/web/public/veiledning/
+
+# Built Romanian user guide.
+apps/web/public/ghid/

@@ -4,18 +4,24 @@ import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
 import { Check, LoaderCircle, MousePointerClick, X } from "lucide-react";
 import { EdgeModifierSlider } from "@/components/workplane/EdgeModifierPanel";
-import { MAX_CABLE_BEND, MAX_CABLE_DIAMETER, MAX_CABLE_WALL, MIN_CABLE_DIAMETER, MIN_CABLE_WALL, type CableChannelOptions } from "@/lib/cableChannel";
-import { numberLocale, t } from "@/lib/i18n";
+import { CABLE_SHAPES, MAX_CABLE_BEND, MAX_CABLE_DIAMETER, MAX_CABLE_SLOT_WIDTH, MAX_CABLE_WALL, MIN_CABLE_DIAMETER, MIN_CABLE_WALL, type CableChannelOptions, type CableChannelShape } from "@/lib/cableChannel";
+import { t } from "@/lib/i18n";
+import { formatLengthWithUnit } from "@/lib/measurementUnits";
+import type { MessageKey } from "@/lib/messages.en";
 import { useLanguage } from "@/lib/useLanguage";
 import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 
 export type CableChannelEndName = "entry" | "exit";
 
+const SHAPE_LABELS: Record<CableChannelShape, MessageKey> = { round: "cable.shapeRound", square: "cable.shapeSquare", slot: "cable.shapeSlot" };
+// The first size is the round channel's diameter, the square's side and the slot's height (Discussion #2525).
+const SIZE_LABELS: Record<CableChannelShape, MessageKey> = { round: "cable.diameter", square: "cable.side", slot: "cable.thickness" };
+
 /** What the search found, as the panel shows it. */
 export type CableChannelPanelResult =
   | { state: "idle" }
   | { state: "working" }
-  | { state: "found"; length: number; minBend: number; minWall: number; tight: boolean; thin: boolean }
+  | { state: "found"; length: number; minBend: number; minWall: number; tight: boolean; thin: boolean; holes?: number }
   | { state: "error"; message: string };
 
 /**
@@ -53,7 +59,8 @@ export function CableChannelPanel({
 }) {
   useLanguage();
   const title = t("cable.title");
-  const millimetres = (value: number) => (Math.round(value * 10) / 10).toLocaleString(numberLocale());
+  // In the workspace unit, with it: "42.5 mm" or "1⅝ in" (#2099).
+  const millimetres = (value: number) => formatLengthWithUnit(value, workspace);
   const end = (name: CableChannelEndName, set: boolean) => (
     <div className="edge-modifier-field cable-channel-end">
       <span>{t(name === "entry" ? "cable.entry" : "cable.exit")}</span>
@@ -89,8 +96,28 @@ export function CableChannelPanel({
       {end("entry", entrySet)}
       {end("exit", exitSet)}
 
+      <div className="edge-modifier-field shell-openings" role="radiogroup" aria-label={t("cable.shape")}>
+        <span>{t("cable.shape")}</span>
+        <div className="shell-opening-options">
+          {CABLE_SHAPES.map((shape) => (
+            <button
+              key={shape}
+              type="button"
+              role="radio"
+              aria-checked={settings.shape === shape}
+              className={settings.shape === shape ? "active" : ""}
+              disabled={busy}
+              data-testid={`cable-shape-${shape}`}
+              onClick={() => onChange({ shape })}
+            >
+              {t(SHAPE_LABELS[shape])}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <EdgeModifierSlider
-        label={t("cable.diameter")}
+        label={t(SIZE_LABELS[settings.shape])}
         value={settings.diameter}
         min={MIN_CABLE_DIAMETER}
         max={MAX_CABLE_DIAMETER}
@@ -100,6 +127,27 @@ export function CableChannelPanel({
         disabled={busy}
         onChange={(value) => onChange({ diameter: value })}
       />
+      {settings.shape === "slot" ? (<>
+        <EdgeModifierSlider
+          label={t("cable.slotWidth")}
+          value={settings.width}
+          min={MIN_CABLE_DIAMETER}
+          max={MAX_CABLE_SLOT_WIDTH}
+          step={0.5}
+          workspace={workspace}
+          length
+          disabled={busy}
+          onChange={(value) => onChange({ width: value })}
+        />
+        <label className="edge-modifier-field offset-copy">
+          <input type="checkbox" checked={settings.upright} disabled={busy} data-testid="cable-upright" onChange={(event) => onChange({ upright: event.target.checked })} />
+          <span>{t("cable.upright")}</span>
+        </label>
+      </>) : null}
+      <label className="edge-modifier-field offset-copy">
+        <input type="checkbox" checked={settings.level} disabled={busy} data-testid="cable-level" onChange={(event) => onChange({ level: event.target.checked })} />
+        <span>{t("cable.level")}</span>
+      </label>
       <EdgeModifierSlider
         label={t("cable.minBend")}
         value={settings.minBend}
@@ -133,6 +181,7 @@ export function CableChannelPanel({
             : t("cable.foundStraight", { length: millimetres(found.length), wall: millimetres(found.minWall) })}
           {found.tight ? ` ${t("cable.tight")}` : ""}
           {found.thin ? ` ${t("cable.thin")}` : ""}
+          {found.holes ? ` ${t("cable.looseHoles")}` : ""}
         </span>
       ) : result.state === "error" ? (
         <div className="edge-modifier-error" role="alert">{result.message}</div>

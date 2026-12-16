@@ -5,7 +5,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   BENT_TUBE_INNER_PROFILES,
   BENT_TUBE_PROFILES,
+  bentTubeLocalPlacement,
   bentTubeNaturalDimensions,
+  bentTubeOuterBounds,
   bentTubeParameterPatch,
   bentTubeProfiles,
   bentTubeSelfIntersects,
@@ -226,7 +228,8 @@ describe("bent tube geometry", () => {
   it("stays closed at the tightest allowed bend and at both quality limits", () => {
     for (const profile of BENT_TUBE_PROFILES) {
       for (const quality of [12, 96]) {
-        const radius = minBentTubeBendRadius(profile, 10, quality);
+        // The rectangle is twice as wide as it is high when no width is given.
+        const radius = minBentTubeBendRadius(profile, 10, quality, profile === "rectangle" ? 20 : 10);
         const fields: BentTubeShapeFields = {
           bentTubeProfile: profile,
           bentTubeInnerProfile: "round",
@@ -342,6 +345,23 @@ describe("bent tube geometry", () => {
       { length: 0, bendAngle: 180, bendRadius: 20, roll: 0 },
       { length: 15, bendAngle: 180, bendRadius: 20, roll: 0 },
     ] })).toBe(false);
+  });
+
+  it("checks every section of a long tube, not just the first ones", () => {
+    // A 1000 mm leg, then back round across it near its end: thin tube, so thousands of sections.
+    const back = (last: number) => ({ bentTubeSize: 2, bentTubeSegments: [
+      { length: 1000, bendAngle: 90, bendRadius: 5, roll: 0 },
+      { length: 10, bendAngle: 90, bendRadius: 5, roll: 0 },
+      { length: 10, bendAngle: 90, bendRadius: 5, roll: 0 },
+      { length: last, bendAngle: 0, bendRadius: 5, roll: 0 },
+    ] });
+    expect(bentTubeSelfIntersects(back(100))).toBe(true);
+    expect(bentTubeSelfIntersects(back(5))).toBe(false);
+    // The thinnest tube at its longest that never comes back: answered in a moment.
+    const longest = { bentTubeSize: 1, bentTubeQuality: 96, bentTubeSegments: Array.from({ length: 12 }, (_, index) => ({ length: 1000, bendAngle: 90, bendRadius: 1000, roll: index % 2 ? 90 : 0 })) };
+    const start = performance.now();
+    expect(bentTubeSelfIntersects(longest)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });
 
@@ -691,6 +711,76 @@ describe("bent tube editing", () => {
   });
 });
 
+describe("the rectangle profile (Discussion #2525)", () => {
+  let runtime: ManifoldToplevel;
+  beforeAll(async () => {
+    runtime = await manifoldModule();
+    runtime.setup();
+  });
+
+  const straight = { bentTubeProfile: "rectangle" as const, bentTubeInnerProfile: "none" as const, bentTubeSize: 3, bentTubeProfileWidth: 20, bentTubeSegments: [{ length: 30, bendAngle: 0, bendRadius: 15, roll: 0 }] };
+
+  it("is as high as its size and as wide as its width, lying across at the start", () => {
+    // The tube runs along X; its width lies along Z (the first bend's side) and its height along Y.
+    expect(bentTubeNaturalDimensions(straight)).toMatchObject({ width: 30, height: 3, depth: 20 });
+    expect(bentTubeProfiles(bentTubeSettings(straight)).outer).toEqual([[10, 1.5], [-10, 1.5], [-10, -1.5], [10, -1.5]]);
+    // Without a width it is twice as wide as high; it never folds into itself in a bend.
+    const plain = bentTubeSettings({ ...straight, bentTubeProfileWidth: undefined });
+    expect(plain.width).toBe(6);
+    expect(minBentTubeBendRadius("rectangle", 3, 32, 20)).toBeGreaterThan(Math.hypot(3, 20) / 2);
+  });
+
+  it("is a closed solid, also round a bend and with a round opening", () => {
+    const bent = { ...straight, bentTubeInnerProfile: "round" as const, bentTubeWall: 0.5, bentTubeSegments: [{ length: 10, bendAngle: 90, bendRadius: 15, roll: 90 }, { length: 10, bendAngle: 0, bendRadius: 15, roll: 0 }] };
+    for (const fields of [straight, bent]) {
+      const mesh = buildBentTubeMesh(bentTubeSettings(fields));
+      expect(orientedEdgeDefects(mesh.indices)).toBe(0);
+      expect(degenerateTriangles(mesh.positions, mesh.indices)).toBe(0);
+      const solid = manifoldFromGeometry(runtime, naturalGeometry(fields));
+      expect(solid.status()).toBe("NoError");
+      expect(solid.genus()).toBe(fields === bent ? 1 : 0);
+      solid.delete();
+    }
+    // The opening fits inside the rectangle's narrow side.
+    expect(bentTubeWallLimits("rectangle", "round", 3, 32, 20).max).toBeLessThan(1.5);
+  });
+
+  it("stores its width only as a rectangle and keeps it through edits", () => {
+    expect(normalizedBentTubeFields({ bentTubeProfile: "round" })).not.toHaveProperty("bentTubeProfileWidth");
+    expect(normalizedBentTubeFields(straight).bentTubeProfileWidth).toBe(20);
+    const shape = bentTube({ ...straight });
+    const wider = { ...shape, ...bentTubeParameterPatch(shape, { bentTubeProfileWidth: 30 }) };
+    expect(wider.depth).toBeCloseTo(30, 6);
+    const round = { ...wider, ...bentTubeParameterPatch(wider, { bentTubeProfile: "round" }) };
+    expect(round.bentTubeProfileWidth).toBe(30);
+    expect(bentTubeNaturalDimensions(round).height).toBeCloseTo(3, 1);
+    // An opening cannot be a rectangle.
+    expect(BENT_TUBE_INNER_PROFILES).not.toContain("rectangle");
+  });
+
+  it("survives saving and reopening a project and is a default of its own", async () => {
+    const shape = canonicalizeShape(bentTube({ id: "slot", ...straight }));
+    const exported = await exportLylProject({
+      projectId: "slot", projectName: "Slot", createdAt: 1_700_000_000_000, modifiedAt: 1_700_000_100_000,
+      shapes: [shape], history: [editorHistoryEntry([shape], [])], historyIndex: 0, assets: [],
+      workspace: DEFAULT_WORKPLANE_WORKSPACE, snapGrid: DEFAULT_SNAP_GRID, placementElevation: 0,
+    });
+    const restored = await importLylProject(exported);
+    expect(workplaneShapesEqual(restored.shapes[0], shape)).toBe(true);
+    expect(restored.shapes[0].bentTubeProfileWidth).toBe(20);
+    expect(workplaneShapesEqual({ ...shape, bentTubeProfileWidth: 21 }, shape)).toBe(false);
+    const entry = normalizeShapeCustomizations({ bentTube: { bentTubeProfile: "rectangle", bentTubeProfileWidth: 25, bentTubeInnerProfile: "rectangle" } }).bentTube!;
+    expect(entry.bentTubeProfile).toBe("rectangle");
+    expect(entry.bentTubeProfileWidth).toBe(25);
+    expect(entry.bentTubeInnerProfile).toBeUndefined();
+    // A new bent tube from that default is the rectangle, as wide as remembered.
+    const asset = toolbarShapeAssets.find((candidate) => candidate.kind === "bentTube")!;
+    const made = makeShapeFromAsset(asset, undefined, { bentTubeProfile: "rectangle", bentTubeProfileWidth: 25, bentTubeSize: 3 });
+    expect(made.bentTubeProfileWidth).toBe(25);
+    expect(made.depth).toBeCloseTo(bentTubeNaturalDimensions({ ...made, bentTubeProfileWidth: 25 }).depth, 6);
+  });
+});
+
 describe("bent tube segment highlight", () => {
   const segments: BentTubeSegment[] = [
     { length: 20, bendAngle: 90, bendRadius: 15, roll: 0 },
@@ -724,5 +814,47 @@ describe("bent tube segment highlight", () => {
     const empty = { ...options, bentTubeSegments: [...segments, { length: 0, bendAngle: 0, bendRadius: 15, roll: 0 }] };
     expect(createBentTubeSegmentGeometry(empty, 2)).toBeNull();
   });
-});
 
+  it("bentTubeOuterBounds matches buildBentTubeMesh outer bounds identically across all profiles", () => {
+    const chain: BentTubeSegment[] = [
+      { length: 25, bendAngle: 75, bendRadius: 18, roll: 15 },
+      { length: 18, bendAngle: -110, bendRadius: 22, roll: 40 },
+      { length: 30, bendAngle: 45, bendRadius: 16, roll: -25 },
+      { length: 12, bendAngle: 0, bendRadius: 15, roll: 0 },
+    ];
+    for (const profile of BENT_TUBE_PROFILES) {
+      for (const innerProfile of BENT_TUBE_INNER_PROFILES) {
+        const fields: BentTubeShapeFields = {
+          bentTubeProfile: profile,
+          bentTubeInnerProfile: innerProfile,
+          bentTubeSize: 12,
+          bentTubeProfileWidth: profile === "rectangle" ? 20 : undefined,
+          bentTubeWall: 2,
+          bentTubeQuality: 48,
+          bentTubeSegments: chain,
+        };
+        const settings = bentTubeSettings(fields);
+        const fast = bentTubeOuterBounds(settings);
+        const mesh = buildBentTubeMesh(settings);
+        const min: Vec3 = [Infinity, Infinity, Infinity];
+        const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < mesh.outerVertexCount; i += 1) {
+          for (let axis = 0; axis < 3; axis += 1) {
+            const v = mesh.positions[i * 3 + axis];
+            if (v < min[axis]) min[axis] = v;
+            if (v > max[axis]) max[axis] = v;
+          }
+        }
+        expect(fast.min, `${profile}/${innerProfile} min`).toEqual(min);
+        expect(fast.max, `${profile}/${innerProfile} max`).toEqual(max);
+
+        const dim = bentTubeNaturalDimensions(fields);
+        expect(dim.width).toBe(max[0] - min[0]);
+        expect(dim.height).toBe(max[1] - min[1]);
+        expect(dim.depth).toBe(max[2] - min[2]);
+        const placement = bentTubeLocalPlacement({ ...fields, width: dim.width, depth: dim.depth, height: dim.height });
+        expect(placement.centre).toEqual([(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2]);
+      }
+    }
+  });
+});

@@ -1,5 +1,7 @@
 "use client";
 
+import { getEditorProfile } from "@/lib/editorProfile";
+import { NoticeHelpLink } from "@/components/NoticeHelpLink";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -7,9 +9,11 @@ import { Check, LoaderCircle, Minus, Pencil, Plus, RotateCcw, X } from "lucide-r
 import { displayStepFromMillimeters, displayToMillimeters, formatMeasurementNumber, lengthDisplayUnit, millimetersToDisplay, parseMeasurementInput } from "@/lib/measurementUnits";
 import type { CadModifierKind, CadModifierQuality } from "@/lib/cadModifierTypes";
 import { CAD_MODIFIER_MAX_SHARP_ANGLE, cadModifierUserErrorMessage, edgeModifierSelectionStatus } from "@/lib/cadModifierRuntime";
-import { t } from "@/lib/i18n";
+import { t, tPlural } from "@/lib/i18n";
+import { markEscapeHandled } from "@/lib/escapeHandled";
+import type { PlateEdgeOverhang } from "@/lib/overhangFigures";
 import { useLanguage } from "@/lib/useLanguage";
-import type { EdgeTreatmentFeature, WorkplaneWorkspaceSettings } from "@/types/layerling";
+import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { selectWholeValue } from "@/lib/numberField";
 import { useWheelField } from "@/lib/useWheelField";
 import { wheelBaseStep, wheelNextValue } from "@/lib/wheelValueStep";
@@ -31,43 +35,8 @@ function formatSliderValue(value: number, accuracy: WorkplaneWorkspaceSettings["
   return formatMeasurementNumber(value, accuracy, step);
 }
 
-export type EdgeHistoryOption = {
-  id: string;
-  label: string;
-  kind: EdgeTreatmentFeature["kind"];
-  amount: number;
-  /** Only for a variable fillet (#687): the radius at the edge's end. */
-  endAmount?: number;
-  /** Only for a concave fillet (#1160). */
-  concave?: boolean;
-  edgeCount: number;
-  /** Only for a deletion of faces. */
-  faceCount?: number;
-  targetName: string;
-  removesNewerCount: number;
-  /** Opens the tool again with the value and edges it had. */
-  editable: boolean;
-};
-
-/** Der gespeicherte Text ist englisch - fuer die Tafel wird er neu gesetzt. */
-function edgeHistoryLabel(option: EdgeHistoryOption) {
-  const size = option.endAmount !== undefined
-    ? `${Number(option.amount.toFixed(2))}–${Number(option.endAmount.toFixed(2))}`
-    : String(Number(option.amount.toFixed(2)));
-  if (option.kind === "shell") return t("edge.revertShell", { size });
-  if (option.kind === "offset") return t("edge.revertOffset", { size });
-  if (option.kind === "surfaceTexture") return t("edge.revertSurfaceTexture", { size });
-  if (option.kind === "deleteFace") {
-    return option.faceCount === 1 ? t("edge.revertDeleteFaceOne") : t("edge.revertDeleteFaceMany", { count: option.faceCount ?? 0 });
-  }
-  if (option.kind === "fillet" && option.concave) {
-    return option.edgeCount === 1 ? t("edge.revertConcaveOne", { size }) : t("edge.revertConcaveMany", { size, count: option.edgeCount });
-  }
-  if (option.edgeCount === 1) {
-    return t(option.kind === "fillet" ? "edge.revertFilletOne" : option.kind === "chamfillet" ? "edge.revertChamfilletOne" : "edge.revertChamferOne", { size });
-  }
-  return t(option.kind === "fillet" ? "edge.revertFilletMany" : option.kind === "chamfillet" ? "edge.revertChamfilletMany" : "edge.revertChamferMany", { size, count: option.edgeCount });
-}
+export { edgeHistoryLabel, type EdgeHistoryOption } from "@/lib/edgeHistoryLabel";
+import { edgeHistoryLabel, type EdgeHistoryOption } from "@/lib/edgeHistoryLabel";
 
 /**
  * The treatments a body already has - fillets, chamfers, hollowing, deleted faces - with "Revert" for each and
@@ -128,6 +97,9 @@ export function EdgeFeatureHistory({
                   {option.removesNewerCount > 0 ? (
                     <small className="edge-modifier-history-warning">{t("edge.alsoRemovesNewer", { count: option.removesNewerCount })}</small>
                   ) : null}
+                  {option.removesNewerCount > 0 && option.editKeepsNewer && onEditFeature ? (
+                    <small className="edge-modifier-history-keeps">{t("edge.editKeepsNewer")}</small>
+                  ) : null}
                 </span>
               </button>
               {option.editable && onEditFeature ? (
@@ -182,6 +154,12 @@ export function EdgeModifierSlider({
   onEnter?: (value: number) => void;
   onChange: (value: number) => void;
 }) {
+  const lengthUnit = length ? lengthDisplayUnit(workspace) : null;
+  const unitLabel = lengthUnit ? lengthUnit.label : unit;
+  // Scale decimals with the workspace unit (e.g. +1 for cm/stud, +2 for in, +3 for ft/m) so small mm values never display as "0".
+  const shownDecimals = decimals !== undefined && lengthUnit && lengthUnit.millimetersPerUnit > 1
+    ? decimals + Math.ceil(Math.log10(lengthUnit.millimetersPerUnit))
+    : decimals;
   const safeMin = Number.isFinite(min) ? min : 0;
   const safeMax = Math.max(safeMin, Number.isFinite(max) ? max : safeMin);
   const actualValue = Number.isFinite(value) ? value : safeMin;
@@ -196,14 +174,13 @@ export function EdgeModifierSlider({
   const sliderValue = clamp(controlValue, rangeMin, rangeMax);
   const position = ((sliderValue - rangeMin) / Math.max(Number.EPSILON, rangeMax - rangeMin)) * 100;
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(formatSliderValue(controlValue, workspace.accuracy, controlStep, decimals));
-  const unitLabel = length ? lengthDisplayUnit(workspace).label : unit;
+  const [draft, setDraft] = useState(formatSliderValue(controlValue, workspace.accuracy, controlStep, shownDecimals));
 
   useEffect(() => {
     if (!editing) {
-      setDraft(formatSliderValue(controlValue, workspace.accuracy, controlStep, decimals));
+      setDraft(formatSliderValue(controlValue, workspace.accuracy, controlStep, shownDecimals));
     }
-  }, [controlStep, controlValue, editing, workspace.accuracy]);
+  }, [controlStep, controlValue, editing, shownDecimals, workspace.accuracy]);
 
   const toModelValue = (nextValue: number) => length ? displayToMillimeters(nextValue, workspace) : nextValue;
 
@@ -214,12 +191,20 @@ export function EdgeModifierSlider({
     if (autoFocus) numberInputRef.current?.focus();
   }, [autoFocus]);
   const wheelShownRef = useRef<string | null>(null);
+  // Escape leaves the field with its value as it was. It stayed in the field, still taking keys, and what was typed
+  // after it - or the rounded reading - was handed on when the field was left later (Antigravity, round 31).
+  const cancelledRef = useRef(false);
+  // The text the field showed when it was entered: leaving it unchanged (Tab through it) keeps the exact value underneath
+  // instead of taking the rounded reading (Antigravity round 33, as RangeProperty does).
+  const openedWithRef = useRef<string | null>(null);
   useWheelField(numberInputRef, editing && !disabled, ({ direction, keys }) => {
     const parsed = parseMeasurementInput(draft);
     const current = Number.isFinite(parsed) ? parsed : controlValue;
     const next = clamp(wheelNextValue(current, direction, wheelBaseStep(controlMin, controlMax, controlStep, length && unitLabel === "in"), keys), controlMin, controlMax);
-    const shown = formatSliderValue(next, workspace.accuracy, controlStep, decimals);
+    const shown = formatSliderValue(next, workspace.accuracy, controlStep, shownDecimals);
     wheelShownRef.current = shown;
+    // The value has changed under the field: typing back what it opened with is a change again.
+    openedWithRef.current = null;
     setDraft(shown);
     onChange(clamp(toModelValue(next), safeMin, safeMax));
   });
@@ -231,6 +216,10 @@ export function EdgeModifierSlider({
       return;
     }
     wheelShownRef.current = null;
+    if (openedWithRef.current !== null && draft === openedWithRef.current) {
+      setEditing(false);
+      return;
+    }
     const next = parseMeasurementInput(draft);
     const finiteNext = Number.isFinite(next) ? next : controlValue;
     const committed = clamp(toModelValue(finiteNext), safeMin, safeMax);
@@ -243,7 +232,8 @@ export function EdgeModifierSlider({
   const handleSliderChange = (nextValue: number) => {
     const next = clamp(Number.isFinite(nextValue) ? nextValue : controlMin, controlMin, controlMax);
     onChange(clamp(toModelValue(next), safeMin, safeMax));
-    setDraft(formatSliderValue(next, workspace.accuracy, controlStep, decimals));
+    openedWithRef.current = null;
+    setDraft(formatSliderValue(next, workspace.accuracy, controlStep, shownDecimals));
   };
 
   return (
@@ -254,12 +244,15 @@ export function EdgeModifierSlider({
           <input
             ref={numberInputRef}
             type="text"
-            value={editing ? draft : formatSliderValue(controlValue, workspace.accuracy, controlStep, decimals)}
+            value={editing ? draft : formatSliderValue(controlValue, workspace.accuracy, controlStep, shownDecimals)}
             inputMode="decimal"
             disabled={disabled}
             onFocus={(event) => {
               wheelShownRef.current = null;
-              setDraft(formatSliderValue(controlValue, workspace.accuracy, controlStep, decimals));
+              cancelledRef.current = false;
+              const opened = formatSliderValue(controlValue, workspace.accuracy, controlStep, shownDecimals);
+              openedWithRef.current = opened;
+              setDraft(opened);
               setEditing(true);
               selectWholeValue(event.currentTarget);
             }}
@@ -267,14 +260,20 @@ export function EdgeModifierSlider({
               wheelShownRef.current = null;
               setDraft(event.currentTarget.value);
             }}
-            onBlur={commitDraft}
+            onBlur={() => {
+              if (cancelledRef.current) {
+                cancelledRef.current = false;
+                return;
+              }
+              commitDraft();
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
                 event.stopPropagation();
                 // What the field holds now, as commitDraft will take it (a wheel step is already in the value).
                 const typed = parseMeasurementInput(draft);
-                const entered = wheelShownRef.current !== null && draft === wheelShownRef.current || !Number.isFinite(typed)
+                const entered = wheelShownRef.current !== null && draft === wheelShownRef.current || draft === openedWithRef.current || !Number.isFinite(typed)
                   ? actualValue
                   : clamp(toModelValue(typed), safeMin, safeMax);
                 event.currentTarget.blur();
@@ -282,8 +281,12 @@ export function EdgeModifierSlider({
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                setDraft(formatSliderValue(controlValue, workspace.accuracy, controlStep, decimals));
+                markEscapeHandled(event.nativeEvent);
+                wheelShownRef.current = null;
+                cancelledRef.current = true;
+                setDraft(formatSliderValue(controlValue, workspace.accuracy, controlStep, shownDecimals));
                 setEditing(false);
+                event.currentTarget.blur();
               }
             }}
           />
@@ -316,6 +319,7 @@ export function EdgeModifierPanel({
   tangentChain,
   onlyVisibleEdges,
   impliedEdgeCount = 0,
+  plateOverhang = null,
   preserveEdgeSize,
   targetName,
   groupedCount,
@@ -327,6 +331,9 @@ export function EdgeModifierPanel({
   busy,
   prepared,
   error,
+  sizeRefused = false,
+  searchingLargest = false,
+  onFindLargest,
   onAmountChange,
   endAmount = null,
   concave = false,
@@ -346,6 +353,10 @@ export function EdgeModifierPanel({
   onSelectVertical,
   onSelectHorizontal,
   activeQuickSelection = [],
+  facePickMode = false,
+  facePickAvailable = false,
+  facePickDisabledReason = null,
+  onFacePickModeChange,
   onClear,
   onRemoveFeature,
   onEditFeature,
@@ -364,6 +375,8 @@ export function EdgeModifierPanel({
   onlyVisibleEdges: boolean;
   /** Edges the kernel will treat as well, because they run on smoothly from a picked one (#161). */
   impliedEdgeCount?: number;
+  /** The edge in preview hangs over where the body lies on the plate, more than prints without supports. */
+  plateOverhang?: PlateEdgeOverhang | null;
   preserveEdgeSize: boolean;
   targetName: string;
   groupedCount: number;
@@ -375,6 +388,10 @@ export function EdgeModifierPanel({
   busy: boolean;
   prepared: boolean;
   error: string | null;
+  /** The error stands because the size was refused: offer the search for the largest size that fits (#1635). */
+  sizeRefused?: boolean;
+  searchingLargest?: boolean;
+  onFindLargest?: () => void;
   onAmountChange: (value: number) => void;
   /** A fillet whose radius changes along its one edge (#687): the radius at the edge's end, null for one radius. */
   endAmount?: number | null;
@@ -400,6 +417,12 @@ export function EdgeModifierPanel({
   onSelectHorizontal?: (add: boolean) => void;
   /** Which of the quick buttons made the edges picked now, to light it up (#517). */
   activeQuickSelection?: ReadonlyArray<"all" | "top" | "bottom" | "vertical" | "horizontal">;
+  /** Whether clicking a face in the viewport picks all of its sharp edges (#2554). */
+  facePickMode?: boolean;
+  /** False for mesh bodies without exact CAD faces: the toggle is disabled with a tooltip. */
+  facePickAvailable?: boolean;
+  facePickDisabledReason?: string | null;
+  onFacePickModeChange?: (active: boolean) => void;
   onClear: () => void;
   onRemoveFeature: (id: string) => void;
   /** Takes a treatment back and opens the tool again with its value and edges (#227). */
@@ -407,6 +430,7 @@ export function EdgeModifierPanel({
   onApply: () => void;
   onCancel: () => void;
 }) {
+  const onlyVisibleEdgesOption = kind === "fillet" ? getEditorProfile()?.tools.fillet?.options?.onlyVisibleEdges : undefined;
   useLanguage();
   const title = kind === "fillet" ? t("edge.filletTitle") : kind === "chamfillet" ? t("edge.chamfilletTitle") : t("edge.chamferTitle");
   const amountMin = Math.min(MIN_EDGE_MODIFIER_AMOUNT, Math.max(Number.EPSILON, maxAmount));
@@ -439,14 +463,12 @@ export function EdgeModifierPanel({
           {groupedCount > 0 ? t("edge.groupedObjects", { count: groupedCount }) : t("edge.singleObject")}
           {appliedFeatureCount === 0
             ? ""
-            : appliedFeatureCount === 1
-              ? t("edge.existingFeatureOne")
-              : t("edge.existingFeatureMany", { count: appliedFeatureCount })}
+            : tPlural(appliedFeatureCount, "edge.existingFeatureOne", "edge.existingFeatureMany")}
         </span>
       </div>
 
       <div className="edge-modifier-selection-help">
-        {!prepared ? t("edge.loading") : busy ? t("edge.previewBusy") : t("edge.selectionHelp")}
+        {!prepared ? t("edge.loading") : busy ? t("edge.previewBusy") : facePickMode ? t("edge.pickFaceHelp") : t("edge.selectionHelp")}
       </div>
 
       <div className="edge-modifier-quick-actions" title={t("edge.quickAddHint")}>
@@ -455,6 +477,18 @@ export function EdgeModifierPanel({
         {onSelectBottom ? <button type="button" className={activeQuickSelection.includes("bottom") ? "active" : ""} aria-pressed={activeQuickSelection.includes("bottom")} disabled={!prepared} title={t("edge.bottomEdgesHint")} onClick={(event) => onSelectBottom(event.shiftKey || event.ctrlKey || event.metaKey)}>{t("edge.bottomEdges")}</button> : null}
         {onSelectVertical ? <button type="button" className={activeQuickSelection.includes("vertical") ? "active" : ""} aria-pressed={activeQuickSelection.includes("vertical")} disabled={!prepared} title={t("edge.verticalEdgesHint")} onClick={(event) => onSelectVertical(event.shiftKey || event.ctrlKey || event.metaKey)}>{t("edge.verticalEdges")}</button> : null}
         {onSelectHorizontal ? <button type="button" className={activeQuickSelection.includes("horizontal") ? "active" : ""} aria-pressed={activeQuickSelection.includes("horizontal")} disabled={!prepared} title={t("edge.horizontalEdgesHint")} onClick={(event) => onSelectHorizontal(event.shiftKey || event.ctrlKey || event.metaKey)}>{t("edge.horizontalEdges")}</button> : null}
+        {onFacePickModeChange ? (
+          <button
+            type="button"
+            className={facePickMode ? "active" : ""}
+            aria-pressed={facePickMode}
+            disabled={!prepared || !facePickAvailable}
+            title={!prepared || facePickAvailable ? t("edge.pickFaceHint") : (facePickDisabledReason ?? t("edge.pickFaceDisabledMesh"))}
+            onClick={() => onFacePickModeChange(!facePickMode)}
+          >
+            {t("edge.pickFace")}
+          </button>
+        ) : null}
         <button type="button" disabled={!prepared} onClick={onClear}>{t("edge.clear")}</button>
       </div>
 
@@ -518,7 +552,7 @@ export function EdgeModifierPanel({
         coarse={{ step: lengthDisplayUnit(workspace).label === "in" ? 25.4 / 64 : EDGE_MODIFIER_SLIDER_STEP, max: EDGE_MODIFIER_SLIDER_MAX }}
         workspace={workspace}
         length
-        disabled={!prepared}
+        disabled={!prepared || searchingLargest}
         onChange={onAmountChange}
       />
 
@@ -543,14 +577,24 @@ export function EdgeModifierPanel({
         </>
       ) : null}
 
-      {kind === "chamfer" || kind === "chamfillet" ? <EdgeModifierSlider label={t("edge.angle")} value={chamferAngle} min={kind === "chamfillet" ? 15 : 5} max={kind === "chamfillet" ? 75 : 85} step={1} unit="°" workspace={workspace} disabled={!prepared} onChange={onChamferAngleChange} /> : null}
+      {kind === "chamfer" || kind === "chamfillet" ? <EdgeModifierSlider label={t("edge.angle")} value={chamferAngle} min={kind === "chamfillet" ? 15 : 5} max={kind === "chamfillet" ? 75 : 85} step={1} decimals={2} unit="°" workspace={workspace} disabled={!prepared} onChange={onChamferAngleChange} /> : null}
+
+      {plateOverhang ? (
+        // A rounded edge on the plate begins level with it, so its first layers hang in the air: say it here, where
+        // the size is set, and what prints instead. The angle is rounded down, as in the line under the view.
+        <p className="edge-modifier-note" role="note" data-testid="edge-plate-overhang">
+          {t(kind === "fillet" && !concave ? "edge.plateOverhangFillet" : "edge.plateOverhang", { angle: Math.floor(plateOverhang.degrees), limit: plateOverhang.angle })}
+        </p>
+      ) : null}
 
       <EdgeModifierSlider label={t("edge.sharpThreshold")} value={sharpAngle} min={1} max={CAD_MODIFIER_MAX_SHARP_ANGLE} step={1} unit="°" workspace={workspace} disabled={!prepared} onChange={onSharpAngleChange} />
 
-      <label className="edge-modifier-check" title={t("edge.onlyVisibleEdgesHint")}>
-        <input type="checkbox" checked={onlyVisibleEdges} disabled={!prepared} onChange={(event) => onOnlyVisibleEdgesChange(event.currentTarget.checked)} />
-        <span>{t("edge.onlyVisibleEdges")}</span>
-      </label>
+      {onlyVisibleEdgesOption?.visible !== false ? (
+        <label className="edge-modifier-check" title={t("edge.onlyVisibleEdgesHint")}>
+          <input type="checkbox" checked={onlyVisibleEdges} disabled={!prepared || onlyVisibleEdgesOption?.locked} onChange={(event) => onOnlyVisibleEdgesChange(event.currentTarget.checked)} />
+          <span>{t("edge.onlyVisibleEdges")}</span>
+        </label>
+      ) : null}
 
       <label className="edge-modifier-check" title={t("edge.tangentChainsHint")}>
         <input type="checkbox" checked={tangentChain} disabled={!prepared} onChange={(event) => onTangentChainChange(event.currentTarget.checked)} />
@@ -560,7 +604,7 @@ export function EdgeModifierPanel({
         // The kernel always carries a chamfer or fillet on along edges that continue smoothly;
         // the switch above only decides what a click picks, so say what will happen (#161).
         <p className="edge-modifier-note" role="note">
-          {t(impliedEdgeCount === 1 ? "edge.tangentImpliedOne" : "edge.tangentImpliedMany", { count: impliedEdgeCount })}
+          {tPlural(impliedEdgeCount, "edge.tangentImpliedOne", "edge.tangentImpliedMany")}
         </p>
       ) : null}
 
@@ -578,10 +622,18 @@ export function EdgeModifierPanel({
         </select>
       </label>
 
-      {error ? <div ref={errorRef} className="edge-modifier-error" role="alert">{cadModifierUserErrorMessage(error)}</div> : null}
+      {error ? <div ref={errorRef} className="edge-modifier-error" role="alert">{cadModifierUserErrorMessage(error)} <NoticeHelpLink message={cadModifierUserErrorMessage(error)} /></div> : null}
+      {(error && sizeRefused || searchingLargest) && onFindLargest ? (
+        <div className="edge-modifier-quick-actions">
+          <button type="button" disabled={!prepared || searchingLargest} title={t("edge.findLargestHint")} onClick={onFindLargest}>
+            {searchingLargest ? <LoaderCircle className="edge-modifier-spinner" size={15} /> : null}
+            {t(searchingLargest ? "edge.findLargestBusy" : "edge.findLargest")}
+          </button>
+        </div>
+      ) : null}
       <div className="edge-modifier-footer">
         <button type="button" className="secondary" onClick={onCancel}>{t(selectedCount === 0 && !busy ? "edge.done" : "common.cancel")}</button>
-        <button type="button" className="primary" disabled={!prepared || busy || selectedCount === 0 || Boolean(error)} onClick={onApply}>
+        <button type="button" className="primary" disabled={!prepared || busy || searchingLargest || selectedCount === 0 || Boolean(error)} onClick={onApply}>
           {busy ? <LoaderCircle className="edge-modifier-spinner" size={17} /> : <Check size={17} />}
           {t("edge.apply")}
         </button>

@@ -1,6 +1,10 @@
 import { countersinkDepth, normalizeScrewHoleShaft } from "@/lib/screwHoleGeometry";
+import { shapeCylinderSlice } from "@/lib/cylinderAngle";
 import { shapeDepth, shapeHasShapeDeform, shapeWidth } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
+import { MIN_DRILL_POINT_ANGLE, MAX_DRILL_POINT_ANGLE } from "@/lib/shapeSettingLimits";
+
+export { MIN_DRILL_POINT_ANGLE, MAX_DRILL_POINT_ANGLE } from "@/lib/shapeSettingLimits";
 
 /*
  * Drill point (Discussion #621): a drilled hole that does not go through does not end flat. The drill leaves the
@@ -20,9 +24,6 @@ import type { WorkplaneShape } from "@/types/layerling";
  */
 
 export const DEFAULT_DRILL_POINT_ANGLE = 118;
-/** No drill is ground finer than 60 degrees, and above 150 the tip is so short that a flat bottom says it as well. */
-export const MIN_DRILL_POINT_ANGLE = 60;
-export const MAX_DRILL_POINT_ANGLE = 150;
 /** The angles the panel offers at a click: a spot drill, a common twist drill, a split-point drill for harder stock. */
 export const DRILL_POINT_ANGLES = [90, 118, 135] as const;
 
@@ -48,6 +49,8 @@ export function drillPointLength(diameter: number, angle: number) {
  */
 export function shapeTakesDrillPoint(shape: WorkplaneShape) {
   // A slotted screw hole (Discussion #1531) keeps a flat bottom: a drill leaves no slot.
+  // A slice of a cylinder is no drilled hole: a drill leaves a round one.
+  if (shapeCylinderSlice(shape) !== undefined) return false;
   return DRILL_POINT_KINDS.has(shape.kind) && Boolean(shape.hole) && !(shape.kind !== "cylinder" && shape.screwHoleSlot) && !shape.importedMesh && !shape.groupedShapes?.length && !shapeHasShapeDeform(shape);
 }
 
@@ -75,11 +78,19 @@ export function shapeDrillPointLength(shape: WorkplaneShape) {
 export function pointInDrillPoint(shape: WorkplaneShape, x: number, y: number, z: number, tolerance = 0) {
   const length = shapeDrillPointLength(shape);
   if (length <= 0 || y > tolerance || y < -length - tolerance) return false;
-  const diameter = shapeDrillPointDiameter(shape);
-  const stretch = shape.kind === "cylinder" ? 1 : shapeDepth(shape) / Math.max(0.001, shapeWidth(shape));
   const share = Math.max(0, Math.min(1, 1 + y / length));
-  const rx = (diameter / 2) * share + tolerance;
-  const rz = (diameter / 2) * stretch * share + tolerance;
+  let rx: number;
+  let rz: number;
+  if (shape.kind === "cylinder") {
+    // createPrismGeometry stretches the cylinder and its drill point cone to width x depth.
+    rx = (shapeWidth(shape) / 2) * share + tolerance;
+    rz = (shapeDepth(shape) / 2) * share + tolerance;
+  } else {
+    const diameter = shapeDrillPointDiameter(shape);
+    const stretch = shapeDepth(shape) / Math.max(0.001, shapeWidth(shape));
+    rx = (diameter / 2) * share + tolerance;
+    rz = (diameter / 2) * stretch * share + tolerance;
+  }
   if (rx <= 0 || rz <= 0) return false;
   return (x / rx) ** 2 + (z / rz) ** 2 <= 1;
 }
