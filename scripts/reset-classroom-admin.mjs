@@ -1,4 +1,6 @@
 // Run with the application stopped. Never pass a password as a command-line argument.
+// Works on the host (sudo node ...) or inside the image (see docs/CLASSROOM.de.md); either way the
+// database keeps its owner, so the container user can still read it afterwards.
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID, scryptSync } from "node:crypto";
@@ -28,6 +30,7 @@ async function password(prompt) {
 }
 try {
   const file = path.join(root, "classroom.json");
+  const owner = await fs.stat(file);
   const db = JSON.parse(await fs.readFile(file, "utf8"));
   if (db.version !== 1) throw new Error("Unsupported store version");
   const secret = await password("Neues Admin-Passwort (mindestens 12 Zeichen): ");
@@ -36,6 +39,8 @@ try {
   db.adminHash = `${salt}:${scryptSync(secret, salt, 64).toString("hex")}`;
   const tmp = `${file}.${randomUUID()}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(db), { mode: 0o600, flag: "wx" });
+  // Written by root (sudo), the file would belong to root with mode 600 and the server could no longer read it.
+  if (typeof process.getuid === "function" && process.getuid() === 0) await fs.chown(tmp, owner.uid, owner.gid);
   await fs.rename(tmp, file);
   await fs.rm(path.join(root, "sessions"), { recursive: true, force: true });
   console.log("Admin-Passwort geändert; vorhandene Sitzungen entfernt.");
