@@ -1,7 +1,7 @@
 "use client";
 
-import { ClassroomShell } from "@/components/classroom/ClassroomShell";
-import { editorStorage, scopedDatabase, scopedKey, classroomFetch, workspaceUrl, workspacePageUrl, classroomWorkspace } from "@/lib/classroom/client";
+import { editorStorage, scopedDatabase, scopedKey, classroomFetch as fetch, workspaceUrl, workspacePageUrl, classroomWorkspace } from "@/lib/classroom/client";
+// Im Klassenraum gehen alle Anfragen dieser Seite mit dem Arbeitsbereich des Schülers raus; ohne Klassenraum ist es das normale fetch.
 
 import { requestPersistentStorage } from "@/lib/persistentStorage";
 import { NoticeHelpLink } from "@/components/NoticeHelpLink";
@@ -655,7 +655,7 @@ async function openProjectShapesDb() {
   if (typeof window !== "undefined" && window.indexedDB) {
     let migratedBefore = false;
     try {
-      migratedBefore = editorStorage().getItem(LEGACY_PROJECT_SHAPES_MIGRATED_KEY) !== null;
+      migratedBefore = window.localStorage.getItem(LEGACY_PROJECT_SHAPES_MIGRATED_KEY) !== null;
     } catch {
       // Without localStorage, fall back to running once per session.
     }
@@ -665,7 +665,7 @@ async function openProjectShapesDb() {
         PROJECT_SHAPE_RESOURCES_STORE_NAME,
       ]).then(() => {
         try {
-          editorStorage().setItem(LEGACY_PROJECT_SHAPES_MIGRATED_KEY, String(Date.now()));
+          window.localStorage.setItem(LEGACY_PROJECT_SHAPES_MIGRATED_KEY, String(Date.now()));
         } catch {
           // Ignore storage write refusal.
         }
@@ -1263,7 +1263,7 @@ function projectNameFromFileName(fileName: string) {
   return fileName.replace(/\.[^.]+$/, "").trim() || "Imported design";
 }
 
-function Home() {
+export default function Home() {
   useLanguage();
   const [mounted, setMounted] = useState(false);
   const [view, setView] = useState<AppView>("dashboard");
@@ -1710,7 +1710,7 @@ function Home() {
       let payload: Listing;
       for (;;) {
         const query = wanted ? `?path=${encodeURIComponent(wanted)}` : "";
-        response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}${query}`, { cache: "no-store", signal: controller.signal });
+        response = await fetch(`${SHARED_PROJECTS_ENDPOINT}${query}`, { cache: "no-store", signal: controller.signal });
         payload = await response.json() as Listing;
         if (seq !== sharedRefreshSeqRef.current || controller.signal.aborted) return;
         // A folder deleted or renamed in another tab answers 404 without "enabled": that hid the whole server tab.
@@ -1770,7 +1770,7 @@ function Home() {
       setSharedSearchLoading(true);
       void (async () => {
         try {
-          const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?search=${encodeURIComponent(term)}`, {
+          const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?search=${encodeURIComponent(term)}`, {
             cache: "no-store",
             signal: controller.signal,
           });
@@ -2360,7 +2360,7 @@ function Home() {
       current.map((project) => (project.id === snapshot.projectId ? { ...project, shapes: snapshot.shapes, updatedAt: version } : project)),
     );
     try {
-      const response = await classroomFetch("/api/project-thumbnail", {
+      const response = await fetch("/api/project-thumbnail", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ dataUrl: snapshot.image, projectId: snapshot.projectId }),
@@ -2402,7 +2402,7 @@ function Home() {
     if (!project.thumbnailUrl) return true;
     if (project.thumbnailUrl.startsWith("data:")) return false;
     try {
-      const response = await classroomFetch(project.thumbnailUrl, { cache: "no-store" });
+      const response = await fetch(project.thumbnailUrl, { cache: "no-store" });
       return response.status === 404;
     } catch {
       return false;
@@ -2770,7 +2770,7 @@ function Home() {
     try {
       // After an upload of its working copy still on its way: the newest file, not the older one over that copy.
       const { live } = await settledSharedCard(sharedProject);
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(live.path ?? "", live.fileName)}`, { cache: "no-store" });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(live.path ?? "", live.fileName)}`, { cache: "no-store" });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({})) as { error?: string };
         throw new Error(payload.error ?? t("error.sharedFailDownload"));
@@ -2805,7 +2805,7 @@ function Home() {
     void (async () => {
       try {
         const query = request.folder ? `?path=${encodeURIComponent(request.folder)}` : "";
-        const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}${query}`, { cache: "no-store" });
+        const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}${query}`, { cache: "no-store" });
         const payload = await response.json().catch(() => ({})) as { projects?: SharedProject[]; error?: string };
         const found = response.ok && Array.isArray(payload.projects)
           ? payload.projects.find((candidate) => candidate.fileName === request.fileName)
@@ -2853,7 +2853,7 @@ function Home() {
       return next;
     });
     projectIds.forEach((projectId) => {
-      if (!STATIC_EXPORT_BUILD) void classroomFetch(`/api/project-thumbnail?projectId=${encodeURIComponent(projectId)}`, { method: "DELETE" }).catch(() => undefined);
+      if (!STATIC_EXPORT_BUILD) void fetch(`/api/project-thumbnail?projectId=${encodeURIComponent(projectId)}`, { method: "DELETE" }).catch(() => undefined);
       knownDesignThumbnails.delete(projectId);
       void deleteDesignThumbnail(projectId);
       void deleteProjectShapes(projectId).catch(() => setDashboardNotice(t("notice.projectShapesDeleteFailed")));
@@ -2872,7 +2872,7 @@ function Home() {
     try {
       // With the name and revision a save or rename of its working copy left (Antigravity round 35).
       const { live } = await settledSharedCard(sharedProject);
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(live.path ?? "", live.fileName)}`, {
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(live.path ?? "", live.fileName)}`, {
         method: "DELETE",
         headers: { "If-Match": `"${live.revision}"` },
       });
@@ -2982,7 +2982,7 @@ function Home() {
       const step = async (): Promise<SharedProject | undefined> => {
         const query = new URLSearchParams({ fileName: live.fileName, moveTo: targetPath });
         if (from) query.set("path", from);
-        const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, {
+        const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, {
           method: "POST",
           headers: { "If-Match": `"${live.revision}"` },
         });
@@ -3040,7 +3040,7 @@ function Home() {
       const { live } = await settledSharedCard(sharedProject);
       const query = new URLSearchParams({ fileName: live.fileName, copyTo: name });
       if (live.path) query.set("path", live.path);
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, {
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, {
         method: "POST",
         headers: { "If-Match": `"${live.revision}"` },
       });
@@ -3077,7 +3077,7 @@ function Home() {
       const where = live.path ?? "";
       const fileName = live.fileName;
       const existing = workingId ? projectsRef.current.find((project) => project.id === workingId) : undefined;
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(where, fileName)}`, { cache: "no-store" });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(where, fileName)}`, { cache: "no-store" });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({})) as { error?: string };
         throw new Error(payload.error ?? t("notice.openSharedFailed"));
@@ -3128,7 +3128,7 @@ function Home() {
         ? current.map((candidate) => (candidate.id === project.id ? project : candidate))
         : [project, ...current]);
       // Stored here: now the file on the server can go, but only the one that was fetched.
-      const removal = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(where, fileName)}`, {
+      const removal = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(where, fileName)}`, {
         method: "DELETE",
         headers: { "If-Match": `"${revision}"` },
       }).catch(() => null);
@@ -3152,7 +3152,7 @@ function Home() {
     const projectId = activeProjectId;
     if (!projectId || !projects.some((project) => project.id === projectId)) throw new Error(t("status.sharedNoProject"));
     const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    const thumbnailResponse = await classroomFetch(thumbnailDataUrl);
+    const thumbnailResponse = await fetch(thumbnailDataUrl);
     const thumbnail = await thumbnailResponse.blob();
     if (thumbnail.type !== "image/png" || thumbnail.size === 0) throw new Error("Could not prepare the shared project thumbnail");
     let failure: (Error & { conflict?: boolean }) | null = null;
@@ -3184,7 +3184,7 @@ function Home() {
       formData.append("thumbnail", thumbnail, `${fileName}.png`);
       const description = readDesignDescription(activeProject.id);
       if (description) formData.append("description", description);
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(targetPath, fileName)}`, { method: "POST", headers, body: formData });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(targetPath, fileName)}`, { method: "POST", headers, body: formData });
       const payload = await response.json().catch(() => ({})) as { error?: string; project?: SharedProject };
       if (!response.ok || !payload.project) {
         failure = new Error(payload.error ?? t("notice.saveSharedFailed"));
@@ -3219,7 +3219,7 @@ function Home() {
     const query = new URLSearchParams({ exportFile: fileName });
     if (targetPath) query.set("path", targetPath);
     if (overwrite) query.set("overwrite", "1");
-    const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST", body: blob });
+    const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST", body: blob });
     const payload = await response.json().catch(() => ({})) as { error?: string; exists?: boolean; file?: { fileName: string; path: string } };
     if (!response.ok || !payload.file) {
       const failure = new Error(payload.error ?? t("notice.saveSharedFailed"));
@@ -3256,7 +3256,7 @@ function Home() {
       if (description) formData.append("description", description);
       payload = formData;
     }
-    const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(targetPath, fileName)}`, {
+    const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${storeQuery(targetPath, fileName)}`, {
       method: "POST",
       headers: { "If-None-Match": "*" },
       body: payload,
@@ -3310,7 +3310,7 @@ function Home() {
     for (const name of names) {
       const query = new URLSearchParams({ folder: name });
       if (path) query.set("path", path);
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" }).catch(() => null);
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" }).catch(() => null);
       if (!response || (!response.ok && response.status !== 409)) return path;
       path = path ? `${path}/${name}` : name;
     }
@@ -3472,7 +3472,7 @@ function Home() {
       // From the browser tab while the students' folder is open on the server tab: into the teacher's own top folder.
       const where = writableStorePath(sharedPathRef.current);
       if (where) query.set("path", where);
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" });
       const payload = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? t("notice.folderCreateFailed"));
       await refreshSharedProjects();
@@ -3505,7 +3505,7 @@ function Home() {
       // A save into the folder still on its way would otherwise land under the old path (Antigravity round 35).
       await settledSavesUnder(folderPath);
       const query = new URLSearchParams({ path: folderPath, renameTo: wanted });
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" });
       const payload = await response.json().catch(() => ({})) as { error?: string; path?: string };
       if (!response.ok || typeof payload.path !== "string") throw new Error(payload.error ?? t("notice.folderRenameFailed"));
       const renamedTo = payload.path;
@@ -3542,7 +3542,7 @@ function Home() {
     try {
       await settledSavesUnder(folderPath);
       const query = new URLSearchParams({ path: folderPath, moveFolderTo: targetPath });
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "POST" });
       const payload = await response.json().catch(() => ({})) as { error?: string; path?: string };
       if (!response.ok || typeof payload.path !== "string") throw new Error(payload.error ?? t("notice.folderMoveFailed"));
       const movedTo = payload.path;
@@ -3585,7 +3585,7 @@ function Home() {
       await settledSavesUnder(folderPath);
       const query = new URLSearchParams({ path: folderPath, deleteFolder: "1" });
       if (recursive) query.set("recursive", "1");
-      const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "DELETE" });
+      const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, { method: "DELETE" });
       const payload = await response.json().catch(() => ({})) as { error?: string; deleted?: boolean };
       if (!response.ok || !payload.deleted) throw new Error(payload.error ?? t("notice.folderDeleteFailed"));
       // What was inside is gone from the server, and so are the working copies of it here (#265).
@@ -3990,7 +3990,7 @@ function Home() {
     let serverFiles: Promise<Set<string> | null> | null = null;
     const serverStillHasAny = async (cards: DashboardProject[]) => {
       if (!sharedEnabledRef.current) return true;
-      serverFiles ??= classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?all=1`, { cache: "no-store" })
+      serverFiles ??= fetch(`${SHARED_PROJECTS_ENDPOINT}?all=1`, { cache: "no-store" })
         .then(async (response) => {
           if (!response.ok) return null;
           const payload = await response.json() as { projects?: Array<{ fileName: string; path?: string }>; emptyFolders?: unknown; truncated?: boolean };
@@ -4419,7 +4419,7 @@ function Home() {
     const removals = deleted.map((project) => {
       const projectId = project.id;
       if (!STATIC_EXPORT_BUILD) {
-        void classroomFetch(`/api/project-thumbnail?projectId=${encodeURIComponent(projectId)}`, { method: "DELETE" }).catch(() => undefined);
+        void fetch(`/api/project-thumbnail?projectId=${encodeURIComponent(projectId)}`, { method: "DELETE" }).catch(() => undefined);
       }
       knownDesignThumbnails.delete(projectId);
       void deleteDesignThumbnail(projectId);
@@ -4647,7 +4647,7 @@ function Home() {
         if (!binding || name === binding.fileName.replace(/\.(lyl|skf)$/i, "")) return undefined;
         const query = new URLSearchParams(storeQuery(binding.path ?? "", binding.fileName));
         query.set("renameFileTo", name);
-        const response = await classroomFetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, {
+        const response = await fetch(`${SHARED_PROJECTS_ENDPOINT}?${query.toString()}`, {
           method: "POST",
           headers: { "If-Match": `"${binding.revision}"` },
         });
@@ -7512,4 +7512,3 @@ function StaticIntro() {
   );
 }
 
-export default function Page() { return <ClassroomShell><Home /></ClassroomShell>; }

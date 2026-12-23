@@ -20,7 +20,8 @@ describe("audit gp-01: start page storage, cross-tab sync, and races", () => {
 
   it("initializes projectsJsonRef on mount and re-hydrates thumbnails on cross-tab storage events", async () => {
     const source = await fs.readFile(path.join(process.cwd(), "apps/web/src/app/page.tsx"), "utf8");
-    expect(source).toContain('projectsJsonRef.current = window.localStorage.getItem(PROJECTS_STORAGE_KEY) ?? "[]"');
+    // Klassenraum-Fork: Die Liste liegt pro Schüler-Arbeitsbereich, daher editorStorage() statt window.localStorage.
+    expect(source).toContain('projectsJsonRef.current = editorStorage().getItem(PROJECTS_STORAGE_KEY) ?? "[]"');
     expect(source).toContain("withStoredThumbnails(readProjects(), knownDesignThumbnails)");
 
     // Functional check on withStoredThumbnails: thumbnails survive a cross-tab list reload with thumbnailUrl: null.
