@@ -134,7 +134,7 @@ Danach unter „Anmeldung für Lehrkräfte“ (oder `/?admin=1`) mit dem neuen P
 
 ## Design der 3D-Druck Werkstatt
 
-Anmeldung, Kursverwaltung und die Leiste im Editor tragen das Design der Website [3d-druck.kleine-huster.de](https://3d-druck.kleine-huster.de/): Schrift Bahnschrift (unter Windows) bzw. die mitgelieferte Barlow, JetBrains Mono für Codes, Werkstatt-Orange. Auf der hellen Anmeldeseite läuft links eine 3D-Animation: Teile fliegen auf dem Raster zusammen (Rakete, Stifthalter mit ausgeschnittenen Löchern, Roboter). Wer in den Systemeinstellungen „Bewegung reduzieren“ eingeschaltet hat, sieht ein Standbild. Alles steht in eigenen Dateien, damit Updates von layerling sie nicht überschreiben:
+Anmeldung, Kursverwaltung und die Leiste im Editor tragen das Design der Website [3d-druck.kleine-huster.de](https://3d-druck.kleine-huster.de/): Schrift Bahnschrift (unter Windows) bzw. die mitgelieferte Barlow, JetBrains Mono für Codes, Werkstatt-Orange. Auf der hellen Anmeldeseite läuft links eine 3D-Animation: Teile fliegen in Dauerschleife auf dem Raster zusammen (Rakete, Stifthalter mit ausgeschnittenen Löchern, Roboter), ohne Beschriftung. Wer in den Systemeinstellungen „Bewegung reduzieren“ eingeschaltet hat, sieht ein Standbild. Alles steht in eigenen Dateien, damit Updates von layerling sie nicht überschreiben:
 
 - `apps/web/src/components/classroom/werkstatt.css`: Schriften und Akzentfarbe, auch für Startseite und Editor von layerling;
 - `apps/web/src/components/classroom/WerkstattShowcase.tsx`: die Animation auf der Anmeldeseite (three.js, wird erst dort nachgeladen);

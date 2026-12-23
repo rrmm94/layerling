@@ -19,10 +19,9 @@ type Part = {
   hole?: boolean;
 };
 type Model = {
-  caption: string[];
   group: THREE_NS.Group;
   parts: Part[];
-  /** Ab dieser Zeit die zweite Beschriftung und, beim Stifthalter, das Ausschneiden. */
+  /** Ab dieser Zeit schneidet der Stifthalter seine Löcher aus. */
   switchAt: number;
   onSwitch?: () => void;
   reset?: () => void;
@@ -135,7 +134,7 @@ function buildModels(T: Three): Model[] {
     add(group, parts, new T.TorusGeometry(0.32, 0.09, 16, 40), mat(COLORS.aqua), [0, 2.3, 0.7], 2.2, { from: [0, 2.3, 5] });
     add(group, parts, new T.CylinderGeometry(0.26, 0.26, 0.08, 32), mat(COLORS.sun), [0, 2.3, 0.68], 2.45, { rotation: [Math.PI / 2, 0, 0], from: [0, 2.3, 5] });
     add(group, parts, new T.CylinderGeometry(0.5, 0.36, 0.35, 32), mat(COLORS.violet), [0, 0.12, 0], 2.75, { from: [0, -3, 0] });
-    models.push({ caption: ["Grundformen auf das Raster setzen", "Stapeln und ausrichten"], group, parts, switchAt: 1.6 });
+    models.push({ group, parts, switchAt: 1.6 });
   }
 
   // Stifthalter: Zylinder als Loch, dann gruppieren
@@ -164,7 +163,6 @@ function buildModels(T: Three): Model[] {
     cut.visible = false;
     group.add(cut);
     models.push({
-      caption: ["Zylinder als Loch markieren", "Gruppieren schneidet die Löcher aus"],
       group,
       parts,
       switchAt: 3.6,
@@ -199,7 +197,7 @@ function buildModels(T: Three): Model[] {
     add(group, parts, new T.CylinderGeometry(0.06, 0.06, 0.6, 16), mat(COLORS.white), [0, 3.85, 0], 2.0, { from: [0, 8, 0] });
     add(group, parts, new T.SphereGeometry(0.17, 24, 16), mat(COLORS.coral), [0, 4.2, 0], 2.15, { from: [0, 9, 0] });
     for (const x of [-1.38, 1.38]) add(group, parts, box(0.42, 1.35, 0.42), mat(COLORS.mint), [x, 1.75, 0], 2.4 + (x > 0 ? 0.2 : 0), { rotation: [0, 0, x > 0 ? -0.25 : 0.25], from: [x * 4, 1.75, 0], spin: 0.8 });
-    models.push({ caption: ["Teile verschieben und drehen", "Fertig zum Drucken"], group, parts, switchAt: 3.6 });
+    models.push({ group, parts, switchAt: 3.6 });
   }
   return models;
 }
@@ -208,7 +206,6 @@ export function WerkstattShowcase() {
   const hostRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
   const rippleRef = useRef<HTMLDivElement>(null);
-  const [caption, setCaption] = useState("");
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -320,7 +317,6 @@ export function WerkstattShowcase() {
         let modelStart = 0;
         let clock = 0;
         let last = performance.now();
-        let shownCaption = "";
         let switched = false;
         const landed = new Set<Part>();
         const worldTarget = new T.Vector3();
@@ -363,7 +359,6 @@ export function WerkstattShowcase() {
         if (reduced) {
           showModel(0);
           pose(models[0], 5);
-          setCaption(models[0].caption[1]);
           renderer.render(scene, camera);
         }
 
@@ -384,11 +379,6 @@ export function WerkstattShowcase() {
           if (!switched && t >= m.switchAt) {
             switched = true;
             m.onSwitch?.();
-          }
-          const text = m.caption[t >= m.switchAt ? 1 : 0];
-          if (text !== shownCaption) {
-            shownCaption = text;
-            setCaption(text);
           }
           pose(m, t);
           turntable.rotation.y = -0.25 + Math.sin(clock * 0.3) * 0.3 + t * 0.05;
@@ -451,7 +441,6 @@ export function WerkstattShowcase() {
             <svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2l15 9.5-6.4 1.3 3.9 7.3-2.9 1.5-3.9-7.4L4 18z" fill="#1d2833" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg>
           </div>
           <div className="school-showcase-ripple" ref={rippleRef} />
-          {caption && <div className="school-showcase-caption" key={caption}>{caption}</div>}
         </>
       )}
     </div>
