@@ -88,6 +88,10 @@ cad.deine-schule.example {
 
 Nach einer Änderung `docker compose up -d` ausführen. Host und Forwarding-Header korrekt weiterreichen. Bei einem Reverse Proxy in einem anderen Container dessen Docker-Netzwerk verwenden; dessen `127.0.0.1` ist nicht der Ubuntu-Host. Secure-Cookies werden über gewöhnliches LAN-HTTP nicht gesendet.
 
+### Build bricht mit „JavaScript heap out of memory“ ab
+
+Node darf beim Bauen standardmäßig nur einen Teil des Arbeitsspeichers nutzen. Die Compose-Dateien geben ihm 4096 MB (`LAYERLING_BUILD_MEMORY_MB`). Auf einem Server mit wenig Arbeitsspeicher in `.env` anpassen, z. B. `LAYERLING_BUILD_MEMORY_MB=3072` und `LAYERLING_BUILD_CPUS=1` (ein Build-Prozess statt zwei braucht weniger Speicher, dauert aber länger). Der Wert sollte unter freiem Arbeitsspeicher plus Swap liegen (`free -h`). Danach erneut `docker compose up -d --build`.
+
 ### Daten, Backups und Updates
 
 Das benannte Volume `layerling_classroom-data` (bei einer übernommenen Installation das in `.env` festgehaltene `LAYERLING_DATA_VOLUME`) enthält:
