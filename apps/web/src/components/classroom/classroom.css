@@ -730,13 +730,13 @@
 }
 .school-workspace-bar {
   height: 39px;
-  background: #1d2833;
+  background: #fff;
   border-bottom: 2px solid #f26b2a;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  color: #f2f5f7;
+  color: #151c22;
   font:
     13px var(--school-font),
     sans-serif;
@@ -746,7 +746,7 @@
   color: #f26b2a;
 }
 .school-workspace-bar > span > span {
-  color: #aab6c0;
+  color: #58646e;
 }
 .school-workspace-bar > span,
 .school-workspace-bar > div {
@@ -760,14 +760,14 @@
   gap: 7px;
   background: transparent;
   color: inherit;
-  border: 1px solid #34424f;
+  border: 1px solid #dfe4e8;
   border-radius: 6px;
   font: inherit;
   padding: 4px 9px;
   cursor: pointer;
 }
 .school-workspace-bar button:hover {
-  border-color: #aab6c0;
+  border-color: #f26b2a;
 }
 .school-workspace-bar a {
   color: inherit;
@@ -1351,8 +1351,8 @@ html[data-classroom-touch="true"] .school-editor-container .shape-menu-trigger {
   min-height: 340px;
   border-radius: 14px;
   overflow: hidden;
-  background: radial-gradient(120% 90% at 50% 38%, #2b3a47 0%, #1d2833 55%, #151d25 100%);
-  box-shadow: inset 0 0 0 1px #34424f;
+  background: radial-gradient(120% 90% at 50% 38%, #ffffff 0%, #f6f8f9 55%, #eaeef1 100%);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .school-showcase > canvas {
   position: absolute;
@@ -1368,7 +1368,7 @@ html[data-classroom-touch="true"] .school-editor-container .shape-menu-trigger {
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.25s ease;
-  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45));
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.25));
   will-change: transform;
 }
 .school-showcase-ripple {
@@ -1400,9 +1400,9 @@ html[data-classroom-touch="true"] .school-editor-container .shape-menu-trigger {
   bottom: 18px;
   padding: 8px 14px;
   border-radius: 6px;
-  background: rgba(21, 28, 34, 0.78);
-  border: 1px solid #34424f;
-  color: #f2f5f7;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--line);
+  color: var(--ink);
   font-family: var(--school-font-mono);
   font-size: 13px;
   letter-spacing: 0.02em;

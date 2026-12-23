@@ -22,7 +22,6 @@ services:
       LAYERLING_COOKIE_SECURE: ${LAYERLING_COOKIE_SECURE:-true}
       LAYERLING_ALLOWED_ORIGINS: ${LAYERLING_ALLOWED_ORIGINS:-}
       LAYERLING_DEFAULT_THEME: silver
-      LAYERLING_SIMPLE_MODE: "always"
     volumes:
       - classroom-data:/var/lib/layerling
     healthcheck:

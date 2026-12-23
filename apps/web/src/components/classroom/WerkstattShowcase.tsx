@@ -230,21 +230,21 @@ export function WerkstattShowcase() {
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         renderer.outputColorSpace = T.SRGBColorSpace;
         renderer.toneMapping = T.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.05;
+        renderer.toneMappingExposure = 0.95;
         renderer.shadowMap.enabled = true;
         renderer.shadowMap.type = T.PCFSoftShadowMap;
         renderer.domElement.setAttribute("aria-hidden", "true");
         host.prepend(renderer.domElement);
 
         const scene = new T.Scene();
-        scene.fog = new T.Fog(COLORS.navy, 16, 34);
+        scene.fog = new T.Fog(0xf3f5f6, 18, 38);
         const camera = new T.PerspectiveCamera(30, 1, 0.1, 100);
         camera.position.set(9.5, 8, 11.8);
         const lookAt = new T.Vector3(0, 1.7, 0);
         camera.lookAt(lookAt);
 
-        scene.add(new T.HemisphereLight(0xffffff, 0x26333f, 1.6));
-        const sun = new T.DirectionalLight(0xffffff, 2.2);
+        scene.add(new T.HemisphereLight(0xffffff, 0xc9d2d9, 1.9));
+        const sun = new T.DirectionalLight(0xffffff, 2.0);
         sun.position.set(5, 11, 6);
         sun.castShadow = true;
         sun.shadow.mapSize.set(1024, 1024);
@@ -256,14 +256,14 @@ export function WerkstattShowcase() {
         rim.position.set(-6, 4, -5);
         scene.add(rim);
 
-        const grid = new T.GridHelper(40, 40, 0x62737f, 0x46555f);
+        const grid = new T.GridHelper(40, 40, 0xb3bfc8, 0xc9d2d9);
         (grid.material as THREE_NS.Material).transparent = true;
-        (grid.material as THREE_NS.Material).opacity = 0.9;
+        (grid.material as THREE_NS.Material).opacity = 1;
         scene.add(grid);
-        const fine = new T.GridHelper(40, 160, 0x2f3d48, 0x2f3d48);
+        const fine = new T.GridHelper(40, 160, 0xe1e6ea, 0xe1e6ea);
         fine.position.y = -0.002;
         scene.add(fine);
-        const ground = new T.Mesh(new T.PlaneGeometry(40, 40), new T.ShadowMaterial({ opacity: 0.32 }));
+        const ground = new T.Mesh(new T.PlaneGeometry(40, 40), new T.ShadowMaterial({ opacity: 0.16 }));
         ground.rotation.x = -Math.PI / 2;
         ground.receiveShadow = true;
         scene.add(ground);
@@ -448,7 +448,7 @@ export function WerkstattShowcase() {
       {!failed && (
         <>
           <div className="school-showcase-cursor" ref={cursorRef}>
-            <svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2l15 9.5-6.4 1.3 3.9 7.3-2.9 1.5-3.9-7.4L4 18z" fill="#fff" stroke="#1d2833" strokeWidth="1.5" strokeLinejoin="round" /></svg>
+            <svg width="22" height="22" viewBox="0 0 24 24"><path d="M4 2l15 9.5-6.4 1.3 3.9 7.3-2.9 1.5-3.9-7.4L4 18z" fill="#1d2833" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg>
           </div>
           <div className="school-showcase-ripple" ref={rippleRef} />
           {caption && <div className="school-showcase-caption" key={caption}>{caption}</div>}
