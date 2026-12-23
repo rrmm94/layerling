@@ -24,6 +24,10 @@ ENV LAYERLING_BUILD_CPUS=$LAYERLING_BUILD_CPUS
 # Speicher für Node beim Bauen. Ohne Angabe richtet sich Node nach dem Arbeitsspeicher des Rechners und bricht auf
 # kleinen Servern mit "JavaScript heap out of memory" ab. Kleiner als der freie Arbeitsspeicher (plus Swap) halten.
 ARG LAYERLING_BUILD_MEMORY_MB=4096
+# Die Typen prüft die CI auf GitHub vor jedem Merge (npm run typecheck). Auf dem Server dauert die Prüfung von next
+# build auf kleinen Rechnern sehr lange und braucht viel Speicher; mit 0 läuft sie trotzdem.
+ARG LAYERLING_TYPES_CHECKED=1
+ENV LAYERLING_TYPES_CHECKED=$LAYERLING_TYPES_CHECKED
 ENV NODE_OPTIONS=--max-old-space-size=$LAYERLING_BUILD_MEMORY_MB
 ARG NEXT_PUBLIC_SOURCE_CODE_URL=https://github.com/rrmm94/layerling
 ENV NEXT_PUBLIC_SOURCE_CODE_URL=$NEXT_PUBLIC_SOURCE_CODE_URL

@@ -92,6 +92,8 @@ In `compose.yaml` steht nur der Port (`${LAYERLING_PORT:-4006}:3000`), damit Doc
 
 Node darf beim Bauen standardmäßig nur einen Teil des Arbeitsspeichers nutzen. Die Compose-Dateien geben ihm 4096 MB (`LAYERLING_BUILD_MEMORY_MB`). Auf einem Server mit wenig Arbeitsspeicher in `.env` anpassen, z. B. `LAYERLING_BUILD_MEMORY_MB=3072` und `LAYERLING_BUILD_CPUS=1` (ein Build-Prozess statt zwei braucht weniger Speicher, dauert aber länger). Der Wert sollte unter freiem Arbeitsspeicher plus Swap liegen (`free -h`). Danach erneut `docker compose up -d --build`.
 
+Die Typprüfung von `next build` ist im Docker-Build abgeschaltet (`LAYERLING_TYPES_CHECKED=1`), weil die CI auf GitHub die Typen vor jedem Merge prüft; auf kleinen Servern hing der Build dort sonst stundenlang. Mit `LAYERLING_TYPES_CHECKED=0` in `.env` läuft sie wieder mit.
+
 ### Daten, Backups und Updates
 
 Das benannte Volume `layerling_classroom-data` (bei einer übernommenen Installation das in `.env` festgehaltene `LAYERLING_DATA_VOLUME`) enthält:
