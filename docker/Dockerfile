@@ -21,6 +21,10 @@ ENV LAYERLING_STANDALONE=true
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG LAYERLING_BUILD_CPUS=2
 ENV LAYERLING_BUILD_CPUS=$LAYERLING_BUILD_CPUS
+# Speicher für Node beim Bauen. Ohne Angabe richtet sich Node nach dem Arbeitsspeicher des Rechners und bricht auf
+# kleinen Servern mit "JavaScript heap out of memory" ab. Kleiner als der freie Arbeitsspeicher (plus Swap) halten.
+ARG LAYERLING_BUILD_MEMORY_MB=4096
+ENV NODE_OPTIONS=--max-old-space-size=$LAYERLING_BUILD_MEMORY_MB
 ARG NEXT_PUBLIC_SOURCE_CODE_URL=https://github.com/rrmm94/layerling
 ENV NEXT_PUBLIC_SOURCE_CODE_URL=$NEXT_PUBLIC_SOURCE_CODE_URL
 RUN npm run build

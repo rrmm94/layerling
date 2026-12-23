@@ -73,7 +73,7 @@ Bei fehlendem oder zu kurzem Admin-Passwort nennt die API die Voraussetzung. Das
 Die Root-Konfiguration startet mit direktem **LAN-Zugriff auf Port 4006** und HTTP-Cookies. Für eine öffentliche Adresse mit HTTPS hinter einem Reverse Proxy stattdessen in `.env` setzen:
 
 ```ini
-LAYERLING_BIND_ADDRESS=127.0.0.1
+LAYERLING_PORT=127.0.0.1:4006
 LAYERLING_COOKIE_SECURE=true
 LAYERLING_ALLOWED_ORIGINS=https://cad.deine-schule.example
 ```
@@ -86,7 +86,11 @@ cad.deine-schule.example {
 }
 ```
 
-Nach einer Änderung `docker compose up -d` ausführen. Host und Forwarding-Header korrekt weiterreichen. Bei einem Reverse Proxy in einem anderen Container dessen Docker-Netzwerk verwenden; dessen `127.0.0.1` ist nicht der Ubuntu-Host. Secure-Cookies werden über gewöhnliches LAN-HTTP nicht gesendet.
+In `compose.yaml` steht nur der Port (`${LAYERLING_PORT:-4006}:3000`), damit Dockge ihn als Link auf den Server anzeigt; `LAYERLING_BIND_ADDRESS` wird dort nicht mehr ausgewertet. Nach einer Änderung `docker compose up -d` ausführen. Host und Forwarding-Header korrekt weiterreichen. Bei einem Reverse Proxy in einem anderen Container dessen Docker-Netzwerk verwenden; dessen `127.0.0.1` ist nicht der Ubuntu-Host. Secure-Cookies werden über gewöhnliches LAN-HTTP nicht gesendet.
+
+### Build bricht mit „JavaScript heap out of memory“ ab
+
+Node darf beim Bauen standardmäßig nur einen Teil des Arbeitsspeichers nutzen. Die Compose-Dateien geben ihm 4096 MB (`LAYERLING_BUILD_MEMORY_MB`). Auf einem Server mit wenig Arbeitsspeicher in `.env` anpassen, z. B. `LAYERLING_BUILD_MEMORY_MB=3072` und `LAYERLING_BUILD_CPUS=1` (ein Build-Prozess statt zwei braucht weniger Speicher, dauert aber länger). Der Wert sollte unter freiem Arbeitsspeicher plus Swap liegen (`free -h`). Danach erneut `docker compose up -d --build`.
 
 ### Daten, Backups und Updates
 

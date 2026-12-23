@@ -9,6 +9,8 @@ services:
       dockerfile: docker/Dockerfile
       args:
         NEXT_PUBLIC_SOURCE_CODE_URL: ${LAYERLING_SOURCE_CODE_URL:-https://github.com/rrmm94/layerling}
+        LAYERLING_BUILD_MEMORY_MB: ${LAYERLING_BUILD_MEMORY_MB:-4096}
+        LAYERLING_BUILD_CPUS: ${LAYERLING_BUILD_CPUS:-2}
     restart: unless-stopped
     ports:
       - "${LAYERLING_BIND_ADDRESS:-127.0.0.1}:${LAYERLING_PORT:-4006}:3000"
