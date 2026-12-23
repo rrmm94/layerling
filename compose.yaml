@@ -14,7 +14,9 @@ services:
         LAYERLING_BUILD_CPUS: ${LAYERLING_BUILD_CPUS:-2}
     restart: unless-stopped
     ports:
-      - "${LAYERLING_BIND_ADDRESS:-0.0.0.0}:${LAYERLING_PORT:-4006}:3000"
+      # Nur der Port, damit Dockge "4006" anzeigt und auf http://<Server>:4006 verlinkt. Hinter einem
+      # Reverse Proxy in .env LAYERLING_PORT=127.0.0.1:4006 setzen, dann ist der Port nur lokal erreichbar.
+      - "${LAYERLING_PORT:-4006}:3000"
     environment:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
