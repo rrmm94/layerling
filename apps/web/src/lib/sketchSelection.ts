@@ -9,21 +9,7 @@ export type SketchSelection =
 
 export type SketchSelectableEntity = { kind: "point" | "segment"; id: string };
 
-/**
- * Shift+click in the sketch: adds a point or line to the selection, or takes it
- * out if it is already in. What is left collapses to the plain single kinds, so
- * one remaining point still gets the point tools (corner, smooth, split) and
- * nothing left means no selection at all.
- */
-export function toggleSketchSelection(selected: SketchSelection, entity: SketchSelectableEntity): SketchSelection {
-  const pointIds = selected?.kind === "multiple" ? [...selected.pointIds] : selected?.kind === "point" ? [selected.id] : [];
-  const segmentIds = selected?.kind === "multiple" ? [...selected.segmentIds] : selected?.kind === "segment" ? [selected.id] : [];
-  const imageIds = selected?.kind === "multiple" ? [...(selected.imageIds ?? [])] : selected?.kind === "image" ? [selected.id] : [];
-  const ids = entity.kind === "point" ? pointIds : segmentIds;
-  const index = ids.indexOf(entity.id);
-  if (index >= 0) ids.splice(index, 1);
-  else ids.push(entity.id);
-
+function collapseSketchSelection(pointIds: string[], segmentIds: string[], imageIds: string[]): SketchSelection {
   const count = pointIds.length + segmentIds.length + imageIds.length;
   if (count === 0) return null;
   if (count === 1) {
@@ -32,6 +18,92 @@ export function toggleSketchSelection(selected: SketchSelection, entity: SketchS
     return { kind: "image", id: imageIds[0] };
   }
   return { kind: "multiple", pointIds, segmentIds, imageIds };
+}
+
+function splitSketchSelection(selected: SketchSelection) {
+  return {
+    pointIds: selected?.kind === "multiple" ? [...selected.pointIds] : selected?.kind === "point" ? [selected.id] : [],
+    segmentIds: selected?.kind === "multiple" ? [...selected.segmentIds] : selected?.kind === "segment" ? [selected.id] : [],
+    imageIds: selected?.kind === "multiple" ? [...(selected.imageIds ?? [])] : selected?.kind === "image" ? [selected.id] : [],
+  };
+}
+
+/**
+ * Shift+click in the sketch: adds a point or line to the selection, or takes it
+ * out if it is already in. What is left collapses to the plain single kinds, so
+ * one remaining point still gets the point tools (corner, smooth, split) and
+ * nothing left means no selection at all.
+ */
+export function toggleSketchSelection(selected: SketchSelection, entity: SketchSelectableEntity): SketchSelection {
+  const { pointIds, segmentIds, imageIds } = splitSketchSelection(selected);
+  const ids = entity.kind === "point" ? pointIds : segmentIds;
+  const index = ids.indexOf(entity.id);
+  if (index >= 0) ids.splice(index, 1);
+  else ids.push(entity.id);
+  return collapseSketchSelection(pointIds, segmentIds, imageIds);
+}
+
+/**
+ * Shift+click inside a closed shape (#2526): adds all of its points and lines to the selection,
+ * or removes them all if every one of them is already selected.
+ */
+export function toggleSketchSelectionGroup(
+  selected: SketchSelection,
+  groupPointIds: readonly string[],
+  groupSegmentIds: readonly string[],
+): SketchSelection {
+  if (!groupPointIds.length && !groupSegmentIds.length) return selected;
+  const { pointIds, segmentIds, imageIds } = splitSketchSelection(selected);
+  const pointSet = new Set(pointIds);
+  const segmentSet = new Set(segmentIds);
+  const allSelected = groupPointIds.every((id) => pointSet.has(id)) && groupSegmentIds.every((id) => segmentSet.has(id));
+  if (allSelected) {
+    const removePoints = new Set(groupPointIds);
+    const removeSegments = new Set(groupSegmentIds);
+    return collapseSketchSelection(
+      pointIds.filter((id) => !removePoints.has(id)),
+      segmentIds.filter((id) => !removeSegments.has(id)),
+      imageIds,
+    );
+  }
+  for (const id of groupPointIds) {
+    if (!pointSet.has(id)) {
+      pointSet.add(id);
+      pointIds.push(id);
+    }
+  }
+  for (const id of groupSegmentIds) {
+    if (!segmentSet.has(id)) {
+      segmentSet.add(id);
+      segmentIds.push(id);
+    }
+  }
+  return collapseSketchSelection(pointIds, segmentIds, imageIds);
+}
+
+/** Shift+marquee box in the sketch (#2526): adds the boxed points and lines to the current selection. */
+export function addSketchSelectionGroup(
+  selected: SketchSelection,
+  groupPointIds: readonly string[],
+  groupSegmentIds: readonly string[],
+): SketchSelection {
+  if (!groupPointIds.length && !groupSegmentIds.length) return selected;
+  const { pointIds, segmentIds, imageIds } = splitSketchSelection(selected);
+  const pointSet = new Set(pointIds);
+  const segmentSet = new Set(segmentIds);
+  for (const id of groupPointIds) {
+    if (!pointSet.has(id)) {
+      pointSet.add(id);
+      pointIds.push(id);
+    }
+  }
+  for (const id of groupSegmentIds) {
+    if (!segmentSet.has(id)) {
+      segmentSet.add(id);
+      segmentIds.push(id);
+    }
+  }
+  return collapseSketchSelection(pointIds, segmentIds, imageIds);
 }
 
 /**
@@ -62,6 +134,15 @@ export function sketchSelectionCount(selected: SketchSelection): number {
  * The points that move when the selection moves: the selected points and the
  * end points of the selected lines. A line has no position of its own, so
  * moving it means moving its two ends.
+ *
+ * One kind of line is left out: a line of a larger selection that hangs on the
+ * selected points by one end only. A frame drawn round a part of an outline
+ * selects the points inside it and every line that touches one of them, so the
+ * two lines that lead out of the frame are selected with it. They are the
+ * connection to the rest of the outline and stretch as the part moves; taking
+ * their far ends along would move points that were never selected. Dragging the
+ * frame always left those points alone, the arrow keys and the typed position
+ * did not (Issue #1800). All of them ask here now, so they move the same points.
  */
 export function sketchSelectionMovePointIds(profile: Pick<SketchProfile, "segments">, selected: SketchSelection): string[] {
   if (!selected || selected.kind === "image") return [];
@@ -76,8 +157,16 @@ export function sketchSelectionMovePointIds(profile: Pick<SketchProfile, "segmen
   if (selected.kind === "point") ids.add(selected.id);
   else if (selected.kind === "segment") addSegment(selected.id);
   else {
+    const selectedPoints = new Set(selected.pointIds);
+    // Looked up once, not line by line: a frame round a large outline selects hundreds of lines (#1930).
+    const segmentsById = new Map(profile.segments.map((segment) => [segment.id, segment]));
     selected.pointIds.forEach((id) => ids.add(id));
-    selected.segmentIds.forEach(addSegment);
+    selected.segmentIds.forEach((segmentId) => {
+      const segment = segmentsById.get(segmentId);
+      if (!segment || selectedPoints.has(segment.startId) !== selectedPoints.has(segment.endId)) return;
+      ids.add(segment.startId);
+      ids.add(segment.endId);
+    });
   }
   return [...ids];
 }
@@ -85,12 +174,15 @@ export function sketchSelectionMovePointIds(profile: Pick<SketchProfile, "segmen
 /**
  * What dragging a line moves: the whole selection when the line is part of a
  * larger one (it is then the handle for all of it), otherwise its own two ends.
+ * The line in the hand always comes along whole, also where it leads out of the
+ * selection and would only stretch when the selection is moved another way.
  */
 export function sketchSegmentDragPointIds(profile: Pick<SketchProfile, "segments">, selected: SketchSelection, segmentId: string): string[] {
+  const own = sketchSelectionMovePointIds(profile, { kind: "segment", id: segmentId });
   if (selected?.kind === "multiple" && selected.segmentIds.includes(segmentId)) {
-    return sketchSelectionMovePointIds(profile, selected);
+    return [...new Set([...sketchSelectionMovePointIds(profile, selected), ...own])];
   }
-  return sketchSelectionMovePointIds(profile, { kind: "segment", id: segmentId });
+  return own;
 }
 
 /** Shift while dragging: the move stays on the axis it follows more, like on the workplane. */

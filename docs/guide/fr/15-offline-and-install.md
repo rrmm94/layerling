@@ -9,12 +9,14 @@ Sur un ordinateur, un layerling installé dans Chrome ou Edge s'enregistre aussi
 
 layerling peut être installé comme un programme normal. Il obtient alors une icône et une fenêtre qui lui est propre, sans barre d'adresse. Après la première visite, cela commence même **sans Internet**. Vos créations restent sur votre ordinateur. L'installation vaut la peine : l'application démarre plus vite, car elle n'a pas à être rechargée à chaque fois, elle fonctionne sans internet et décharge le serveur. Vous ne perdez rien, car layerling vous indique toujours quand une nouvelle version est disponible. Cela protège aussi vos conceptions : Safari sur Mac, iPhone et iPad efface les données enregistrées d'un site qui n'a pas été visité depuis sept jours, mais pas celles d'une application installée.
 
+La première fois, layerling enregistre sa copie hors ligne (environ 100 Mo) en arrière-plan. Dès qu'elle est complète, une carte en bas à droite indique {{ui:offlineReady.title}}. Attends-la avant de te déconnecter pour la première fois.
+
 Sur la page de démarrage, un indice {{ui:installHint.install}} apparaît si votre navigateur peut le faire. Sinon:
 
 - **Chrome et Edge :** Cliquez sur l'icône d'installation à droite de la barre d'adresse ou choisissez « Installer en tant qu'application » dans le menu du navigateur.
 - **Safari sur Mac :** Menu "Fichier", puis "Ajouter au Dock".
 - **Safari sur iPhone et iPad :** Icône Partager, puis « Ajouter à l'écran d'accueil ».
-- **Firefox :** ne peut pas installer d'applications. layerling démarre toujours hors ligne dans un onglet.
+- **Firefox :** sous Windows, à partir de la version 143, cliquez sur l’icône « Ajouter l’onglet à la barre des tâches » à droite de la barre d’adresse ; elle n’existe pas en navigation privée. Vos conceptions restent telles quelles. Ailleurs, layerling démarre hors ligne dans un onglet.
 
 Vous pouvez fermer l'indice sur la page de démarrage avec {{ui:installHint.dismiss}}. Le fait de démarrer une deuxième fois l'application installée dans Chrome ou Edge amène la fenêtre ouverte au premier plan au lieu d'en ouvrir une autre.
 
@@ -28,7 +30,9 @@ Lorsque layerling est ouvert dans plusieurs onglets, ils se surveillent : si un 
 
 ## Langue et apparence
 
-Vous choisissez la langue en haut à droite, dans la liste des langues. La palette de couleurs à côté propose {{ui:theme.short.system}} (suit le système d'exploitation), {{ui:theme.short.light}}, {{ui:theme.short.dark}} et {{ui:theme.short.graphite}}, un gris foncé neutre.
+Vous choisissez la langue en haut à droite, dans la liste des langues. La palette de couleurs à côté propose {{ui:theme.short.system}} (suit le système d'exploitation), {{ui:theme.short.light}}, {{ui:theme.short.silver}}, {{ui:theme.short.dark}} et {{ui:theme.short.graphite}}, un gris foncé neutre.
+
+Si vous n'en avez besoin que de quelques-unes, {{ui:common.languageChoose}} en bas de la liste ne garde que celles que vous cochez ; {{ui:common.languageShowAll}} les ramène toutes.
 
 ## Exécutez-le vous-même
 
@@ -38,11 +42,22 @@ layerling est un logiciel libre (AGPL-3.0) et peut être exécuté sur votre pro
 - **Docker :** Pour les appareils NAS et les serveurs domestiques, sans qu'il soit nécessaire d'installer Node.js. Chaque version se présente sous la forme d'une image prête à l'emploi `henmedia/layerling` sur Docker Hub (également `ghcr.io/henmedia/layerling`) pour amd64 et arm64 ; `docker run -d -p 3000:3000 -v layerling-thumbnails:/app/.codex/project-thumbnails henmedia/layerling:latest` le démarre et sur un NAS, vous le recherchez dans le registre du gestionnaire de conteneurs.
 - **Exportation statique :** Le résultat est des fichiers simples que n'importe quel serveur Web peut servir. Ils appartiennent à la racine d'une adresse (`https://layerling.example.com/` ou `http://192.168.0.5:8080/`), pas dans un sous-dossier et non ouverts depuis le disque ; le README contient les étapes. Avec un dossier inscriptible `store` à côté de `index.html` et PHP sur le serveur, il devient également le stockage partagé pour les conceptions.
 
-Le pont MCP pour les assistants IA existe uniquement dans le serveur de développement, voir [Construire avec une IA](chapter:ai-with-mcp).
+Le pont MCP pour les assistants IA existe uniquement dans le serveur de développement ou dans une copie que tu héberges toi-même et qui l’active, voir [Construire avec une IA](chapter:ai-with-mcp).
+
+## Utiliser layerling à l'école et en classe
+
+layerling ne demande ni compte ni inscription : une classe peut donc commencer tout de suite dans le navigateur ou dans l'application installée hors ligne. Les codes de classe intégrés, les comptes élèves ou les listes de suivi de tutoriels ne font volontairement pas partie de layerling, mais ses réglages et ses options serveur couvrent les configurations habituelles d'une salle de classe :
+
+- **Commandes familières et barre d'outils épurée :** {{ui:workspace.classicLook}} met en place le plan de travail blanc, la grille millimétrée, les lignes d'arêtes et l'éclairage par le haut connus de Tinkercad, et {{ui:workspace.selectBeforeMoving}} évite les déplacements involontaires. Pour les plus jeunes classes, {{ui:workspace.simpleMode}} (un lien se terminant par `?mode=simple`, ou `LAYERLING_SIMPLE_MODE=always` sur un serveur) réduit le ruban et la bibliothèque de formes aux outils essentiels, agrandit les boutons et retire les liens externes de la page d'accueil. Sur un serveur auto-hébergé, `LAYERLING_EDITOR_PROFILE` permet d'adapter les outils du ruban et les valeurs par défaut pour chaque classe.
+- **Modèles de départ et consignes de cours :** Un fichier `.lyl` transporte non seulement les corps 3D et leur historique, mais aussi des [notes](chapter:measuring-and-notes) épinglées sur le plan de travail ou sur des pièces ainsi que des [{{ui:editor.attachments}}](chapter:files-and-saving) (fiches d'exercices en `.md`, `.txt`, images ou PDF). Distribuez un fichier `.lyl` de départ partiel à ouvrir par les élèves, ou placez-le dans un dossier partagé du serveur où les élèves choisissent {{ui:dashboard.openCopy}} afin que chacun travaille sur sa propre copie sans modifier le modèle.
+- **Stockage centralisé sur le réseau ou le serveur de l'établissement :** Sur les postes partagés d'une salle informatique où les données du navigateur sont réinitialisées ou où les élèves changent de place, lancez layerling avec `LAYERLING_SHARED_PROJECTS_DIR` et `LAYERLING_NEW_DESIGNS_ON_SERVER=always` (voir [`docs/docker`](https://github.com/henmedia/layerling/blob/main/docs/docker/README.md)) pour que {{ui:dashboard.newOnServer}} reste verrouillé activé et que chaque conception soit enregistrée sous forme de fichier `.lyl` sur le serveur.
+- **Dossiers séparés par élève et suivi par l'enseignant :** Sur le réseau local de confiance d'une classe, des sous-dossiers par classe ou par élève dans le dossier partagé du serveur permettent à l'enseignant d'ouvrir n'importe quelle conception directement depuis la page d'accueil lorsqu'un élève a besoin d'aide. Lorsque les élèves doivent se connecter et ne voir que leurs propres fichiers, placez un proxy inverse d'authentification (HTTP Basic Auth ou le SSO de l'établissement tel qu'Authelia, oauth2-proxy ou Cloudflare Access) devant layerling et définissez `LAYERLING_USER_HEADER` : chaque élève dispose d'un dossier isolé `.users/<user>/`, tandis que l'enseignant peut consulter, alimenter ou ouvrir n'importe quel fichier `.users/<user>/*.lyl` depuis le répertoire du serveur.
+- **Accès pour l'enseignant :** Indiquez dans `LAYERLING_TEACHERS` les noms de connexion des enseignants, séparés par des virgules (par exemple `LAYERLING_TEACHERS=prof@ecole.fr`). Leur onglet du serveur affiche alors un dossier {{ui:shared.studentsFolder}} avec les dossiers de tous les élèves, en lecture seule : ouvrir la création d'un élève en fait une copie dans le dossier de l'enseignant, et le fichier de l'élève reste tel quel.
+- **Un outil de classe prêt à l'emploi :** [classling](https://github.com/ProggroP/classling) est un projet indépendant (AGPL-3.0), qui ne fait pas partie de layerling et que nous n'avons pas testé. Les enseignants créent des classes avec un code, les élèves se connectent avec le code de la classe et un pseudo, sans e-mail, et les enseignants distribuent des conceptions de départ et voient le travail de chacun. Il fonctionne sur un hébergement PHP ordinaire devant l'export layerling non modifié et utilise `LAYERLING_USER_HEADER` et `LAYERLING_TEACHERS`.
 
 ## Aide et commentaires
 
-- Dans l'éditeur, la zone {{ui:editor.group.help}} contient le {{ui:editor.guide}} avec les mouvements les plus importants et l'aperçu des [raccourcis clavier] (chapter:shortcuts). Chaque section du guide rapide comporte un point d'interrogation qui mène au chapitre correspondant ici.
+- Dans l'éditeur, la zone {{ui:editor.group.help}} contient le {{ui:editor.guide}} avec les mouvements les plus importants et l'aperçu des [raccourcis clavier](chapter:shortcuts). Chaque section du guide rapide comporte un point d'interrogation qui mène au chapitre correspondant ici. En haut du guide rapide, {{ui:guide.fullGuide}} ouvre ce guide ; la recherche de commandes ([[Ctrl]]+[[K]]) le trouve aussi.
 
 ![Le guide rapide dans l'éditeur. Les vidéos réalisées par d'autres sont répertoriées en haut et chaque section comporte un point d'interrogation.](shot:quick-guide)
 

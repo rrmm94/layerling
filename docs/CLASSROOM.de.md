@@ -102,14 +102,49 @@ Updates: zuerst Backup erstellen, dann Änderungen aus deinem Fork übernehmen u
 
 ### Admin-Passwort zurücksetzen
 
-Dienst stoppen und Volume sichern. Dann mit dem untenstehenden Skript auf dem Host einen neuen scrypt-Hash erzeugen und atomar in der vorhandenen Datenbank speichern. Das Skript liest das neue Passwort verdeckt über die Terminaleingabe, verlangt mindestens 12 Zeichen und entfernt bestehende Sitzungen. Node.js 22.18+ auf dem Host ist dafür erforderlich; der Dienst muss währenddessen gestoppt bleiben:
+Das Passwort in `.env` (`LAYERLING_ADMIN_PASSWORD`) gilt nur beim allerersten Start. Ist das Passwort vergessen, hilft eine Änderung der `.env` deshalb nicht; stattdessen das Reset-Skript verwenden. Es liest das neue Passwort verdeckt über die Terminaleingabe, verlangt mindestens 12 Zeichen, speichert einen neuen scrypt-Hash atomar in der vorhandenen Datenbank, behält den Besitzer der Datei bei und meldet alle bestehenden Sitzungen ab. Kurse, Zugänge und Entwürfe bleiben erhalten. Der Dienst muss währenddessen gestoppt bleiben.
+
+**Variante A – ohne Node.js auf dem Host (empfohlen),** über das vorhandene Image:
 
 ```bash
-# Den tatsächlichen Mountpoint zeigt docker volume inspect layerling_classroom-data.
-# Auf dem Ubuntu-Host mit Zugriff auf dieses Volume:
-sudo node scripts/reset-classroom-admin.mjs /var/lib/docker/volumes/layerling_classroom-data/_data
-# Anschließend Compose wieder starten; das gespeicherte Passwort gilt sofort.
+cd /opt/stacks/layerling
+docker compose stop layerling
+# Volume vorher sichern:
+docker run --rm -v layerling_classroom-data:/data -v "$PWD":/backup alpine tar czf /backup/classroom-backup.tgz -C /data .
+# Neues Passwort setzen (fragt zweimal verdeckt nach):
+docker run --rm -it --user 999:999 --entrypoint node \
+  -v layerling_classroom-data:/data \
+  -v "$PWD/scripts":/scripts:ro \
+  layerling-classroom:local /scripts/reset-classroom-admin.mjs /data
+docker compose start layerling
 ```
+
+Steht in `.env` ein anderer Wert für `LAYERLING_DATA_VOLUME`, diesen Namen statt `layerling_classroom-data` verwenden (`docker volume ls` zeigt alle Volumes).
+
+**Variante B – mit Node.js 22.18+ auf dem Host:**
+
+```bash
+docker compose stop layerling
+# Den tatsächlichen Mountpoint zeigt docker volume inspect layerling_classroom-data.
+sudo node scripts/reset-classroom-admin.mjs /var/lib/docker/volumes/layerling_classroom-data/_data
+docker compose start layerling
+```
+
+Danach unter „Anmeldung für Lehrkräfte“ (oder `/?admin=1`) mit dem neuen Passwort anmelden. Meldet das Skript `EEXIST … .lock`, ist der Dienst noch nicht gestoppt oder nach einem Absturz blieb eine Sperre zurück: bei gestopptem Dienst die Datei `.lock` im Volume entfernen und erneut versuchen.
+
+## Design der 3D-Druck Werkstatt
+
+Anmeldung, Kursverwaltung und die Leiste im Editor tragen das Design der Website [3d-druck.kleine-huster.de](https://3d-druck.kleine-huster.de/): Schrift Bahnschrift (unter Windows) bzw. die mitgelieferte Barlow, JetBrains Mono für Codes, Werkstatt-Orange. Auf der hellen Anmeldeseite läuft links eine 3D-Animation: Teile fliegen in Dauerschleife auf dem Raster zusammen (Rakete, Stifthalter mit ausgeschnittenen Löchern, Roboter), ohne Beschriftung. Wer in den Systemeinstellungen „Bewegung reduzieren“ eingeschaltet hat, sieht ein Standbild. Alles steht in eigenen Dateien, damit Updates von layerling sie nicht überschreiben:
+
+- `apps/web/src/components/classroom/werkstatt.css`: Schriften und Akzentfarbe, auch für Startseite und Editor von layerling;
+- `apps/web/src/components/classroom/WerkstattShowcase.tsx`: die Animation auf der Anmeldeseite (three.js, wird erst dort nachgeladen);
+- `apps/web/src/components/classroom/classroom.css`: Anmeldung, Kursverwaltung und Leiste über dem Editor;
+- `apps/web/src/lib/classroom/branding.ts`: Name und Zusatz in der Kopfzeile, beim Bauen änderbar mit `NEXT_PUBLIC_SCHOOL_TITLE` und `NEXT_PUBLIC_SCHOOL_SUBTITLE`;
+- `apps/web/public/assets/werkstatt/fonts/`: Schriftdateien (SIL Open Font License).
+
+Die Compose-Dateien setzen `LAYERLING_DEFAULT_THEME: silver`: neutrales Grau statt des warmen Brauntons, passend zur Website. Zugänge, die bisher „Hell“ verwendeten, werden einmalig auf „Silber“ umgestellt; danach bleibt die eigene Wahl unter „Einstellungen“ erhalten.
+
+Der einfache Modus von layerling ist nicht fest eingeschaltet: Alle Werkzeuge stehen zur Verfügung. Wer für eine Klasse die reduzierte Werkzeugleiste möchte, verschickt den Einladungslink mit `&mode=simple` am Ende oder setzt in der Compose-Datei `LAYERLING_SIMPLE_MODE: "true"` (Vorschlag, abschaltbar) bzw. `"always"` (für alle fest).
 
 ## Entwicklung und Prüfungen
 

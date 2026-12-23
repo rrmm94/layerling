@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { formatMeasurementNumber, lengthDisplayUnit, millimetersToDisplay, normalizeScaleForUnits, parseMeasurementInput, resolveMeasurementInput, scaleOptionsForUnits } from "@/lib/measurementUnits";
-import { booleanTriangleLimitPreset, canBeginShapeDrag, customSnapGridDivisors, customSnapGridLabel, normalizeCustomSnapGrids, DEFAULT_ORBIT_ZOOM_SPEED, DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE, keyboardNudgeStep, normalizeShapeCustomizations, snapGridForShortcut, snapGridForUnits, snapGridOptions, snapGridStep, normalizeSnapGrid, normalizeWorkspaceSettings, orbitControlsZoomSpeed, shapeDimensionLimit, workplaneSettingsFingerprint, ZOOM_SPEED_SLIDER_MAX, workspaceHydrationSyncDecision, zoomDistanceScale, standardGridSettings, resetGridInSavedDefault, readWorkspaceDefault, saveWorkspaceDefault } from "@/lib/workplaneSettings";
+import { booleanTriangleLimitPreset, canBeginShapeDrag, customSnapGridDivisors, customSnapGridLabel, normalizeCustomSnapGrids, DEFAULT_ORBIT_ZOOM_SPEED, DEFAULT_SNAP_GRID, DEFAULT_WORKPLANE_WORKSPACE, keyboardNudgeStep, moveCustomSnapGrid, normalizeShapeCustomizations, snapGridForShortcut, snapGridForUnits, sortCustomSnapGridsBySize, snapGridOptions, snapGridStep, normalizeSnapGrid, normalizeWorkspaceSettings, orbitControlsPanSpeed, orbitControlsZoomSpeed, PAN_SPEED_SLIDER_MAX, shapeDimensionLimit, workplaneSettingsFingerprint, ZOOM_SPEED_SLIDER_MAX, workspaceHydrationSyncDecision, zoomDistanceScale, standardGridSettings, resetGridInSavedDefault, readWorkspaceDefault, saveWorkspaceDefault } from "@/lib/workplaneSettings";
 import { toolbarShapeAssets } from "@/lib/shapeCatalog";
 
 describe("workplane settings helpers", () => {
@@ -79,9 +79,28 @@ describe("workplane settings helpers", () => {
     expect(normalizeWorkspaceSettings({}).dimensionAxisColors).toBe(false);
     expect(normalizeWorkspaceSettings({ dimensionAxisColors: true }).dimensionAxisColors).toBe(true);
     expect(normalizeWorkspaceSettings({ dimensionAxisColors: "yes" }).dimensionAxisColors).toBe(false);
+    // The red and green move arrows can be switched off (Facebook group, 11.11.2026); older settings keep them.
+    expect(DEFAULT_WORKPLANE_WORKSPACE.showSlideArrows).toBe(true);
+    expect(normalizeWorkspaceSettings({}).showSlideArrows).toBe(true);
+    expect(normalizeWorkspaceSettings({ showSlideArrows: false }).showSlideArrows).toBe(false);
+    expect(normalizeWorkspaceSettings({ showSlideArrows: "no" }).showSlideArrows).toBe(true);
+    // The browser's hover hints can be switched off (Discussion #2400); older settings keep them.
+    expect(DEFAULT_WORKPLANE_WORKSPACE.showHoverHints).toBe(true);
+    expect(normalizeWorkspaceSettings({}).showHoverHints).toBe(true);
+    expect(normalizeWorkspaceSettings({ showHoverHints: false }).showHoverHints).toBe(false);
+    expect(normalizeWorkspaceSettings({ showHoverHints: "no" }).showHoverHints).toBe(true);
+    // The message after each step can be switched off (Discussion #1708); older settings keep it.
+    expect(DEFAULT_WORKPLANE_WORKSPACE.showStepNotices).toBe(true);
+    expect(normalizeWorkspaceSettings({}).showStepNotices).toBe(true);
+    expect(normalizeWorkspaceSettings({ showStepNotices: false }).showStepNotices).toBe(false);
+    expect(normalizeWorkspaceSettings({ showStepNotices: "no" }).showStepNotices).toBe(true);
     expect(DEFAULT_WORKPLANE_WORKSPACE.startWithScrollbars).toBe(false);
     expect(normalizeWorkspaceSettings({ startWithScrollbars: true }).startWithScrollbars).toBe(true);
     expect(normalizeWorkspaceSettings({ startWithScrollbars: "yes" }).startWithScrollbars).toBe(false);
+    // Opening the view bar on hover is off until switched on (Discussion #1552).
+    expect(DEFAULT_WORKPLANE_WORKSPACE.viewBarOpensOnHover).toBe(false);
+    expect(normalizeWorkspaceSettings({ viewBarOpensOnHover: true }).viewBarOpensOnHover).toBe(true);
+    expect(normalizeWorkspaceSettings({ viewBarOpensOnHover: "yes" }).viewBarOpensOnHover).toBe(false);
     expect(DEFAULT_WORKPLANE_WORKSPACE.clickToPlaceShapes).toBe(true);
     expect(normalizeWorkspaceSettings({}).clickToPlaceShapes).toBe(true);
     expect(normalizeWorkspaceSettings({ clickToPlaceShapes: false }).clickToPlaceShapes).toBe(false);
@@ -106,6 +125,19 @@ describe("workplane settings helpers", () => {
 
     // The buttons and keys +/- always step at the default rate, whatever the slider says.
     expect(zoomDistanceScale(0.7)).toBeCloseTo(0.7);
+  });
+
+  it("lets the grabbed point follow the cursor at the default pan speed (#1553)", () => {
+    expect(DEFAULT_WORKPLANE_WORKSPACE.panSpeed).toBe(5);
+    // OrbitControls moves the view by panSpeed times the mouse at the target's depth: 1 keeps up with it.
+    expect(orbitControlsPanSpeed(DEFAULT_WORKPLANE_WORKSPACE.panSpeed)).toBeCloseTo(1);
+    expect(orbitControlsPanSpeed(1)).toBeCloseTo(0.5);
+    expect(orbitControlsPanSpeed(PAN_SPEED_SLIDER_MAX)).toBeCloseTo(2);
+    expect(orbitControlsPanSpeed(40)).toBeCloseTo(2);
+    expect(orbitControlsPanSpeed(Number.NaN)).toBeCloseTo(1);
+    expect(normalizeWorkspaceSettings({}).panSpeed).toBe(5);
+    expect(normalizeWorkspaceSettings({ panSpeed: 8 }).panSpeed).toBe(8);
+    expect(normalizeWorkspaceSettings({ panSpeed: "fast" }).panSpeed).toBe(5);
   });
 
   it("keeps app limits until a shape receives an explicit customization", () => {
@@ -216,7 +248,8 @@ describe("workplane settings helpers", () => {
   it("keeps the settings of every shape in the palette", () => {
     const dropped = toolbarShapeAssets
       .map((asset) => asset.kind)
-      .filter((kind) => normalizeShapeCustomizations({ [kind]: { width: 42 } })[kind] === undefined);
+      // A VESA plate keeps no saved size on purpose: it follows its card's pattern (95 or 120 mm), see vesaPlate.test.ts. It keeps its other settings.
+      .filter((kind) => normalizeShapeCustomizations({ [kind]: kind === "vesaPlate" ? { height: 7 } : { width: 42 } })[kind] === undefined);
 
     expect(dropped).toEqual([]);
   });
@@ -291,6 +324,35 @@ describe("custom snap grids", () => {
       customSnapGrids: [{ name: "  MX Key Unit ", size: 19.05 }, { name: 7, size: 5 }, { name: "bad", size: -1 }, "nonsense", { name: "huge", size: 1e9 }],
     }).customSnapGrids).toEqual([{ name: "MX Key Unit", size: 19.05 }, { name: "", size: 5 }, { name: "huge", size: 1000 }]);
     expect(normalizeWorkspaceSettings({ customSnapGrids: Array.from({ length: 40 }, (_unused, index) => ({ name: `n${index}`, size: index + 1 })) }).customSnapGrids).toHaveLength(12);
+  });
+});
+
+describe("the order of the custom snap grids (Discussion #2122)", () => {
+  const grids = [{ name: "", size: 50 }, { name: "Brick", size: 0.8 }, { name: "", size: 12, wholeOnly: true }, { name: "", size: 1.25 }];
+
+  it("moves one measure up or down, or by dragging, and keeps the list as it is for a place outside it", () => {
+    expect(moveCustomSnapGrid(grids, 2, 0).map((grid) => grid.size)).toEqual([12, 50, 0.8, 1.25]);
+    expect(moveCustomSnapGrid(grids, 0, 3).map((grid) => grid.size)).toEqual([0.8, 12, 1.25, 50]);
+    expect(moveCustomSnapGrid(grids, 1, 99).map((grid) => grid.size)).toEqual([50, 12, 1.25, 0.8]);
+    expect(moveCustomSnapGrid(grids, 7, 0)).toEqual(grids);
+  });
+
+  it("sorts small to large once, keeping names, switches and the order of equal sizes", () => {
+    const twins = [{ name: "b", size: 5 }, { name: "a", size: 5 }];
+    expect(sortCustomSnapGridsBySize(grids)).toEqual([grids[1], grids[3], grids[2], grids[0]]);
+    expect(sortCustomSnapGridsBySize(twins)).toEqual(twins);
+    expect(grids.map((grid) => grid.size)).toEqual([50, 0.8, 12, 1.25]);
+  });
+
+  it("lists the custom steps in the menu in that order, after the fixed ones", () => {
+    const sorted = snapGridOptions("Metric (Default)", sortCustomSnapGridsBySize(grids));
+    expect(sorted.slice(0, -10)).toEqual(snapGridOptions("Metric (Default)"));
+    expect(sorted.slice(-10)).toEqual([
+      "custom:0.8:1", "custom:0.8:2", "custom:0.8:4",
+      "custom:1.25:1", "custom:1.25:2", "custom:1.25:4",
+      "custom:12:1",
+      "custom:50:1", "custom:50:2", "custom:50:4",
+    ]);
   });
 });
 
@@ -413,5 +475,11 @@ describe("snap grid shortcuts (#748)", () => {
     expect(snapGridForShortcut(press(".", "Period"), metric, "Off")).toBe("0.1 mm");
     expect(snapGridForShortcut(press(",", "NumpadDecimal"), metric, "1.0 mm")).toBeNull();
     expect(snapGridForShortcut(press(";", "Comma", { shiftKey: true }), metric, "1.0 mm")).toBeNull();
+  });
+
+  it("warns about bodies beyond the build volume unless switched off, and keeps the choice (Discussion #2649)", () => {
+    expect(DEFAULT_WORKPLANE_WORKSPACE.warnBedOverhang).toBe(true);
+    expect(normalizeWorkspaceSettings({}, DEFAULT_WORKPLANE_WORKSPACE).warnBedOverhang).toBe(true);
+    expect(normalizeWorkspaceSettings({ warnBedOverhang: false }, DEFAULT_WORKPLANE_WORKSPACE).warnBedOverhang).toBe(false);
   });
 });

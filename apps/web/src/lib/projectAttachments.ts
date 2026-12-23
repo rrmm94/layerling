@@ -300,6 +300,16 @@ export function attachmentAcceptList(separator = ",") {
 // 4. Names
 // ---------------------------------------------------------------------------------------------
 
+/** Prefix of `text` of at most `maxUnits` UTF-16 code units, never splitting a surrogate pair. */
+function sliceUtf16Safe(text: string, maxUnits: number) {
+  let out = "";
+  for (const ch of text) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
 /**
  * A name as it is kept in the design:
  *   - no folder in front ("C:\Users\me\notes.md" and "../notes.md" both become "notes.md"), so a name
@@ -315,7 +325,9 @@ export function cleanAttachmentName(name: string) {
   if (cleaned.length <= ATTACHMENT_LIMITS.nameLength) return cleaned;
   const dot = cleaned.lastIndexOf(".");
   const extension = dot > 0 ? cleaned.slice(dot) : "";
-  return cleaned.slice(0, ATTACHMENT_LIMITS.nameLength - extension.length).trimEnd() + extension;
+  // An "extension" as long as the whole limit is none a type goes by: the name is simply cut.
+  if (extension.length >= ATTACHMENT_LIMITS.nameLength) return sliceUtf16Safe(cleaned, ATTACHMENT_LIMITS.nameLength).trimEnd();
+  return sliceUtf16Safe(cleaned, ATTACHMENT_LIMITS.nameLength - extension.length).trimEnd() + extension;
 }
 
 /**
@@ -351,6 +363,9 @@ export function findAttachmentByName(attachments: readonly ProjectAttachment[], 
  * attachment has. The number goes before the extension so the type stays what it was.
  *
  *     freeAttachmentName([notes.md, notes 2.md], "notes.md")  ->  "notes 3.md"
+ *
+ * A name at the length limit gives up the end of its stem for the number. Left to `cleanAttachmentName`,
+ * the number itself would be cut off again and every candidate would be the taken name once more.
  */
 export function freeAttachmentName(attachments: readonly ProjectAttachment[], name: string) {
   const cleaned = cleanAttachmentName(name);
@@ -358,10 +373,15 @@ export function freeAttachmentName(attachments: readonly ProjectAttachment[], na
   const dot = cleaned.lastIndexOf(".");
   const stem = dot > 0 ? cleaned.slice(0, dot) : cleaned;
   const extension = dot > 0 ? cleaned.slice(dot) : "";
-  for (let number = 2; ; number += 1) {
-    const candidate = cleanAttachmentName(`${stem} ${number}${extension}`);
+  // One candidate more than there are attachments: as long as the candidates differ, one of them is free.
+  // They only stop differing when the extension alone fills the limit, which no attachable type does; the
+  // loop still ends then, with the name as it came.
+  for (let number = 2; number <= attachments.length + 2; number += 1) {
+    const suffix = ` ${number}${extension}`;
+    const candidate = cleanAttachmentName(sliceUtf16Safe(stem, Math.max(0, ATTACHMENT_LIMITS.nameLength - suffix.length)).trimEnd() + suffix);
     if (!findAttachmentByName(attachments, candidate)) return candidate;
   }
+  return cleaned;
 }
 
 // ---------------------------------------------------------------------------------------------

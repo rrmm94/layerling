@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { circleMeasureKind, circleOfLoop, sectionMeasurement, sectionPointToWorld, snapSectionPoint } from "@/lib/sectionMeasure";
+import { circleMeasureKind, circleOfLoop, circlesOfLoop, SECTION_OPPOSITE_REACH, sectionMeasurement, sectionPointsAcross, sectionPointToWorld, snapSectionPoint } from "@/lib/sectionMeasure";
 import { projectSectionPoint, sliceMeshContours, type SectionLoop } from "@/lib/sectionSvg";
 
 type V = [number, number, number];
@@ -180,5 +180,171 @@ describe("round outlines (#375)", () => {
   it("keeps the corner snap away from a first point that is not on the circle", () => {
     const outside = { u: 60, v: 0 };
     expect(snapSectionPoint({ u: 18, v: -12 }, [circle], 1, outside).kind).not.toBe("opposite");
+  });
+
+  it("names the point across a first point on the circle, so it can be shown before the second click (#2123)", () => {
+    const first = snapSectionPoint({ u: 42.4, v: -12.3 }, [circle], 1);
+    const across = sectionPointsAcross(first.point, [circle]);
+    expect(across).toHaveLength(1);
+    expect(across[0].u).toBeCloseTo(60 - first.point.u, 9);
+    expect(across[0].v).toBeCloseTo(-24 - first.point.v, 9);
+    expect(sectionPointsAcross({ u: 30, v: -12 }, [circle])).toEqual([]);
+    expect(sectionPointsAcross({ u: 60, v: 0 }, [circle])).toEqual([]);
+  });
+
+  it("catches the point across from farther away than the other snaps (#2123)", () => {
+    const first = snapSectionPoint({ u: 42.4, v: -12.3 }, [circle], 1);
+    const [across] = sectionPointsAcross(first.point, [circle]);
+    const near = { u: across.u + 0.9 * SECTION_OPPOSITE_REACH, v: across.v };
+    expect(snapSectionPoint(near, [circle], 1, first.point).kind).toBe("opposite");
+    const far = { u: across.u, v: across.v + 1.1 * SECTION_OPPOSITE_REACH };
+    expect(snapSectionPoint(far, [circle], 1, first.point).kind).not.toBe("opposite");
+  });
+});
+
+describe("a ring with a slit (#2123)", () => {
+  /** The cut of a ring cut open at the front: the outer wall one way round, the inner wall back, closed by the two straight ends. */
+  const slitRing = (): SectionLoop => {
+    const start = 0.5;
+    const end = Math.PI * 2 - 0.5;
+    const arc = (radius: number, from: number, to: number, count = 40) =>
+      Array.from({ length: count + 1 }, (_, index) => {
+        const angle = from + ((to - from) * index) / count;
+        return { u: 5 + radius * Math.cos(angle), v: 7 + radius * Math.sin(angle) };
+      });
+    return { closed: true, points: [...arc(50, start, end), ...arc(46, end, start)] };
+  };
+
+  it("finds the circle of each wall, though no circle fits the whole outline", () => {
+    const loop = slitRing();
+    expect(circleOfLoop(loop)).toBeNull();
+    const found = circlesOfLoop(loop);
+    expect(found.map((circle) => Math.round(circle.radius)).sort()).toEqual(["46", "50"].map(Number));
+    found.forEach((circle) => {
+      expect(circle.center.u).toBeCloseTo(5, 6);
+      expect(circle.center.v).toBeCloseTo(7, 6);
+    });
+  });
+
+  it("shows the point across a wall once the first point lies on it", () => {
+    const loop = slitRing();
+    const first = { u: 5 + 46 * Math.cos(2), v: 7 + 46 * Math.sin(2) };
+    const across = sectionPointsAcross(first, [loop]);
+    expect(across).toHaveLength(1);
+    expect(across[0].u).toBeCloseTo(5 - 46 * Math.cos(2), 6);
+    expect(across[0].v).toBeCloseTo(7 - 46 * Math.sin(2), 6);
+    expect(circleMeasureKind(first, across[0], [loop])).toBe("diameter");
+  });
+
+  it("shows nothing where the slit is across from the first point", () => {
+    const loop = slitRing();
+    const first = { u: 5 + 46 * Math.cos(Math.PI), v: 7 + 46 * Math.sin(Math.PI) };
+    expect(sectionPointsAcross(first, [loop])).toHaveLength(0);
+  });
+
+  it("is not thrown by a little noise in the corners (a cut through triangles)", () => {
+    const loop = slitRing();
+    let seed = 7;
+    const noise = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed / 2147483647 - 0.5) * 0.01;
+    };
+    const noisy: SectionLoop = { closed: true, points: loop.points.map((point) => ({ u: point.u + noise(), v: point.v + noise() })) };
+    expect(circlesOfLoop(noisy)).toHaveLength(2);
+  });
+
+  it("lists one wall cut in two by notches once", () => {
+    const wall = (from: number, to: number) => Array.from({ length: 30 }, (_, index) => ({ u: 50 * Math.cos(from + ((to - from) * index) / 29), v: 50 * Math.sin(from + ((to - from) * index) / 29) }));
+    const loop: SectionLoop = { closed: true, points: [...wall(0.2, 2.2), ...wall(2.5, 4.5), { u: 0, v: -10 }] };
+    expect(circlesOfLoop(loop)).toHaveLength(1);
+  });
+
+  it("finds the arc of a D-shape that a straight chord closes", () => {
+    const points = Array.from({ length: 41 }, (_, index) => ({ u: 50 * Math.cos(0.9 + (index / 40) * 4.45), v: 50 * Math.sin(0.9 + (index / 40) * 4.45) }));
+    const loop: SectionLoop = { closed: true, points };
+    expect(circleOfLoop(loop)).toBeNull();
+    expect(circlesOfLoop(loop)).toHaveLength(1);
+  });
+
+  it("does not snap onto the missing wall in the slit from the centre", () => {
+    const loop = slitRing();
+    const snap = snapSectionPoint({ u: 5 + 48, v: 7 }, [loop], 1, { u: 5, v: 7 });
+    expect(snap.kind).not.toBe("outline");
+  });
+
+  it("finds both walls wherever the list of corners starts", () => {
+    const loop = slitRing();
+    for (let rotate = 0; rotate < loop.points.length; rotate += 1) {
+      const turned: SectionLoop = { closed: true, points: [...loop.points.slice(rotate), ...loop.points.slice(0, rotate)] };
+      expect(circlesOfLoop(turned)).toHaveLength(2);
+    }
+  });
+
+  it("takes a coarse circle of twelve corners at the middle of a side", () => {
+    const loop: SectionLoop = { closed: true, points: Array.from({ length: 12 }, (_, index) => ({ u: 50 * Math.cos((index / 12) * Math.PI * 2), v: 50 * Math.sin((index / 12) * Math.PI * 2) })) };
+    const first = { u: 50 * Math.cos(Math.PI / 12) * Math.cos(Math.PI / 12), v: 50 * Math.cos(Math.PI / 12) * Math.sin(Math.PI / 12) };
+    expect(sectionPointsAcross({ u: 50, v: 0 }, [loop])).toHaveLength(1);
+    expect(snapSectionPoint(first, [loop], 1).kind).toBe("outline");
+  });
+
+  it("finds the arc of a very finely cut ring", () => {
+    const arc = (radius: number, from: number, to: number, count: number) => Array.from({ length: count + 1 }, (_, index) => ({ u: radius * Math.cos(from + ((to - from) * index) / count), v: radius * Math.sin(from + ((to - from) * index) / count) }));
+    const loop: SectionLoop = { closed: true, points: [...arc(50, 0.5, 5.7, 1000), ...arc(46, 5.7, 0.5, 1000)] };
+    expect(circlesOfLoop(loop)).toHaveLength(2);
+  });
+
+  it("does not take a short circular segment closed by its chord for a long arc", () => {
+    const arc = Array.from({ length: 20 }, (_, index) => ({ u: 50 * Math.cos(0.1 + (index / 19) * 1.0), v: 50 * Math.sin(0.1 + (index / 19) * 1.0) }));
+    for (let rotate = 0; rotate < arc.length; rotate += 1) {
+      const turned: SectionLoop = { closed: true, points: [...arc.slice(rotate), ...arc.slice(0, rotate)] };
+      expect(circlesOfLoop(turned)).toHaveLength(0);
+    }
+  });
+
+  it("does not take a slightly oval outline for arcs", () => {
+    for (const aspect of [1.01, 1.05]) {
+      for (const count of [32, 64, 96]) {
+        const oval: SectionLoop = { closed: true, points: Array.from({ length: count }, (_, index) => ({ u: 50 * aspect * Math.cos((index / count) * Math.PI * 2), v: 50 * Math.sin((index / count) * Math.PI * 2) })) };
+        if (circleOfLoop(oval)) continue;
+        expect(circlesOfLoop(oval)).toHaveLength(0);
+      }
+    }
+  });
+
+  it("finds a D-shape of a short arc in every rotation of its corners", () => {
+    for (const [degrees, segments] of [[110, 10], [115, 16], [130, 12], [150, 10]]) {
+      const arc = Array.from({ length: segments + 1 }, (_, index) => ({ u: 50 * Math.cos((index / segments) * ((degrees * Math.PI) / 180)), v: 50 * Math.sin((index / segments) * ((degrees * Math.PI) / 180)) }));
+      for (let rotate = 0; rotate < arc.length; rotate += 1) {
+        const turned: SectionLoop = { closed: true, points: [...arc.slice(rotate), ...arc.slice(0, rotate)] };
+        expect(circlesOfLoop(turned)).toHaveLength(1);
+      }
+    }
+  });
+
+  it("finds an arc of eight corners", () => {
+    const arc = Array.from({ length: 8 }, (_, index) => ({ u: 50 * Math.cos((index / 7) * 2.6), v: 50 * Math.sin((index / 7) * 2.6) }));
+    expect(circlesOfLoop({ closed: true, points: arc })).toHaveLength(1);
+    expect(circlesOfLoop({ closed: false, points: arc })).toHaveLength(1);
+  });
+
+  it("takes the circle from the whole wall, not from the tail the list starts with", () => {
+    let seed = 11;
+    const noise = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed / 2147483647 - 0.5) * 0.002;
+    };
+    const arc = Array.from({ length: 65 }, (_, index) => ({ u: 50 * Math.cos((index / 64) * Math.PI) + noise(), v: 50 * Math.sin((index / 64) * Math.PI) + noise() }));
+    const turned: SectionLoop = { closed: true, points: [...arc.slice(57), ...arc.slice(0, 57)] };
+    const found = circlesOfLoop(turned);
+    expect(found).toHaveLength(1);
+    expect(Math.abs(found[0].radius - 50)).toBeLessThan(0.01);
+    expect(Math.hypot(found[0].center.u, found[0].center.v)).toBeLessThan(0.01);
+  });
+
+  it("does not take the rounded corner of a box for a circle", () => {
+    const points = [{ u: 0, v: 0 }];
+    for (let index = 0; index <= 12; index += 1) points.push({ u: 10 + 5 * Math.sin((index / 12) * Math.PI / 2), v: 5 - 5 * Math.cos((index / 12) * Math.PI / 2) });
+    points.push({ u: 15, v: 20 }, { u: 0, v: 20 });
+    expect(circlesOfLoop({ closed: true, points })).toHaveLength(0);
   });
 });

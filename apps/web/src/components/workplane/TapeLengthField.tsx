@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { markEscapeHandled } from "@/lib/escapeHandled";
 import { t } from "@/lib/i18n";
 import { tapeLengthFieldToApply, type TapeAxis, type TapeLengthFieldName } from "@/lib/tapeLengthEdit";
 
@@ -55,6 +56,7 @@ export function TapeLengthField({
       finish(tapeLengthFieldToApply(typedRef.current, name, "enter"));
     } else if (event.key === "Escape") {
       event.preventDefault();
+      markEscapeHandled(event.nativeEvent);
       finish(null);
     }
   };
@@ -64,7 +66,7 @@ export function TapeLengthField({
   };
   const field = (name: TapeLengthFieldName) => ({
     value: texts[name] ?? "",
-    inputMode: "decimal" as const,
+    inputMode: "text" as const,
     onFocus: (event: ReactFocusEvent<HTMLInputElement>) => event.currentTarget.select(),
     onChange: (event: { target: { value: string } }) => change(name, event.target.value),
     onKeyDown: keyDown(name),
@@ -78,13 +80,13 @@ export function TapeLengthField({
       style={{ "--overlay-x": `${x}px`, "--overlay-y": `${y}px` } as CSSProperties}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <input className="dimension-input tape-length-input" autoFocus aria-label={t("camera.tapeTypeLength")} {...field("length")} />
+      <input className="dimension-input tape-length-input" autoComplete="off" autoFocus aria-label={t("camera.tapeTypeLength")} {...field("length")} />
       {axes.length ? (
         <div className="tape-length-axes">
           {axes.map(({ axis }) => (
             <label key={axis} className="tape-length-axis">
               <span aria-hidden="true">Δ{axis}</span>
-              <input className="dimension-input" data-axis={axis.toLowerCase()} aria-label={t("camera.tapeLengthAlong", { axis })} {...field(axis)} />
+              <input className="dimension-input" autoComplete="off" data-axis={axis.toLowerCase()} aria-label={t("camera.tapeLengthAlong", { axis })} {...field(axis)} />
             </label>
           ))}
         </div>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SPLIT_AXIS_DISPLAY_ORDER, modelSplitPlane, splitAxisFromLabel, splitAxisLabel, splitPlaneIntersectsPoints, snapSplitPositionToVertices, splitOrientationForNormal, splitRotationAxes, splitShapeFromWorldPositions } from "@/lib/modelSplit";
+import { SPLIT_AXIS_DISPLAY_ORDER, modelSplitPlane, nudgeSplitPosition, splitArrowDirection, splitAxisFromLabel, splitAxisLabel, splitPlaneIntersectsPoints, snapSplitPositionToVertices, splitOrientationForNormal, splitPositionAlongWorkplane, splitPositionFromShown, splitRotationAxes, splitShapeFromWorldPositions, splitShownDistance, splitShownPosition, swapSplitPlane, swapSplitRotation } from "@/lib/modelSplit";
+import { keyboardNudgeCoarseFactor, keyboardNudgeStep } from "@/lib/workplaneSettings";
 import type { WorkplaneShape } from "@/types/layerling";
 
 const source: WorkplaneShape = {
@@ -20,7 +21,8 @@ const source: WorkplaneShape = {
 describe("model split helpers", () => {
   it("centers and reorients the preview plane within model bounds", () => {
     const points: Array<[number, number, number]> = [[-4, 2, -6], [8, 12, 10]];
-    expect(modelSplitPlane(points, "y")).toEqual({
+    const plane = modelSplitPlane(points, "y");
+    expect(plane).toMatchObject({
       axis: "y",
       rotation: [0, 0],
       normal: [0, 1, 0],
@@ -30,7 +32,49 @@ describe("model split helpers", () => {
       max: 12,
       size: Math.sqrt(500) * 1.1,
     });
+    expect(plane?.preview.center).toEqual([2, 7, 2]);
+    expect(plane?.preview.width).toBeCloseTo(16 * 1.1 + 4, 8);
+    expect(plane?.preview.height).toBeCloseTo(12 * 1.1 + 4, 8);
     expect(modelSplitPlane(points, "x", 6)?.origin).toEqual([6, 7, 2]);
+  });
+
+  // Issue #1606: a flat grid 180 x 180 x 5 mm cut across X. The preview was a square of the whole diagonal (about
+  // 280 mm) around the middle, so it stood 140 mm above and below the plate; now it fits the grid on the plane.
+  it("draws the preview plane to fit the part on the plane", () => {
+    const points: Array<[number, number, number]> = [[0, 0, 0], [180, 5, 180], [0, 5, 180], [180, 0, 0]];
+    const plane = modelSplitPlane(points, "x", 40)!;
+    const { center, u, v, width, height } = plane.preview;
+    expect(center).toEqual([40, 2.5, 90]);
+    // A standing plane is drawn upright: one side along the scene's up.
+    expect(v).toEqual([0, 1, 0]);
+    expect(Math.abs(u[2])).toBe(1);
+    expect(width).toBeCloseTo(180 * 1.1 + 4, 8);
+    // 5 mm tall, but kept at a tenth of the long side so it still reads as a plane.
+    expect(height).toBeCloseTo(18, 8);
+    expect(plane.size).toBeGreaterThan(250);
+  });
+
+  it("keeps the preview's axes on the plane, turned the right way, also when tilted", () => {
+    const points: Array<[number, number, number]> = [];
+    for (const x of [-20, 20]) for (const y of [0, 30]) for (const z of [-10, 10]) points.push([x, y, z]);
+    for (const [axis, rotation] of [["x", [25, -40]], ["y", [30, 20]], ["z", [0, 90]], ["y", [0, 0]]] as const) {
+      const plane = modelSplitPlane(points, axis, undefined, rotation)!;
+      const { u, v } = plane.preview;
+      const n = plane.normal;
+      const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      expect(dot(u, n)).toBeCloseTo(0, 9);
+      expect(dot(v, n)).toBeCloseTo(0, 9);
+      expect(dot(u, v)).toBeCloseTo(0, 9);
+      // u x v = normal, so the viewport can build its turn from the three.
+      const cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      cross.forEach((value, index) => expect(value).toBeCloseTo(n[index], 9));
+      // Every corner of the part, laid onto the plane, lies inside the rectangle.
+      for (const x of [-20, 20]) for (const y of [0, 30]) for (const z of [-10, 10]) {
+        const relative = [x - plane.preview.center[0], y - plane.preview.center[1], z - plane.preview.center[2]];
+        expect(Math.abs(dot(relative, u))).toBeLessThanOrEqual(plane.preview.width / 2);
+        expect(Math.abs(dot(relative, v))).toBeLessThanOrEqual(plane.preview.height / 2);
+      }
+    }
   });
 
   it("rotates the plane normal and projection range for angled cuts", () => {
@@ -113,6 +157,22 @@ describe("model split helpers", () => {
     expect(snapSplitPositionToVertices(points, [0, 1, 0], 10.4)).toBe(10.4);
   });
 
+  it("aligns through the workplane's origin, but across the base plate through the parts' middle (#1590)", () => {
+    // A tube standing from x 20 to 60, away from the middle of the plate.
+    const points: Array<[number, number, number]> = [[20, 0, -20], [60, 30, 20]];
+    const across = modelSplitPlane(points, "x")!;
+    expect(across.position).toBe(40);
+    // Across the base plate the origin (x 0) only marks the plate's middle: the plane goes through the tube's middle.
+    expect(splitPositionAlongWorkplane(points, across, [0, 0, 0], false)).toBe(40);
+    expect(splitPositionAlongWorkplane(points, across, [25, 0, 0], false)).toBe(40);
+    // A workplane laid on the part cuts through its origin where that crosses the part, snapped onto a vertex...
+    expect(splitPositionAlongWorkplane(points, across, [25, 30, 0], true)).toBe(25);
+    const withStep: Array<[number, number, number]> = [...points, [32, 10, 0]];
+    expect(splitPositionAlongWorkplane(withStep, across, [32 - 3e-4, 30, 0], true)).toBe(32);
+    // ...and through the middle where it misses the part.
+    expect(splitPositionAlongWorkplane(points, across, [80, 30, 0], true)).toBe(40);
+  });
+
   it("only reports a cut when vertices exist on both sides", () => {
     const points: Array<[number, number, number]> = [[-5, 0, 0], [5, 0, 0]];
     expect(splitPlaneIntersectsPoints(points, [1, 0, 0], 0)).toBe(true);
@@ -151,5 +211,94 @@ describe("model split helpers", () => {
     expect(splitAxisLabel("y")).toBe("Z");
     expect(splitAxisLabel("z")).toBe("Y");
     expect(["x", "y", "z", "Z", "w"].map(splitAxisFromLabel)).toEqual(["x", "z", "y", "y", null]);
+  });
+
+  it("counts a Y cut towards the back, in the panel and in the label at the handle alike", () => {
+    // Inside, a cut across Y runs along z and grows towards the front; the panel shows it the other way round (#182).
+    expect((["x", "y", "z"] as const).map((axis) => splitShownPosition(axis, 5))).toEqual([5, 5, -5]);
+    expect((["x", "y", "z"] as const).map((axis) => splitPositionFromShown(axis, splitShownPosition(axis, 5)))).toEqual([5, 5, 5]);
+    // The plane dragged from 0 to 5 inside: the panel goes from 0 to -5, so the label says -5 as well (Discussion #2282).
+    expect(splitShownDistance("z", 0, 5)).toBe(-5);
+    expect(splitShownDistance("z", 2, -1.5)).toBe(3.5);
+    expect(splitShownDistance("x", 2, -1.5)).toBe(-3.5);
+    expect(splitShownDistance("y", 0, 5)).toBe(5);
+    for (const axis of ["x", "y", "z"] as const) {
+      expect(splitShownDistance(axis, 3, 7.5)).toBe(splitShownPosition(axis, 7.5) - splitShownPosition(axis, 3));
+    }
+  });
+
+  it("nudges the split plane by arrow-key steps across X, Y, Z, inch grids and clamps to bounds (Discussion #2547)", () => {
+    expect(["ArrowLeft", "ArrowDown", "ArrowRight", "ArrowUp", "Enter", "a"].map(splitArrowDirection)).toEqual([-1, -1, 1, 1, 0, 0]);
+
+    // X and Z (internal y): positive shown delta increases internal position; clamps at ends without wrap.
+    expect(nudgeSplitPosition("x", 0, -10, 10, 1)).toBe(1);
+    expect(nudgeSplitPosition("x", 0, -10, 10, -1)).toBe(-1);
+    expect(nudgeSplitPosition("x", 9.5, -10, 10, 1)).toBe(10);
+    expect(nudgeSplitPosition("x", 10, -10, 10, 1)).toBe(10);
+    expect(nudgeSplitPosition("x", -9.5, -10, 10, -1)).toBe(-10);
+    expect(nudgeSplitPosition("y", 10, 0, 20, 5)).toBe(15);
+    expect(nudgeSplitPosition("y", 2, 0, 20, -5)).toBe(0);
+
+    // Y (internal z): shown position is negated, so ArrowRight (+shown) decreases internal z and clamps cleanly.
+    expect(nudgeSplitPosition("z", 0, -10, 10, 1)).toBe(-1);
+    expect(splitShownPosition("z", nudgeSplitPosition("z", 0, -10, 10, 1))).toBe(1);
+    expect(nudgeSplitPosition("z", -9.5, -10, 10, 1)).toBe(-10);
+    expect(nudgeSplitPosition("z", 9.5, -10, 10, -1)).toBe(10);
+
+    // Works with Shift (coarse), Alt (fine) and Imperial snap grids (mm internally).
+    const inchWorkspace = { units: "Imperial", gridMajorInterval: 5 as const };
+    const inchStep = keyboardNudgeStep("1/8 in", false, keyboardNudgeCoarseFactor(inchWorkspace), false);
+    const inchCoarse = keyboardNudgeStep("1/8 in", true, keyboardNudgeCoarseFactor(inchWorkspace), false);
+    const inchFine = keyboardNudgeStep("1/8 in", false, keyboardNudgeCoarseFactor(inchWorkspace), true);
+    expect(nudgeSplitPosition("x", 0, -25.4, 25.4, inchStep)).toBeCloseTo(3.175, 6);
+    expect(nudgeSplitPosition("x", 0, -25.4, 25.4, inchCoarse)).toBeCloseTo(15.875, 6);
+    expect(nudgeSplitPosition("x", 0, -25.4, 25.4, inchFine)).toBeCloseTo(0.635, 6);
+  });
+
+  // Discussion #2560: "Swap sides" flips the normal by 180° in place, keeps rotations in [-180, 180], keeps pickedFace
+  // consistent, and pressing it twice restores the exact original plane.
+  it("swaps split plane sides without moving the plane and restores the original on a second swap", () => {
+    const points: Array<[number, number, number]> = [[-10, 0, -15], [20, 40, 25]];
+    const cases: Array<readonly [axis: "x" | "y" | "z", rotation: readonly [number, number], position: number]> = [
+      ["x", [0, 0], 5],
+      ["y", [0, 0], 15],
+      ["z", [0, 0], 4],
+      ["y", [30, -45], 12],
+      ["x", [-35, 60], -2],
+      ["z", [90, 25], 3],
+      ["y", [-90, -15], 8],
+      ["y", [180, 20], -15],
+    ];
+    for (const [axis, rotation, requestedPosition] of cases) {
+      const before = modelSplitPlane(points, axis, requestedPosition, rotation)!;
+      const pickedFace = { axis, rotation, position: before.position + 3 };
+      const once = swapSplitPlane(points, { axis, rotation, position: before.position, pivot: before.origin, pickedFace })!;
+      expect(once.rotation[0]).toBeGreaterThanOrEqual(-180);
+      expect(once.rotation[0]).toBeLessThanOrEqual(180);
+      expect(once.rotation[1]).toBeGreaterThanOrEqual(-180);
+      expect(once.rotation[1]).toBeLessThanOrEqual(180);
+
+      const flipped = modelSplitPlane(points, axis, once.position, once.rotation)!;
+      for (let i = 0; i < 3; i += 1) {
+        expect(flipped.normal[i]).toBeCloseTo(-before.normal[i], 9);
+        expect(flipped.origin[i]).toBeCloseTo(before.origin[i], 9);
+      }
+      expect(once.pickedFace).toEqual({ axis, rotation: once.rotation, position: -pickedFace.position || 0 });
+
+      const twice = swapSplitPlane(points, { axis, rotation: once.rotation, position: once.position, pivot: once.pivot, pickedFace: once.pickedFace })!;
+      expect(twice.rotation).toEqual(rotation);
+      expect(twice.position).toBeCloseTo(before.position, 9);
+      expect(twice.pickedFace?.rotation).toEqual(rotation);
+      expect(twice.pickedFace?.position).toBeCloseTo(pickedFace.position, 9);
+      const restored = modelSplitPlane(points, axis, twice.position, twice.rotation)!;
+      for (let i = 0; i < 3; i += 1) {
+        expect(restored.normal[i]).toBeCloseTo(before.normal[i], 9);
+        expect(restored.origin[i]).toBeCloseTo(before.origin[i], 9);
+      }
+    }
+    expect(swapSplitRotation([0, 0])).toEqual([180, 0]);
+    expect(swapSplitRotation([180, 0])).toEqual([0, 0]);
+    expect(swapSplitRotation([30, -45])).toEqual([-150, -45]);
+    expect(swapSplitRotation([-150, -45])).toEqual([30, -45]);
   });
 });

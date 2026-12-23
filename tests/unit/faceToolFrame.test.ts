@@ -1,7 +1,7 @@
 import manifoldModule, { type ManifoldToplevel } from "manifold-3d";
 import * as THREE from "three";
 import { beforeAll, describe, expect, it } from "vitest";
-import { FACE_TOOL_OVERLAP } from "@/lib/faceTool";
+import { FACE_TOOL_OVERLAP, FACE_TOOL_POCKET_BITE } from "@/lib/faceTool";
 import { faceToolPlan, sketchBodyFrame, sketchCapWorkplane } from "@/lib/faceToolFrame";
 import { quaternionForShape } from "@/lib/geometryRotation";
 import type { SketchProfile, WorkplaneShape } from "@/types/layerling";
@@ -40,9 +40,9 @@ describe("face tool on a sketch body's top or bottom", () => {
     expect(frame?.normal.y).toBeCloseTo(1, 9);
   });
 
-  it("stands a body going out a little inside the top, and starts a pocket at its depth", () => {
+  it("stands a body going out on the top, and starts a pocket at its depth", () => {
     const top = face([25, 6, 38], [0, 1, 0]);
-    expect(sketchCapWorkplane(body(), top, { direction: "out", depth: 3 })?.origin.y).toBeCloseTo(6 - FACE_TOOL_OVERLAP, 9);
+    expect(sketchCapWorkplane(body(), top, { direction: "out", depth: 3 })?.origin.y).toBeCloseTo(6, 9);
     expect(sketchCapWorkplane(body(), top, { direction: "in", depth: 3 })?.origin.y).toBeCloseTo(3, 9);
   });
 
@@ -107,8 +107,15 @@ describe("what the face tool builds on a face", () => {
     const plan = faceToolPlan(runtime, body(), top, { direction: "out", inset: 2, radius: 1, depth: 3 })!;
     expect(plan.profile.points.map((point) => [point.x, point.z])).toEqual([[0, 0], [20, 0], [20, 10], [0, 10]]);
     expect(plan.profile.inset).toEqual({ distance: 2, radius: 1 });
-    expect(plan.height).toBeCloseTo(3 + FACE_TOOL_OVERLAP, 9);
-    expect(plan.workplane.origin.y).toBeCloseTo(6 - FACE_TOOL_OVERLAP, 9);
+    expect(plan.height).toBeCloseTo(3, 9);
+    expect(plan.workplane.origin.y).toBeCloseTo(6, 9);
+  });
+
+  it("reaches from the bottom exactly as far as the depth, not into the body (#1577)", () => {
+    const bottom = { ...top, workplane: { ...top.workplane, origin: { x: 30, y: 0, z: 40 }, normal: { x: 0, y: -1, z: 0 } } };
+    const plan = faceToolPlan(runtime, body(), bottom, { direction: "out", inset: 0, radius: 0, depth: 3 })!;
+    expect(plan.workplane.origin.y).toBeCloseTo(-3, 9);
+    expect(plan.height).toBeCloseTo(3, 9);
   });
 
   it("keeps no inset when there is nothing to set in", () => {
@@ -120,6 +127,81 @@ describe("what the face tool builds on a face", () => {
     expect(plan.profile.inset).toBeUndefined();
     const xs = plan.profile.points.map((point) => point.x);
     expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(18, 6);
+  });
+
+  it("lets a pocket's outline reach a hair past the face and an opening end a hair inside its hole, so no skin stays (#2486)", () => {
+    const ring = { ...top, outline: { loops: [top.outline.loops[0], [{ u: -3, v: -3 }, { u: -3, v: 3 }, { u: 3, v: 3 }, { u: 3, v: -3 }]] } };
+    const pocket = faceToolPlan(runtime, body({ mirrorX: true }), ring, { direction: "in", inset: 0, radius: 0, depth: 3 })!;
+    const widths = (profile: typeof pocket.profile) => {
+      const outer = profile.points.filter((point) => Math.abs(point.x) > 5);
+      const inner = profile.points.filter((point) => Math.abs(point.x) <= 5);
+      return { outer: Math.max(...outer.map((point) => point.x)) - Math.min(...outer.map((point) => point.x)), inner: Math.max(...inner.map((point) => point.x)) - Math.min(...inner.map((point) => point.x)) };
+    };
+    const grown = widths(pocket.profile);
+    expect(grown.outer).toBeCloseTo(20 + 2 * FACE_TOOL_POCKET_BITE, 6);
+    expect(grown.inner).toBeCloseTo(6 - 2 * FACE_TOOL_POCKET_BITE, 6);
+    // A body going out, and a pocket that is set in, keep the face's own edges.
+    const out = widths(faceToolPlan(runtime, body({ mirrorX: true }), ring, { direction: "out", inset: 0, radius: 0, depth: 3 })!.profile);
+    expect(out.outer).toBeCloseTo(20, 6);
+    expect(out.inner).toBeCloseTo(6, 6);
+    const setIn = widths(faceToolPlan(runtime, body({ mirrorX: true }), ring, { direction: "in", inset: 1, radius: 0, depth: 3 })!.profile);
+    expect(setIn.outer).toBeCloseTo(18, 6);
+    expect(setIn.inner).toBeCloseTo(8, 6);
+  });
+
+  it("keeps the bite with a corner radius and no inset (#2486)", () => {
+    const set = (direction: "in" | "out", radius: number) => faceToolPlan(runtime, body({ mirrorX: true }), top, { direction, inset: 0, radius, depth: 3 })!;
+    const width = (plan: ReturnType<typeof set>) => {
+      const xs = plan.profile.points.map((point) => point.x);
+      return Math.max(...xs) - Math.min(...xs);
+    };
+    expect(width(set("in", 2))).toBeCloseTo(20 + 2 * FACE_TOOL_POCKET_BITE, 6);
+    expect(width(set("out", 2))).toBeCloseTo(20, 6);
+  });
+
+  it("cuts a pocket across a hole that ends in the face without leaving a skin (#2486)", () => {
+    // A block 40 x 30 x 30 with a round hole through it, standing along z; its top face is the one pushed in.
+    const hole = Array.from({ length: 64 }, (_, index) => ({ u: 6 * Math.cos((index / 64) * Math.PI * 2), v: 6 * Math.sin((index / 64) * Math.PI * 2) }));
+    // The face's triangles come back from the mesh a hair off the hole's own corners, as a kernel's rounding leaves them.
+    const worn = hole.map((point, index) => ({ u: point.u * (1 + 3e-5 * Math.sin(index * 7)), v: point.v * (1 + 3e-5 * Math.cos(index * 5)) }));
+    const faceOutline = { loops: [[{ u: -20, v: -15 }, { u: 20, v: -15 }, { u: 20, v: 15 }, { u: -20, v: 15 }], worn] };
+    const faceOnTop = { workplane: top.workplane, outline: faceOutline, thickness: 30 };
+    const nonManifold = (mesh: { vertProperties: Float32Array; triVerts: Uint32Array; numProp: number }) => {
+      const key = (vertex: number) => [0, 1, 2].map((axis) => Math.round(mesh.vertProperties[vertex * mesh.numProp + axis] * 1e5)).join(",");
+      const edges = new Map<string, number>();
+      for (let triangle = 0; triangle < mesh.triVerts.length; triangle += 3) {
+        for (let corner = 0; corner < 3; corner += 1) {
+          const a = key(mesh.triVerts[triangle + corner]);
+          const b = key(mesh.triVerts[triangle + ((corner + 1) % 3)]);
+          const edge = a < b ? `${a}|${b}` : `${b}|${a}`;
+          edges.set(edge, (edges.get(edge) ?? 0) + 1);
+        }
+      }
+      return [...edges.values()].filter((count) => count !== 2).length;
+    };
+    const cut = (profileOf: () => ReturnType<typeof faceToolPlan>) => {
+      const plan = profileOf()!;
+      const loops: Array<Array<[number, number]>> = [];
+      const byLoop = new Map<string, Array<[number, number]>>();
+      plan.profile.points.forEach((point) => {
+        const loopKey = point.id.split("-")[1];
+        byLoop.set(loopKey, [...(byLoop.get(loopKey) ?? []), [point.x, point.z]]);
+      });
+      byLoop.forEach((points) => loops.push(points));
+      const section = new runtime.CrossSection(loops, "EvenOdd");
+      const cutter = runtime.Manifold.extrude(section, plan.height).translate([0, 0, 30 - 3]);
+      const block = runtime.Manifold.cube([40, 30, 30], false).translate([-20, -15, 0]);
+      const bore = runtime.Manifold.extrude(new runtime.CrossSection([hole.map((point): [number, number] => [point.u, point.v])]), 60).translate([0, 0, -10]);
+      const result = block.subtract(bore).subtract(cutter);
+      const mesh = result.getMesh();
+      const outcome = { open: nonManifold(mesh), height: result.boundingBox().max[2] };
+      [section, cutter, block, bore, result].forEach((item) => item.delete());
+      return outcome;
+    };
+    const settings = { direction: "in" as const, inset: 0, radius: 0, depth: 3 };
+    const clean = cut(() => faceToolPlan(runtime, body({ mirrorX: true }), faceOnTop, settings));
+    expect(clean.open).toBe(0);
+    expect(clean.height).toBeCloseTo(27, 6);
   });
 
   it("gives nothing when the inset leaves nothing of the top", () => {

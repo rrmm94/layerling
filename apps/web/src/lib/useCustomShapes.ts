@@ -16,7 +16,8 @@ import {
   type ServerCustomShapes,
 } from "@/lib/customShapesServer";
 import { customShapeFingerprint, packCustomShape, placeCustomShape, placeInsertedDesign, type PackedCustomShape } from "@/lib/customShapePackage";
-import { t } from "@/lib/i18n";
+import { customRecentShapeKey, storeRecentShape } from "@/lib/shapeLibrarySections";
+import { t, tPlural } from "@/lib/i18n";
 import { createLocalId } from "@/lib/localIds";
 import { importLylProject, type exportLylProject } from "@/lib/lylProject";
 import {
@@ -40,9 +41,10 @@ import {
 } from "@/lib/myShapes";
 import type { PlacementPoint, PlacementWorkplane } from "@/lib/placementWorkplane";
 import { mcpShapeSummary } from "@/lib/editorMcpSummary";
+import { mcpResolveObjectIds } from "@/lib/layerlingMcpProtocol";
 import { dedupeProjectAssets } from "@/lib/projectAssets";
 import { displayShapeName } from "@/lib/shapeCatalog";
-import { packBackup, unpackBackup } from "@/lib/projectBackup";
+import { loadProgramPart } from "@/lib/lazyPanel";
 import { dropBackupTarget, pickBackupTarget, writeBackupTarget } from "@/lib/lylFileAccess";
 import { CUSTOM_SHAPE_FOLDER_DEPTH, FOLDER_PATH_SEPARATOR, folderAncestry, folderPathName, joinFolderPath, parentFolderPath } from "@/lib/customShapeFolders";
 import { storeFolderNameProblem } from "@/lib/storeFolderName";
@@ -63,7 +65,7 @@ const DEPTH_MESSAGE = `Folders go ${CUSTOM_SHAPE_FOLDER_DEPTH} levels deep; this
 
 export interface CustomShapesOptions {
   sharedProjectsEnabled: boolean;
-  setNotice: (message: string, busy?: boolean) => void;
+  setNotice: (message: string, busy?: boolean, action?: { label: string; run: () => void } | null) => void;
   commitShapes: (next: WorkplaneShape[], nextSelection?: string | string[] | null, message?: string) => void;
   setProjectAssets: (assets: ProjectAsset[]) => void;
   downloadBlob: (fileName: string, blob: Blob) => Promise<void>;
@@ -224,25 +226,32 @@ export function useCustomShapes(options: CustomShapesOptions) {
    * after the ones already here (so numbered on from them), all in one undo step.
    */
   const addInsertedBodies = (assets: ProjectAsset[], placed: { shapes: WorkplaneShape[]; notes: WorkplaneNote[]; dropped: number }, message: string) => {
+    // The History view takes no new bodies: refused before the source files are added, which nothing would take back,
+    // and said as an error, so "Insert into this design" does not report the bodies as in (Antigravity round 34).
+    if (historyViewStateRef.current) throw new Error(t("status.historyViewBlocksEdits"));
     if (assets.length > 0) {
       const nextAssets = dedupeProjectAssets([...projectAssetsRef.current, ...assets]);
       projectAssetsRef.current = nextAssets;
       setProjectAssets(nextAssets);
     }
-    if (placed.notes.length > 0 && !historyViewStateRef.current) notesRef.current = [...notesRef.current, ...placed.notes];
+    if (placed.notes.length > 0) notesRef.current = [...notesRef.current, ...placed.notes];
     commitShapes([...shapesRef.current, ...placed.shapes], placed.shapes.map((shape) => shape.id), message);
-    if (placed.dropped > 0 && !historyViewStateRef.current) setNotice(t("status.noteLimitReached", { count: NOTE_COUNT_LIMIT }));
+    if (placed.dropped > 0) setNotice(t("status.noteLimitReached", { count: NOTE_COUNT_LIMIT }));
     return placed.shapes;
   };
 
   const insertMyShape = useCallback(async (id: string, point?: PlacementPoint) => {
     const sourceProjectId = projectInfoRef.current.projectId;
+    // Refused before the package is read; addInsertedBodies asks again for a History view opened meanwhile (Antigravity round 35).
+    if (historyViewStateRef.current) throw new Error(t("status.historyViewBlocksEdits"));
     const name = customShapeName(id);
     const restored = await importLylProject(await readCustomShapePackage(id));
     if (projectInfoRef.current.projectId !== sourceProjectId) throw new Error(t("status.pasteCancelled"));
     if (restored.shapes.length === 0) throw new Error(t("status.insertDesignEmpty", { name }));
     const placed = placeCustomShape(restored, point ?? options.newShapeOrigin?.(placementWorkplaneRef.current) ?? placementWorkplaneRef.current.origin, notesRef.current);
-    return addInsertedBodies(restored.assets, placed, t("status.myShapeInserted", { name }));
+    const inserted = addInsertedBodies(restored.assets, placed, t("status.myShapeInserted", { name }));
+    if (inserted.length > 0) storeRecentShape(customRecentShapeKey(id));
+    return inserted;
   }, [commitShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
@@ -251,6 +260,10 @@ export function useCustomShapes(options: CustomShapesOptions) {
    */
   const insertDesignFile = useCallback(async (file: File) => {
     const sourceProjectId = projectInfoRef.current.projectId;
+    if (historyViewStateRef.current) {
+      setNotice(t("status.historyViewBlocksEdits"));
+      return false;
+    }
     setNotice(t("status.validatingFile", { name: file.name }), true);
     try {
       const restored = await importLylProject(await file.arrayBuffer());
@@ -263,7 +276,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
         return false;
       }
       const placed = placeInsertedDesign(restored, notesRef.current);
-      addInsertedBodies(restored.assets, placed, t("status.insertedDesign", { count: placed.shapes.length, name: file.name }));
+      addInsertedBodies(restored.assets, placed, tPlural(placed.shapes.length, "status.insertedDesign", "status.insertedDesign", { name: file.name }));
       return true;
     } catch (error) {
       setNotice(error instanceof Error ? localizedError(error.message) : t("status.insertDesignFailed", { name: file.name }));
@@ -370,25 +383,41 @@ export function useCustomShapes(options: CustomShapesOptions) {
     setNotice(t("status.myShapeFolderDeleted", { name }));
   }, [refreshMyShapes, refreshServerShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const backUpMyShapes = useCallback(async () => {
+  const backUpMyShapes = useCallback(async (asDownload = false): Promise<void> => {
     // Where it goes is asked first, while the click still counts: in Chrome and Edge a save dialog that remembers its
     // folder, elsewhere a download, as for the backups of the start page.
-    const target = await pickBackupTarget(myShapesBackupFileName(new Date()));
+    const target = await pickBackupTarget(myShapesBackupFileName(new Date()), asDownload);
     if (!target) {
-      setNotice(t("status.saveNothingChosen"));
+      // On some PCs the dialog hands back no file for any folder: the button makes the backup a download.
+      setNotice(t("status.saveNothingChosen"), true, {
+        label: t("status.saveAsDownload"),
+        run: () => void backUpMyShapes(true).catch((error) => setNotice(error instanceof Error ? localizedError(error.message) : String(error))),
+      });
       return;
     }
-    const entries = await customShapesBackupEntries();
-    const count = entries.length - 1;
-    if (count <= 0) {
+    let count = 0;
+    try {
+      const entries = await customShapesBackupEntries();
+      count = entries.length - 1;
+      if (count <= 0) {
+        await dropBackupTarget(target);
+        setNotice(t("status.myShapesNoneToBackUp"));
+        return;
+      }
+      // The ZIP code loads when a backup is made, not with the editor (Antigravity round 22, review round 1).
+      const { packBackup } = await loadProgramPart(() => import("@/lib/projectBackup"));
+      const zipped = packBackup(entries);
+      const buffer = zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength) as ArrayBuffer;
+      await writeBackupTarget(target, new Blob([buffer], { type: "application/zip" }), async (name, blob) => {
+        await downloadBlob(name, blob);
+        return true;
+      });
+    } catch (error) {
+      // The file picked first is empty yet: it goes again, so no ZIP of nothing stays behind (round 23).
       await dropBackupTarget(target);
-      setNotice(t("status.myShapesNoneToBackUp"));
-      return;
+      throw error;
     }
-    const zipped = packBackup(entries);
-    const buffer = zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength) as ArrayBuffer;
-    await writeBackupTarget(target, new Blob([buffer], { type: "application/zip" }), downloadBlob);
-    setNotice(t("status.myShapesBackedUp", { count }));
+    setNotice(tPlural(count, "status.myShapesBackedUpOne", "status.myShapesBackedUp"));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
@@ -427,7 +456,9 @@ export function useCustomShapes(options: CustomShapesOptions) {
         added += fromBackup.added;
         skipped += fromBackup.skipped;
         await refreshMyShapes();
-        const loose = fromBackup.added + fromBackup.skipped + fromBackup.unlisted.length > 0 ? fromBackup.unlisted : unpackBackup(bytes);
+        const loose = fromBackup.added + fromBackup.skipped + fromBackup.unlisted.length > 0
+          ? fromBackup.unlisted
+          : (await loadProgramPart(() => import("@/lib/projectBackup"))).unpackBackup(bytes);
         if (loose.length === 0 && fromBackup.added + fromBackup.skipped === 0) failures.push(file.name);
         for (const entry of loose) {
           try {
@@ -436,16 +467,20 @@ export function useCustomShapes(options: CustomShapesOptions) {
             failures.push(entry.name);
           }
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof Error && error.name === "BackupTooLargeError") {
+          setNotice(error.message);
+          return;
+        }
         failures.push(file.name);
       }
     }
     await refreshMyShapes();
     setNotice(failures.length
-      ? t("status.myShapesLoadFailed", { count: added, names: failures.join(", ") })
+      ? tPlural(added, "status.myShapesLoadFailed", "status.myShapesLoadFailed", { names: failures.join(", ") })
       : skipped
-        ? t("status.myShapesLoadedSkipped", { count: added, skipped })
-        : t("status.myShapesLoaded", { count: added }));
+        ? tPlural(added, "status.myShapesLoadedSkipped", "status.myShapesLoadedSkipped", { skipped })
+        : tPlural(added, "status.myShapesLoaded", "status.myShapesLoaded"));
   }, [keepInBrowser, refreshMyShapes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Every custom shape as the MCP tools report it, after asking both sides again. */
@@ -494,8 +529,7 @@ export function useCustomShapes(options: CustomShapesOptions) {
     const text = (value: unknown) => (typeof value === "string" ? value : "");
     const number = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
     if (action === "save_custom_shape") {
-      const listed = params.ids ?? params.id;
-      const requested = (Array.isArray(listed) ? listed : [listed]).filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+      const requested = mcpResolveObjectIds(params.ids ?? params.id, shapesRef.current);
       const ids = requested.length ? requested : selectedIdsRef.current;
       const parts = shapesRef.current.filter((shape) => ids.includes(shape.id));
       if (parts.length === 0) throw new Error("Pass the ids of the bodies to keep, or select them first");
@@ -521,8 +555,11 @@ export function useCustomShapes(options: CustomShapesOptions) {
       await deleteMyShapeEntry(entry.id);
       return { deleted: entry.id };
     }
+    // A coordinate left out stays where a shape put in without a spot lands, as with create_shape, not at 0
+    // (Antigravity round 35).
+    const base = options.newShapeOrigin?.(placementWorkplaneRef.current) ?? placementWorkplaneRef.current.origin;
     const point = params.x !== undefined || params.z !== undefined
-      ? { x: number(params.x, 0), y: placementWorkplaneRef.current.origin.y, z: number(params.z, 0) }
+      ? { x: number(params.x, base.x), y: placementWorkplaneRef.current.origin.y, z: number(params.z, base.z) }
       : undefined;
     const inserted = await insertMyShape(entry.id, point);
     return { objects: inserted.map(mcpShapeSummary) };

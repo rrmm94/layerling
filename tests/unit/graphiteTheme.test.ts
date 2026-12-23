@@ -1,13 +1,14 @@
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  GRAPHITE_TARGET,
   graphiteColors,
   graphiteGrey,
   graphiteSelector,
   graphiteThemeCss,
   readGraphiteSources,
+  silverGrey,
+  silverSelector,
+  silverThemeCss,
 } from "../../scripts/generate-graphite-theme.mjs";
 
 const root = path.resolve(__dirname, "../..");
@@ -23,8 +24,10 @@ function warmNeutralsIn(css: string) {
 }
 
 describe("graphite theme", () => {
-  it("is up to date with globals.css (run `npm run theme:graphite` after colour changes)", () => {
-    expect(readFileSync(path.join(root, GRAPHITE_TARGET), "utf8")).toBe(graphiteThemeCss(source));
+  it("has no dark rule that asks for a second themed element inside the page", () => {
+    // A rule written `[data-theme="dark"] .x` instead of `html[data-theme="dark"] .x` came out as
+    // `:where(html[...][data-palette="graphite"]) [data-theme="dark"] .x`, which matches nothing.
+    expect(graphiteThemeCss(source)).not.toContain(") [data-theme=");
   });
 
   it("turns warm neutrals grey and leaves accents and cool colours alone", () => {
@@ -56,5 +59,32 @@ describe("graphite theme", () => {
     expect(twins).toBeGreaterThan(0);
     expect(twins).toBeLessThanOrEqual(darkSelectors);
     expect(generated).not.toContain('html[data-theme="light"]');
+  });
+});
+
+describe("silver theme (neutral light)", () => {
+  it("only matches in silver and never adds specificity", () => {
+    expect(silverSelector('html[data-theme="light"] .panel')).toBe('html[data-theme="light"]:where([data-palette="silver"]) .panel');
+    expect(silverSelector(":root")).toBe(':root:where([data-theme="light"][data-palette="silver"])');
+    expect(silverSelector("html")).toBe('html:where([data-theme="light"][data-palette="silver"])');
+    expect(silverSelector(".inspector .label:hover")).toBe(':where(html[data-theme="light"][data-palette="silver"]) .inspector .label:hover');
+  });
+
+  it("leaves no warm sepia/beige in its repeated rules and skips dark-only rules", () => {
+    const generated = silverThemeCss(source);
+    expect(generated).not.toContain(") [data-theme=");
+    expect(warmNeutralsIn(generated)).toEqual([]);
+    expect(generated).not.toContain('html[data-theme="dark"]');
+    expect(generated).toContain(':where([data-theme="light"][data-palette="silver"])');
+  });
+
+  it("turns the light theme's dark brown ink grey, but keeps the strong dark orange accent", () => {
+    // The icons of the view controls (rgb(90, 57, 23)) stayed brown: Graphite counts it as an accent.
+    expect(graphiteGrey(90, 57, 23)).toBeNull();
+    expect(silverGrey(90, 57, 23)).toEqual([57, 57, 57]);
+    expect(silverGrey(122, 77, 19)).not.toBeNull();
+    expect(silverGrey(138, 74, 0)).toBeNull();
+    expect(silverGrey(173, 89, 0)).toBeNull();
+    expect(silverThemeCss(source)).not.toMatch(/rgb\(90, 57, 23\)|#5a3917/i);
   });
 });

@@ -13,6 +13,10 @@
  * displayAxes.ts); surfaceTexture.ts turns the editor's inside frame into it.
  */
 
+// This file has an EdgeTable of its own (edges to numbers); the flat one only gives every edge a place.
+import { EdgeTable as FlatEdgeTable } from "@/lib/edgeTable";
+import { weldFlatScaled } from "@/lib/gridWeld";
+
 /** Triangles with less area (mm²) are dropped: every slicer deletes them, and each deleted one tears a hole. */
 export const SURFACE_MIN_AREA = 1e-12;
 /** Edges shorter than this (mm) are pulled together before output, far below any print resolution. */
@@ -158,28 +162,128 @@ function cleanSoup(soup: ArrayLike<number>) {
   return { soup: out, invalid, degenerate };
 }
 
-/** Points closer than 1/10000 mm become one; triangles that collapse to a line on the way are dropped. */
-function weld(soup: Float64Array) {
-  const map = new Map<string, number>();
-  const verts: number[] = [];
-  const idx: number[] = [];
-  const key = (x: number, y: number, z: number) => `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
-  for (let i = 0; i < soup.length; i += 9) {
-    const tri: number[] = [];
-    for (let k = 0; k < 9; k += 3) {
-      const x = soup[i + k], y = soup[i + k + 1], z = soup[i + k + 2];
-      const kk = key(x, y, z);
-      let id = map.get(kk);
-      if (id === undefined) {
-        id = verts.length / 3;
-        verts.push(x, y, z);
-        map.set(kk, id);
-      }
-      tri.push(id);
+/**
+ * How close two points of a body may lie before they count as one, mm. A mesh made from a curved sketch can hold rows of
+ * points a few thousandths of a millimetre apart (a revolved vase's belly had 37,000 edges under 0.003 mm and half of its
+ * triangles under 0.002 mm tall): triangles thinner than a hair whose normals point anywhere, so a pattern took the points
+ * for sharp edges and left them where they were (a belly's ridges came out as short dashes, Discussion #1648). Nothing a
+ * printer can show moves: the points go less than this to their neighbour.
+ */
+export const SURFACE_WELD_TOLERANCE = 0.02;
+/** The tolerance never exceeds this share of the typical edge, so a finely meshed body is not merged into lumps. */
+const SURFACE_WELD_EDGE_SHARE = 0.05;
+
+/** The typical edge of a soup of triangles (nine numbers each): the median of a sample, 0 for no triangles. */
+function typicalEdge(soup: Float64Array) {
+  const count = soup.length / 9;
+  const step = Math.max(1, Math.floor(count / 2000));
+  const lengths: number[] = [];
+  for (let t = 0; t < count; t += step) {
+    const i = t * 9;
+    for (let k = 0; k < 3; k += 1) {
+      const a = i + k * 3, b = i + ((k + 1) % 3) * 3;
+      lengths.push(Math.hypot(soup[a] - soup[b], soup[a + 1] - soup[b + 1], soup[a + 2] - soup[b + 2]));
     }
-    if (tri[0] !== tri[1] && tri[1] !== tri[2] && tri[0] !== tri[2]) idx.push(tri[0], tri[1], tri[2]);
   }
-  return { vertices: Float64Array.from(verts), indices: Uint32Array.from(idx), dropped: soup.length / 9 - idx.length / 3 };
+  if (lengths.length === 0) return 0;
+  lengths.sort((x, y) => x - y);
+  return lengths[Math.floor(lengths.length / 2)];
+}
+
+/**
+ * Points closer than 1/10000 mm become one, and then points closer than the weld tolerance (SURFACE_WELD_TOLERANCE, or
+ * a twentieth of the typical edge on a finely meshed body) are taken to the first of them; triangles that collapse to a
+ * line on the way are dropped. A body without such points comes out as it went in, point for point.
+ */
+function weld(soup: Float64Array) {
+  // Numbered on the grid without a text per corner (373 ms to 51 ms for 300,000 triangles); the numbers are the same.
+  const { ids: idx, first } = weldFlatScaled(soup, 1e4, Math.floor(soup.length / 9) * 3);
+  const verts = new Float64Array(first.length * 3);
+  for (let p = 0; p < first.length; p += 1) {
+    const corner = first[p] * 3;
+    verts[p * 3] = soup[corner];
+    verts[p * 3 + 1] = soup[corner + 1];
+    verts[p * 3 + 2] = soup[corner + 2];
+  }
+  // Points that lie within the tolerance of an earlier one go to it (the first of a cluster stays, so a cluster is never
+  // wider than the tolerance); the others keep their place and number in order.
+  const tolerance = Math.min(SURFACE_WELD_TOLERANCE, typicalEdge(soup) * SURFACE_WELD_EDGE_SHARE);
+  const count = verts.length / 3;
+  const leader = new Uint32Array(count);
+  const renumber = new Int32Array(count).fill(-1);
+  let vertices = verts;
+  if (tolerance > 1e-6) {
+    // The kept points lie in cells of the tolerance, found by the hash of their cell. The lists per cell are chains
+    // through flat tables (`head` and `tail` per bucket, `next` per point) instead of a Map of small lists, which took
+    // most of the time on a large body. A chain is walked from its oldest point on, as the list was, and holds the
+    // points of every cell that lands in its bucket: `cellHash` tells them apart, as the Map's key did.
+    let buckets = 16;
+    while (buckets < count * 2) buckets <<= 1;
+    const mask = buckets - 1;
+    const head = new Int32Array(buckets).fill(-1);
+    const tail = new Int32Array(buckets);
+    const next = new Int32Array(count);
+    const cellHash = new Uint32Array(count);
+    const kept = new Float64Array(verts.length);
+    let keptCount = 0;
+    const cell = (c: number) => Math.floor(c / tolerance);
+    const hash = (a: number, b: number, c: number) => (((a * 73856093) ^ (b * 19349663) ^ (c * 83492791)) >>> 0);
+    for (let p = 0; p < count; p += 1) {
+      const x = verts[p * 3], y = verts[p * 3 + 1], z = verts[p * 3 + 2];
+      const cx = cell(x), cy = cell(y), cz = cell(z);
+      let found = -1;
+      search: for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dz = -1; dz <= 1; dz += 1) {
+            const h = hash(cx + dx, cy + dy, cz + dz);
+            for (let q = head[h & mask]; q !== -1; q = next[q]) {
+              if (cellHash[q] !== h) continue;
+              if (Math.hypot(verts[q * 3] - x, verts[q * 3 + 1] - y, verts[q * 3 + 2] - z) < tolerance) {
+                found = q;
+                break search;
+              }
+            }
+          }
+        }
+      }
+      if (found >= 0) {
+        leader[p] = found;
+        continue;
+      }
+      leader[p] = p;
+      renumber[p] = keptCount;
+      kept[keptCount * 3] = x;
+      kept[keptCount * 3 + 1] = y;
+      kept[keptCount * 3 + 2] = z;
+      keptCount += 1;
+      const h = hash(cx, cy, cz);
+      const bucket = h & mask;
+      cellHash[p] = h;
+      next[p] = -1;
+      if (head[bucket] === -1) head[bucket] = p;
+      else next[tail[bucket]] = p;
+      tail[bucket] = p;
+    }
+    // A copy of its own length: nothing of the longer list stays behind it.
+    vertices = keptCount === count ? kept : kept.slice(0, keptCount * 3);
+  } else {
+    for (let p = 0; p < count; p += 1) {
+      leader[p] = p;
+      renumber[p] = p;
+    }
+  }
+  const out = new Uint32Array(idx.length);
+  let used = 0;
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = renumber[leader[idx[t]]], b = renumber[leader[idx[t + 1]]], c = renumber[leader[idx[t + 2]]];
+    if (a !== b && b !== c && a !== c) {
+      out[used] = a;
+      out[used + 1] = b;
+      out[used + 2] = c;
+      used += 3;
+    }
+  }
+  return { vertices, indices: used === out.length ? out : out.slice(0, used), dropped: soup.length / 9 - used / 3 };
 }
 
 /**
@@ -191,14 +295,25 @@ function weld(soup: Float64Array) {
 export function closeTJunctions(v: Float64Array, indices: Uint32Array, passes = 8) {
   let I = indices;
   let closed = 0;
-  // Quick test with sorted edges instead of a set: every edge exactly twice - nothing to do.
+  // Quick test: every edge exactly twice - nothing to do. Counted in a flat table; sorting the edges took longer.
   {
-    const keys = new Float64Array(I.length);
-    for (let t = 0; t < I.length; t += 3) for (let k = 0; k < 3; k += 1) keys[t + k] = edgeKey(I[t + k], I[t + ((k + 1) % 3)]);
-    keys.sort();
-    let ok = keys.length % 2 === 0;
-    for (let i = 0; ok && i < keys.length; i += 2) ok = keys[i] === keys[i + 1] && (i + 2 >= keys.length || keys[i + 2] !== keys[i]);
-    if (ok) return { indices: I, closed };
+    const edges = new FlatEdgeTable(I.length);
+    const uses = new Uint8Array(edges.capacity);
+    let single = 0;
+    let ok = true;
+    count: for (let t = 0; t < I.length; t += 3) {
+      for (let k = 0; k < 3; k += 1) {
+        const slot = edges.slot(I[t + k], I[t + ((k + 1) % 3)]);
+        const now = uses[slot] + 1;
+        if (now > 2) {
+          ok = false;
+          break count;
+        }
+        uses[slot] = now;
+        single += now === 1 ? 1 : -1;
+      }
+    }
+    if (ok && single === 0) return { indices: I, closed };
   }
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < v.length; i += 3) {
@@ -244,7 +359,7 @@ export function closeTJunctions(v: Float64Array, indices: Uint32Array, passes = 
     const splits = new Map<number, { k: number; pts: { t: number; p: number }[] }>();
     for (let e = 0; e < open.length; e += 2) {
       const f = open[e], k = open[e + 1];
-      const a = I[f * 3 + k], b = I[f * 3 + ((k + 1) % 3)];
+      const a = I[f * 3 + k], b = I[f * 3 + ((k + 1) % 3)], c = I[f * 3 + ((k + 2) % 3)];
       const ax = v[a * 3], ay = v[a * 3 + 1], az = v[a * 3 + 2];
       const dx = v[b * 3] - ax, dy = v[b * 3 + 1] - ay, dz = v[b * 3 + 2] - az;
       const L2 = dx * dx + dy * dy + dz * dz;
@@ -264,7 +379,7 @@ export function closeTJunctions(v: Float64Array, indices: Uint32Array, passes = 
       const pts: { t: number; p: number }[] = [];
       const L = Math.sqrt(L2);
       for (const p of candidates) {
-        if (p === a || p === b) continue;
+        if (p === a || p === b || p === c) continue;
         const px = v[p * 3] - ax, py = v[p * 3 + 1] - ay, pz = v[p * 3 + 2] - az;
         const t = (px * dx + py * dy + pz * dz) / L2;
         if (t * L <= tol || (1 - t) * L <= tol) continue;
@@ -312,7 +427,14 @@ export function prepareSurfaceBase(soup: ArrayLike<number>): SurfaceBase {
     }
   }
   let area = 0;
-  for (let t = 0; t < I.length; t += 3) area += Math.hypot(...faceCross(v, I[t], I[t + 1], I[t + 2])) / 2;
+  // faceCross written out: a list of three numbers per triangle was made and thrown away here.
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    const ax = v[a], ay = v[a + 1], az = v[a + 2];
+    const ux = v[b] - ax, uy = v[b + 1] - ay, uz = v[b + 2] - az;
+    const wx = v[c] - ax, wy = v[c + 1] - ay, wz = v[c + 2] - az;
+    area += Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx) / 2;
+  }
   return {
     vertices: v,
     indices: I,
@@ -612,7 +734,7 @@ export function sliceByField(mesh: SurfaceMesh, field: Float64Array, diff: Field
             for (let k = 0; k + 1 < run.length; k += 1) emit(run[k], run[k + 1], pt.id, nx, ny, nz, parent);
             run = null;
           }
-        } else if (collinear(l1, l2, pt.id)) run = [start, l1 === start ? l2 : l1, pt.id];
+        } else if ((l1 === start || l2 === start) && collinear(l1, l2, pt.id)) run = [start, l1 === start ? l2 : l1, pt.id];
         else emit(l1, l2, pt.id, nx, ny, nz, parent);
       }
       if (first) l1 = pt.id;
@@ -792,31 +914,10 @@ export function refinePlanar(mesh: SurfaceMesh, free: Uint8Array, maxEdge: numbe
  */
 export function normalsAndCreases(v: Float64Array, I: Uint32Array, edgeAngle: number, base?: { vertices: Float64Array; indices: Uint32Array }, parents?: Uint32Array) {
   const n = v.length / 3;
-  const vn = new Float64Array(n * 3);
-  const fn = new Float64Array(I.length);
-  for (let t = 0; t < I.length; t += 3) {
-    const [x, y, z] = faceCross(v, I[t], I[t + 1], I[t + 2]);
-    fn[t] = x;
-    fn[t + 1] = y;
-    fn[t + 2] = z;
-    for (let k = 0; k < 3; k += 1) {
-      const id = I[t + k] * 3;
-      vn[id] += x;
-      vn[id + 1] += y;
-      vn[id + 2] += z;
-    }
-  }
-  for (let i = 0; i < n * 3; i += 3) {
-    const l = Math.hypot(vn[i], vn[i + 1], vn[i + 2]) || 1;
-    vn[i] /= l;
-    vn[i + 1] /= l;
-    vn[i + 2] /= l;
-  }
   // The faces the sharp edges are judged by, and the normal at each point they are measured against.
-  let cf = fn, cn = vn;
+  const cf = new Float64Array(I.length);
+  const cn = new Float64Array(n * 3);
   if (base && parents) {
-    cf = new Float64Array(I.length);
-    cn = new Float64Array(n * 3);
     const own = new Float64Array(base.indices.length);
     for (let f = 0; f < base.indices.length / 3; f += 1) {
       const [x, y, z] = faceCross(base.vertices, base.indices[f * 3], base.indices[f * 3 + 1], base.indices[f * 3 + 2]);
@@ -827,24 +928,38 @@ export function normalsAndCreases(v: Float64Array, I: Uint32Array, edgeAngle: nu
       own[f * 3 + 2] = z / l;
     }
     for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+      const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2];
+      const vx = v[c] - v[a], vy = v[c + 1] - v[a + 1], vz = v[c + 2] - v[a + 2];
+      const area = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
       const p = parents[t / 3] * 3;
-      const area = Math.hypot(fn[t], fn[t + 1], fn[t + 2]);
-      cf[t] = own[p] * area;
-      cf[t + 1] = own[p + 1] * area;
-      cf[t + 2] = own[p + 2] * area;
-      for (let k = 0; k < 3; k += 1) {
-        const id = I[t + k] * 3;
-        cn[id] += cf[t];
-        cn[id + 1] += cf[t + 1];
-        cn[id + 2] += cf[t + 2];
-      }
+      const cx = own[p] * area, cy = own[p + 1] * area, cz = own[p + 2] * area;
+      cf[t] = cx;
+      cf[t + 1] = cy;
+      cf[t + 2] = cz;
+      cn[a] += cx; cn[a + 1] += cy; cn[a + 2] += cz;
+      cn[b] += cx; cn[b + 1] += cy; cn[b + 2] += cz;
+      cn[c] += cx; cn[c + 1] += cy; cn[c + 2] += cz;
     }
-    for (let i = 0; i < n * 3; i += 3) {
-      const l = Math.hypot(cn[i], cn[i + 1], cn[i + 2]) || 1;
-      cn[i] /= l;
-      cn[i + 1] /= l;
-      cn[i + 2] /= l;
+  } else {
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+      const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2];
+      const vx = v[c] - v[a], vy = v[c + 1] - v[a + 1], vz = v[c + 2] - v[a + 2];
+      const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+      cf[t] = x;
+      cf[t + 1] = y;
+      cf[t + 2] = z;
+      cn[a] += x; cn[a + 1] += y; cn[a + 2] += z;
+      cn[b] += x; cn[b + 1] += y; cn[b + 2] += z;
+      cn[c] += x; cn[c + 1] += y; cn[c + 2] += z;
     }
+  }
+  for (let i = 0; i < n * 3; i += 3) {
+    const l = Math.hypot(cn[i], cn[i + 1], cn[i + 2]) || 1;
+    cn[i] /= l;
+    cn[i + 1] /= l;
+    cn[i + 2] /= l;
   }
   const minDot = new Float64Array(n).fill(1);
   const down = new Float64Array(n).fill(-1);
@@ -936,6 +1051,9 @@ export function freeBorder(indices: Uint32Array, w0: Uint8Array) {
   return { segA, segB };
 }
 
+/** From how many cells of its box per cell of its length a segment is walked along instead (see nearBorder): a piece takes at most 4 x 4 x 4. */
+const NEAR_BORDER_WALK = 64;
+
 /**
  * Whether a place lies within `reach` of the border (see freeBorder): segments sorted into a grid of that size, so a
  * question looks at a few of them only.
@@ -948,6 +1066,35 @@ export function nearBorder(v: ArrayLike<number>, border: { segA: number[]; segB:
     const a = segA[k] * 3, b = segB[k] * 3;
     const lo = [0, 1, 2].map((c) => Math.floor((Math.min(v[a + c], v[b + c]) - reach) / size));
     const hi = [0, 1, 2].map((c) => Math.floor((Math.max(v[a + c], v[b + c]) + reach) / size));
+    // A slanted segment much longer than the reach: nearly all the cells of its box lie farther from it than the reach,
+    // and no place in them can be near it. On a large body (edges of some mm at a reach of 0.075 mm) those boxes summed
+    // to more cells than a Map can hold (RangeError), after seconds of filling it. So the segment is walked in pieces
+    // one cell long, and only the cells round each piece (within the box) take it. The slack is far above what rounding
+    // can move a place by, so every place the answer below can be true for still finds the segment.
+    const steps = Math.max(1, hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > NEAR_BORDER_WALK * steps) {
+      const slack = reach + 1e-6 * size + 1e-9 * Math.max(Math.abs(v[a]), Math.abs(v[a + 1]), Math.abs(v[a + 2]), Math.abs(v[b]), Math.abs(v[b + 1]), Math.abs(v[b + 2]));
+      const from = [0, 0, 0], to = [0, 0, 0];
+      for (let i = 0; i < steps; i += 1) {
+        for (let c = 0; c < 3; c += 1) {
+          const p = v[a + c] + ((v[b + c] - v[a + c]) * i) / steps, q = v[a + c] + ((v[b + c] - v[a + c]) * (i + 1)) / steps;
+          from[c] = Math.max(lo[c], Math.floor((Math.min(p, q) - slack) / size));
+          to[c] = Math.min(hi[c], Math.floor((Math.max(p, q) + slack) / size));
+        }
+        for (let x = from[0]; x <= to[0]; x += 1) {
+          for (let y = from[1]; y <= to[1]; y += 1) {
+            for (let z = from[2]; z <= to[2]; z += 1) {
+              const key = `${x},${y},${z}`;
+              const list = grid.get(key);
+              // Pieces next to each other share cells: the segment goes in once.
+              if (!list) grid.set(key, [k]);
+              else if (list[list.length - 1] !== k) list.push(k);
+            }
+          }
+        }
+      }
+      continue;
+    }
     for (let x = lo[0]; x <= hi[0]; x += 1) {
       for (let y = lo[1]; y <= hi[1]; y += 1) {
         for (let z = lo[2]; z <= hi[2]; z += 1) {
@@ -1344,77 +1491,136 @@ export function mergeFlatPoints(vertices: ArrayLike<number>, indices: Uint32Arra
   const has = (t: number, p: number) => tris[t * 3] === p || tris[t * 3 + 1] === p || tris[t * 3 + 2] === p;
   const dist2 = (a: number, b: number) =>
     (vertices[a * 3] - vertices[b * 3]) ** 2 + (vertices[a * 3 + 1] - vertices[b * 3 + 1]) ** 2 + (vertices[a * 3 + 2] - vertices[b * 3 + 2]) ** 2;
+  // Used again for every point, where each point made lists, a Map and two Sets of its own before: which of the (at
+  // most two) planes a triangle lies in, the points round the point in the order they are met, and what a neighbour sees.
+  const planeIdx = new Uint8Array(T);
+  const ringMark = new Int32Array(n);
+  let ringStamp = 0;
+  const ringList: number[] = [];
+  const seenMark = new Int32Array(n);
+  let seenStamp = 0;
+  const candidates: number[] = [];
   let merged = 0;
   for (let pass = 0; pass < 4; pass += 1) {
     let changed = 0;
     for (let v = 0; v < n; v += 1) {
-      const star = stars[v].filter((t) => alive[t]);
-      stars[v] = star;
-      if (star.length < 3) continue;
+      const star = stars[v];
+      let kept = 0;
+      for (let i = 0; i < star.length; i += 1) if (alive[star[i]]) star[kept++] = star[i];
+      star.length = kept;
+      if (kept < 3) continue;
       // The planes round the point: one (inside a flat piece) or two meeting along a straight line through it (a crease
       // between two flat pieces, as between a cylinder's facets). Triangles within FLAT_COS of a plane's normal lie in it.
-      const planes: number[] = [];
-      const planeOf = new Map<number, number>();
+      // A third plane ends it: the point is on a curved face or at a corner.
+      let planeCount = 0;
+      let p0x = 0, p0y = 0, p0z = 0, p1x = 0, p1y = 0, p1z = 0;
       let flat = true;
-      for (const t of star) {
-        const [x, y, z] = faceCross(vertices, tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
+      for (let i = 0; i < kept; i += 1) {
+        const t = star[i];
+        const ia = tris[t * 3], ib = tris[t * 3 + 1], ic = tris[t * 3 + 2];
+        const ax = vertices[ia * 3], ay = vertices[ia * 3 + 1], az = vertices[ia * 3 + 2];
+        const ux = vertices[ib * 3] - ax, uy = vertices[ib * 3 + 1] - ay, uz = vertices[ib * 3 + 2] - az;
+        const wx = vertices[ic * 3] - ax, wy = vertices[ic * 3 + 1] - ay, wz = vertices[ic * 3 + 2] - az;
+        const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx;
         const l = Math.hypot(x, y, z);
         if (l === 0) {
           flat = false;
           break;
         }
         let k = 0;
-        while (k < planes.length / 3 && (planes[k * 3] * x + planes[k * 3 + 1] * y + planes[k * 3 + 2] * z) / l < FLAT_COS) k += 1;
-        if (k === planes.length / 3) planes.push(x / l, y / l, z / l);
-        planeOf.set(t, k);
+        if (planeCount > 0 && (p0x * x + p0y * y + p0z * z) / l < FLAT_COS) {
+          k = 1;
+          if (planeCount > 1 && (p1x * x + p1y * y + p1z * z) / l < FLAT_COS) k = 2;
+        }
+        if (k === planeCount) {
+          if (k === 2) {
+            flat = false;
+            break;
+          }
+          if (k === 0) {
+            p0x = x / l; p0y = y / l; p0z = z / l;
+          } else {
+            p1x = x / l; p1y = y / l; p1z = z / l;
+          }
+          planeCount += 1;
+        }
+        planeIdx[t] = k;
       }
-      if (!flat || planes.length > 6) continue;
-      const ring = new Set<number>();
-      for (const t of star) for (let k = 0; k < 3; k += 1) ring.add(tris[t * 3 + k]);
-      ring.delete(v);
+      if (!flat) continue;
+      ringStamp += 1;
+      ringList.length = 0;
+      for (let i = 0; i < kept; i += 1) {
+        const t = star[i];
+        for (let k = 0; k < 3; k += 1) {
+          const x = tris[t * 3 + k];
+          if (x === v || ringMark[x] === ringStamp) continue;
+          ringMark[x] = ringStamp;
+          ringList.push(x);
+        }
+      }
+      // An open-mesh boundary vertex has more ring neighbours than incident triangles: never collapse it inward.
+      if (ringList.length !== kept) continue;
       // On a crease the point may only go along it, to one of its two neighbours on the line.
-      let candidates = [...ring];
-      if (planes.length === 6) {
-        candidates = candidates.filter((x) => {
-          const sides = star.filter((t) => has(t, x)).map((t) => planeOf.get(t));
-          return sides.length === 2 && sides[0] !== sides[1];
-        });
+      candidates.length = 0;
+      if (planeCount === 2) {
+        for (const x of ringList) {
+          let sides = 0;
+          let first = 0;
+          let apart = false;
+          for (let i = 0; i < kept; i += 1) {
+            const t = star[i];
+            if (!has(t, x)) continue;
+            if (sides === 0) first = planeIdx[t];
+            else if (sides === 1) apart = planeIdx[t] !== first;
+            sides += 1;
+          }
+          if (sides === 2 && apart) candidates.push(x);
+        }
         if (candidates.length !== 2) continue;
+      } else {
+        for (const x of ringList) candidates.push(x);
       }
       const order = candidates.sort((a, b) => dist2(v, a) - dist2(v, b));
       for (const u of order) {
         // Inside the piece the edge has two triangles, and the points both ends see are just their tips.
         let atEdge = 0;
-        for (const t of star) if (has(t, u)) atEdge += 1;
+        for (let i = 0; i < kept; i += 1) if (has(star[i], u)) atEdge += 1;
         if (atEdge !== 2) continue;
         let common = 0;
-        const seen = new Set<number>();
+        seenStamp += 1;
         for (const t of stars[u]) {
           if (!alive[t]) continue;
           for (let k = 0; k < 3; k += 1) {
             const x = tris[t * 3 + k];
-            if (x === u || x === v || seen.has(x)) continue;
-            seen.add(x);
-            if (ring.has(x)) common += 1;
+            if (x === u || x === v || seenMark[x] === seenStamp) continue;
+            seenMark[x] = seenStamp;
+            if (ringMark[x] === ringStamp) common += 1;
           }
         }
         if (common !== 2) continue;
         // Every triangle keeps to its plane and its side, and does not get too low.
         let ok = true;
-        for (const t of star) {
+        for (let i = 0; i < kept; i += 1) {
+          const t = star[i];
           if (has(t, u)) continue;
-          const ids = [0, 1, 2].map((k) => (tris[t * 3 + k] === v ? u : tris[t * 3 + k]));
-          const [x, y, z] = faceCross(vertices, ids[0], ids[1], ids[2]);
-          const longest = Math.max(dist2(ids[0], ids[1]), dist2(ids[1], ids[2]), dist2(ids[2], ids[0]));
-          const k = planeOf.get(t)! * 3;
+          const i0 = tris[t * 3] === v ? u : tris[t * 3];
+          const i1 = tris[t * 3 + 1] === v ? u : tris[t * 3 + 1];
+          const i2 = tris[t * 3 + 2] === v ? u : tris[t * 3 + 2];
+          const ax = vertices[i0 * 3], ay = vertices[i0 * 3 + 1], az = vertices[i0 * 3 + 2];
+          const ux = vertices[i1 * 3] - ax, uy = vertices[i1 * 3 + 1] - ay, uz = vertices[i1 * 3 + 2] - az;
+          const wx = vertices[i2 * 3] - ax, wy = vertices[i2 * 3 + 1] - ay, wz = vertices[i2 * 3 + 2] - az;
+          const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx;
+          const longest = Math.max(dist2(i0, i1), dist2(i1, i2), dist2(i2, i0));
           const l = Math.hypot(x, y, z);
-          if (l < FLAT_MIN_HEIGHT * Math.sqrt(longest) || (planes[k] * x + planes[k + 1] * y + planes[k + 2] * z) / l < FLAT_COS) {
+          const along = planeIdx[t] === 0 ? p0x * x + p0y * y + p0z * z : p1x * x + p1y * y + p1z * z;
+          if (l < FLAT_MIN_HEIGHT * Math.sqrt(longest) || along / l < FLAT_COS) {
             ok = false;
             break;
           }
         }
         if (!ok) continue;
-        for (const t of star) {
+        for (let i = 0; i < kept; i += 1) {
+          const t = star[i];
           if (has(t, u)) {
             alive[t] = 0;
             continue;
@@ -1488,21 +1694,25 @@ export function clampToBed(out: Float64Array, orig: Float64Array, I: Uint32Array
 /**
  * Check of an indexed mesh: separate bodies (joined over shared points), open edges (one face
  * only) and edges with more than two faces. A clean closed body has 1, 0, 0; several bodies are no fault.
+ * With `shells` false the bodies are not counted (0): the print check asks for the edges alone.
  */
-export function surfaceMeshReport(indices: Uint32Array, vertexCount: number) {
+export function surfaceMeshReport(indices: Uint32Array, vertexCount: number, shells = true) {
   const T = indices.length / 3;
-  const count = new Map<number, number>();
+  // The faces at each edge counted in a flat table, up to three; a Map with a number per edge took most of the time.
+  const edges = new FlatEdgeTable(indices.length);
+  const uses = new Uint8Array(edges.capacity);
+  let openEdges = 0, nonManifoldEdges = 0;
   for (let t = 0; t < T; t += 1) {
     for (let k = 0; k < 3; k += 1) {
-      const key = edgeKey(indices[t * 3 + k], indices[t * 3 + ((k + 1) % 3)]);
-      count.set(key, (count.get(key) ?? 0) + 1);
+      const slot = edges.slot(indices[t * 3 + k], indices[t * 3 + ((k + 1) % 3)]);
+      const used = uses[slot];
+      if (used === 0) openEdges += 1;
+      else if (used === 1) openEdges -= 1;
+      else if (used === 2) nonManifoldEdges += 1;
+      if (used < 3) uses[slot] = used + 1;
     }
   }
-  let openEdges = 0, nonManifoldEdges = 0;
-  count.forEach((c) => {
-    if (c === 1) openEdges += 1;
-    else if (c > 2) nonManifoldEdges += 1;
-  });
+  if (!shells) return { shells: 0, openEdges, nonManifoldEdges };
   const parent = new Int32Array(vertexCount);
   for (let i = 0; i < vertexCount; i += 1) parent[i] = i;
   const find = (i: number) => {
@@ -1517,9 +1727,16 @@ export function surfaceMeshReport(indices: Uint32Array, vertexCount: number) {
     parent[find(indices[t * 3 + 1])] = a;
     parent[find(indices[t * 3 + 2])] = find(a);
   }
-  const roots = new Set<number>();
-  for (let t = 0; t < T; t += 1) roots.add(find(indices[t * 3]));
-  return { shells: roots.size, openEdges, nonManifoldEdges };
+  const isRoot = new Uint8Array(vertexCount);
+  let roots = 0;
+  for (let t = 0; t < T; t += 1) {
+    const root = find(indices[t * 3]);
+    if (!isRoot[root]) {
+      isRoot[root] = 1;
+      roots += 1;
+    }
+  }
+  return { shells: roots, openEdges, nonManifoldEdges };
 }
 
 /**
@@ -1625,9 +1842,21 @@ export function creaseSides(base: { vertices: Float64Array; indices: Uint32Array
   }
   const limit = Math.cos((creaseAngle * Math.PI) / 180);
   const I = mesh.indices;
-  const sums = new Map<number, number[]>();
+  const n = mesh.vertices.length / 3;
+  // Pre-filter sharp vertices (matching creaseMoves) so smooth interior vertices never allocate Map entries.
+  const first = new Int32Array(n).fill(-1);
+  const sharp = new Uint8Array(n);
   for (let t = 0; t < I.length; t += 1) {
     const i = I[t], P = mesh.parents[(t - (t % 3)) / 3];
+    const F = first[i];
+    if (F < 0) first[i] = P;
+    else if (!sharp[i] && fn[P * 3] * fn[F * 3] + fn[P * 3 + 1] * fn[F * 3 + 1] + fn[P * 3 + 2] * fn[F * 3 + 2] < limit) sharp[i] = 1;
+  }
+  const sums = new Map<number, number[]>();
+  for (let t = 0; t < I.length; t += 1) {
+    const i = I[t];
+    if (!sharp[i]) continue;
+    const P = mesh.parents[(t - (t % 3)) / 3];
     let list = sums.get(i);
     if (!list) sums.set(i, (list = []));
     let k = 0;

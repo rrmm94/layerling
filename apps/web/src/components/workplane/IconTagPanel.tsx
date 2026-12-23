@@ -4,7 +4,8 @@ import { FolderOpen, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
-import { DEFAULT_ICON_TAG_WIDTH, MAX_ICON_TAG_WIDTH, MIN_ICON_TAG_WIDTH } from "@/lib/iconTag";
+import { DEFAULT_ICON_TAG_FINISHED_WIDTH, iconWidthForFinishedWidth, MAX_ICON_TAG_FINISHED_WIDTH, MIN_ICON_TAG_FINISHED_WIDTH } from "@/lib/iconTag";
+import { markEscapeHandled } from "@/lib/escapeHandled";
 import { t } from "@/lib/i18n";
 import { localizedError } from "@/lib/userErrors";
 import { parseMeasurementInput } from "@/lib/measurementUnits";
@@ -18,7 +19,8 @@ const errorText = (reason: unknown) => (reason instanceof Error ? localizedError
 
 /**
  * The icon tag window: the shape library's Icon tag opens it. Browse for an SVG, PNG or JPG file,
- * see it, set how wide the icon is, and OK makes the tag in the name tag's layers on the plate. A
+ * see it, set how wide the finished tag is (Discussion #2059: at its widest point, without the key
+ * ring tab; the icon is worked out from it), and OK makes the tag in the name tag's layers on the plate. A
  * picture is traced into an outline first (#359); the preview then shows the outline, and a switch
  * chooses whether its dark or its light part becomes the icon.
  */
@@ -28,10 +30,14 @@ export function IconTagPanel({ onClose, onCreate }: {
 }) {
   useLanguage();
   const inputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const chooseRunRef = useRef(0);
+  const creatingRef = useRef(false);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const [fileName, setFileName] = useState("");
   const [source, setSource] = useState<IconSource | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
-  const [width, setWidth] = useState(String(DEFAULT_ICON_TAG_WIDTH));
+  const [width, setWidth] = useState(String(DEFAULT_ICON_TAG_FINISHED_WIDTH));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // The picture is the SVG itself, or the traced outline, shown by the browser; its address goes when it does.
@@ -42,19 +48,23 @@ export function IconTagPanel({ onClose, onCreate }: {
     return () => URL.revokeObjectURL(url);
   }, [source]);
   const parsed = parseMeasurementInput(width);
-  const widthOk = Number.isFinite(parsed) && parsed >= MIN_ICON_TAG_WIDTH && parsed <= MAX_ICON_TAG_WIDTH;
+  const widthOk = Number.isFinite(parsed) && parsed >= MIN_ICON_TAG_FINISHED_WIDTH && parsed <= MAX_ICON_TAG_FINISHED_WIDTH;
   const choose = async (file: File) => {
+    const run = ++chooseRunRef.current;
     setFileName(file.name);
     setSource(null);
     setPreview(null);
     setError("");
     setBusy(true);
     try {
-      setSource(await iconSourceFromFile(file));
+      const next = await iconSourceFromFile(file);
+      if (!mountedRef.current || chooseRunRef.current !== run) return;
+      setSource(next);
     } catch (reason) {
+      if (!mountedRef.current || chooseRunRef.current !== run) return;
       setError(errorText(reason));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && chooseRunRef.current === run) setBusy(false);
     }
   };
   const tracePart = (part: RasterPart) => {
@@ -71,15 +81,17 @@ export function IconTagPanel({ onClose, onCreate }: {
   };
   const ready = Boolean(source?.svg) && widthOk && !busy;
   const create = async () => {
-    if (!source || !ready) return;
+    if (!source || !ready || creatingRef.current) return;
+    creatingRef.current = true;
     setBusy(true);
     setError("");
     try {
-      await onCreate(source, parsed);
+      await onCreate(source, iconWidthForFinishedWidth(parsed));
     } catch (reason) {
-      setError(errorText(reason));
+      if (mountedRef.current) setError(errorText(reason));
     } finally {
-      setBusy(false);
+      creatingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
   return (
@@ -150,10 +162,17 @@ export function IconTagPanel({ onClose, onCreate }: {
             aria-invalid={!widthOk}
             onChange={(event) => setWidth(event.currentTarget.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter") void create();
+              else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                markEscapeHandled(event.nativeEvent);
+                event.currentTarget.blur();
+              }
             }}
           />
-          <small>{t("iconTag.widthHint", { min: MIN_ICON_TAG_WIDTH, max: MAX_ICON_TAG_WIDTH })}</small>
+          <small>{t("iconTag.finishedWidthHint", { min: MIN_ICON_TAG_FINISHED_WIDTH, max: MAX_ICON_TAG_FINISHED_WIDTH })}</small>
         </label>
         {error ? <p className="icon-tag-error" role="alert">{error}</p> : null}
         <button className="icon-tag-ok" type="button" disabled={!ready} onClick={() => void create()}>

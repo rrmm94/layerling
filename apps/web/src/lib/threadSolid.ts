@@ -1,4 +1,5 @@
 import type { OcctKernel, ShapeHandle, SweepMode } from "occt-wasm";
+import { shaftBoreCutter } from "@/lib/shaftBoreSolid";
 import type { CadModifierThreadPart } from "@/lib/cadModifierTypes";
 import type { ThreadDriveOutline } from "@/lib/threadGeometry";
 import type { ThreadOutline, ThreadOutlineTier } from "@/lib/threadOutline";
@@ -407,13 +408,27 @@ function outsideThreadBound(cad: OcctKernel, part: CadModifierThreadPart, bottom
   // chamfer cones run on to that width, past the crest, where they cut
   // nothing more but cross the crest instead of touching it.
   const clear = Math.max(major + taperShift(part, bottom), majorLow, majorTop) + Math.max(0.1, part.pitch);
-  const broken = chamfer > 0;
-  const outline: Point[] = [[0, bottom]];
-  if (chamferLow > 0 && chamferBottom) outline.push([majorLow - chamferLow, bottom], [clear, bottom + chamferLow + (clear - majorLow)]);
-  else outline.push([clear, bottom]);
-  if (broken) outline.push([clear, height - chamfer - (clear - majorTop)], [majorTop - chamfer, height]);
-  else outline.push([clear, height]);
-  outline.push([0, height]);
+  const hasLow = chamferLow > 0 && chamferBottom;
+  const hasTop = chamfer > 0;
+  // Keep the revolved (r, z) polygon simple: if a chamfer cone reaches the opposite end or both cones meet before
+  // `clear`, stop at that intersection instead of forming a self-intersecting bow-tie (which makes OCCT split the
+  // boolean into 2 solids on short rods).
+  const cLow = majorLow - chamferLow - bottom;
+  const cTop = majorTop - chamfer + height;
+  const rBottom = Math.min(clear, hasLow ? majorLow - chamferLow : clear, hasTop ? cTop - bottom : clear);
+  const rTop = Math.min(clear, hasTop ? majorTop - chamfer : clear, hasLow ? height + cLow : clear);
+  const zLow = clear - cLow;
+  const zHigh = cTop - clear;
+  const outline: Point[] = [[0, bottom], [rBottom, bottom]];
+  if (hasLow && hasTop && zLow > zHigh) {
+    const rMeet = (cTop + cLow) / 2;
+    const zMeet = (cTop - cLow) / 2;
+    if (zMeet > bottom + 1e-9 && zMeet < height - 1e-9) outline.push([rMeet, zMeet]);
+  } else {
+    if (hasLow && zLow < height - 1e-9) outline.push([clear, zLow]);
+    if (hasTop && zHigh > bottom + 1e-9) outline.push([clear, zHigh]);
+  }
+  outline.push([rTop, height], [0, height]);
   return revolved(cad, outline);
 }
 
@@ -549,5 +564,11 @@ export function threadPartSolid(cad: OcctKernel, part: CadModifierThreadPart): S
     }
   }
   if (!cad.isValid(solid)) throw new Error("The thread body is not a valid solid");
-  return cad.transform(solid, Z_TO_Y_UP);
+  let result = cad.transform(solid, Z_TO_Y_UP);
+  if (part.boreRadius && part.boreRadius > 0) {
+    const bore = shaftBoreCutter(cad, part.boreRadius, part.boreFlat, height);
+    result = oneSolid(cad, cad.cut(result, bore), "bore");
+    if (!cad.isValid(result) || !(cad.getVolume(result) > 0)) throw new Error("The bored thread body is not a valid solid");
+  }
+  return result;
 }

@@ -1,6 +1,7 @@
 import { editorStorage } from "@/lib/classroom/client";
-import { horizontalPlacementWorkplane, normalizePlacementWorkplane, type PlacementPoint, type PlacementWorkplane } from "@/lib/placementWorkplane";
-import { cornerRulerFrameForWorkplane, type CornerRulerAxisModes, type CornerRulerFrame, type CornerRulerMode } from "@/lib/rulerDimensions";
+import { horizontalPlacementWorkplane, normalizePlacementWorkplane, type PlacementPoint, type PlacementWorkplane } from "@/lib/placementWorkplaneFrame";
+import { CORNER_RULER_DEFAULT_ARM_ELEVATION, CORNER_RULER_MAX_ARM, CORNER_RULER_MIN_ARM, cornerRulerFrameForWorkplane, cornerRulerPlateArms, keptCornerRulerArms, type CornerRulerAxis, type CornerRulerFrame } from "@/lib/cornerRulerFrame";
+import type { CornerRulerAxisModes, CornerRulerMode } from "@/lib/rulerDimensions";
 
 /**
  * The framing square a design keeps (#829): where it was set, on which workplane, which way its arms point and how it
@@ -18,10 +19,15 @@ export type SavedCornerRuler = {
   occlude?: boolean;
   /** The bodies at the arms show no measures of their own, only the selected ones do (#831). */
   selectedOnly?: boolean;
+  /** How long the third arm, standing up from the corner, is; left out while it has its first length (Discussion #1649). */
+  armLengthElevation?: number;
+  /** The arms switched away from the start (the two in the plane on, the third off); left out when none is (Discussion #1649). */
+  arms?: Partial<Record<CornerRulerAxis, boolean>>;
 };
 
 const CORNER_RULERS_STORAGE_PREFIX = "layerling.cornerRulers.";
 const START_WITH_CORNER_RULER_STORAGE_KEY = "layerling.editor.startWithCornerRuler";
+const START_CORNER_RULER_PLACE_STORAGE_KEY = "layerling.editor.startCornerRulerPlace";
 const DEFAULT_ARM_X = 100;
 const DEFAULT_ARM_Z = 80;
 const MODES: readonly CornerRulerMode[] = ["endpoint", "midpoint"];
@@ -32,8 +38,16 @@ function point(value: unknown): PlacementPoint | null {
   return [x, y, z].every((entry) => typeof entry === "number" && Number.isFinite(entry)) ? { x: x!, y: y!, z: z! } : null;
 }
 
+function unitAxis(value: unknown): PlacementPoint | null {
+  const parsed = point(value);
+  if (!parsed) return null;
+  const length = Math.hypot(parsed.x, parsed.y, parsed.z);
+  return length > 1e-6 ? parsed : null;
+}
+
 function arm(value: unknown, fallback: number) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return fallback;
+  return Math.min(CORNER_RULER_MAX_ARM, Math.max(CORNER_RULER_MIN_ARM, value));
 }
 
 function normalizeRuler(value: unknown): SavedCornerRuler | null {
@@ -41,9 +55,9 @@ function normalizeRuler(value: unknown): SavedCornerRuler | null {
   const entry = value as Record<string, unknown>;
   const corner = point(entry.corner);
   const frame = entry.frame as Record<string, unknown> | undefined;
-  const xAxis = point(frame?.xAxis);
-  const zAxis = point(frame?.zAxis);
-  const normal = point(frame?.normal);
+  const xAxis = unitAxis(frame?.xAxis);
+  const zAxis = unitAxis(frame?.zAxis);
+  const normal = unitAxis(frame?.normal);
   if (!corner || !xAxis || !zAxis || !normal || !entry.workplane) return null;
   const mode = MODES.includes(entry.mode as CornerRulerMode) ? (entry.mode as CornerRulerMode) : undefined;
   const axisModes: CornerRulerAxisModes = {};
@@ -53,6 +67,8 @@ function normalizeRuler(value: unknown): SavedCornerRuler | null {
       if (MODES.includes(axisMode as CornerRulerMode)) axisModes[axis] = axisMode as CornerRulerMode;
     }
   }
+  const armLengthElevation = arm(entry.armLengthElevation, CORNER_RULER_DEFAULT_ARM_ELEVATION);
+  const arms = keptArms(entry.arms);
   return {
     corner,
     workplane: normalizePlacementWorkplane(entry.workplane),
@@ -63,7 +79,23 @@ function normalizeRuler(value: unknown): SavedCornerRuler | null {
     ...(Object.keys(axisModes).length ? { axisModes } : {}),
     ...(entry.occlude === false ? { occlude: false } : {}),
     ...(entry.selectedOnly === true ? { selectedOnly: true } : {}),
+    ...(armLengthElevation !== CORNER_RULER_DEFAULT_ARM_ELEVATION ? { armLengthElevation } : {}),
+    ...(arms ? { arms } : {}),
   };
+}
+
+/**
+ * The arms a stored square names as switched, reduced to those that differ from the start (Discussion #1649). A
+ * square with all three off cannot be: it keeps the start then.
+ */
+function keptArms(value: unknown): Partial<Record<CornerRulerAxis, boolean>> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const named: Partial<Record<CornerRulerAxis, boolean>> = {};
+  for (const axis of ["x", "z", "elevation"] as const) {
+    const shown = (value as Record<string, unknown>)[axis];
+    if (typeof shown === "boolean") named[axis] = shown;
+  }
+  return keptCornerRulerArms(named);
 }
 
 /** The framing squares read from storage or a file, or null when there is none. */
@@ -75,8 +107,16 @@ export function normalizeSavedCornerRulers(value: unknown): SavedCornerRuler[] |
 
 /** What is kept of a framing square in the view: its fields without the view's own id. */
 export function savedCornerRuler<T extends SavedCornerRuler>(ruler: T): SavedCornerRuler {
-  const { corner, workplane, frame, armLengthX, armLengthZ, mode, axisModes, occlude, selectedOnly } = ruler;
-  return { corner, workplane, frame, armLengthX, armLengthZ, ...(mode ? { mode } : {}), ...(axisModes ? { axisModes } : {}), ...(occlude === false ? { occlude } : {}), ...(selectedOnly === true ? { selectedOnly } : {}) };
+  const { corner, workplane, frame, armLengthX, armLengthZ, mode, axisModes, occlude, selectedOnly, armLengthElevation, arms } = ruler;
+  return {
+    corner, workplane, frame, armLengthX, armLengthZ,
+    ...(mode ? { mode } : {}),
+    ...(axisModes ? { axisModes } : {}),
+    ...(occlude === false ? { occlude } : {}),
+    ...(selectedOnly === true ? { selectedOnly } : {}),
+    ...(armLengthElevation !== undefined && armLengthElevation !== CORNER_RULER_DEFAULT_ARM_ELEVATION ? { armLengthElevation } : {}),
+    ...(keptCornerRulerArms(arms) ? { arms: keptCornerRulerArms(arms) } : {}),
+  };
 }
 
 export function readCornerRulers(projectId: string | null | undefined): SavedCornerRuler[] {
@@ -118,24 +158,53 @@ export function writeStartWithCornerRuler(on: boolean) {
   }
 }
 
-/** The framing square a new design starts with: its corner at the origin of the base plate, turned as a click there places it. */
-export function startCornerRuler(): SavedCornerRuler {
+/**
+ * Where the framing square of a new design goes (Discussion #1961): at the origin, as since #1386, or at the front left
+ * corner of the build plate with both arms as long as the plate.
+ */
+export type StartCornerRulerPlace = "origin" | "plateCorner";
+
+export function readStartCornerRulerPlace(): StartCornerRulerPlace {
+  try {
+    return editorStorage().getItem(START_CORNER_RULER_PLACE_STORAGE_KEY) === "plateCorner" ? "plateCorner" : "origin";
+  } catch {
+    return "origin";
+  }
+}
+
+export function writeStartCornerRulerPlace(place: StartCornerRulerPlace) {
+  try {
+    if (place === "plateCorner") editorStorage().setItem(START_CORNER_RULER_PLACE_STORAGE_KEY, place);
+    else editorStorage().removeItem(START_CORNER_RULER_PLACE_STORAGE_KEY);
+  } catch {
+    // Without storage the square starts at the origin.
+  }
+}
+
+/**
+ * The framing square a new design starts with: its corner at the origin of the base plate, turned as a click there
+ * places it, its arms running right and back. Given the plate, the corner sits at the plate's front left corner instead
+ * and both arms are as long as the plate, so the square spans it (Discussion #1961).
+ */
+export function startCornerRuler(plate?: { width: number; depth: number } | null): SavedCornerRuler {
   const workplane = horizontalPlacementWorkplane(0);
+  const frame = cornerRulerFrameForWorkplane(workplane);
+  const onPlate = plate && plate.width > 0 && plate.depth > 0 ? plate : null;
   return {
-    corner: { x: 0, y: 0, z: 0 },
+    corner: onPlate ? { x: -onPlate.width / 2, y: 0, z: onPlate.depth / 2 } : { x: 0, y: 0, z: 0 },
     workplane,
-    frame: cornerRulerFrameForWorkplane(workplane),
-    armLengthX: DEFAULT_ARM_X,
-    armLengthZ: DEFAULT_ARM_Z,
+    frame,
+    ...(onPlate ? cornerRulerPlateArms(frame, onPlate.width, onPlate.depth) : { armLengthX: DEFAULT_ARM_X, armLengthZ: DEFAULT_ARM_Z }),
     mode: "endpoint",
   };
 }
 
 /**
- * Gives a design just made its framing square at the origin, when the setting asks for one (#1386). Only a new design
- * gets it: a design that had one and lost it keeps it removed, and one that has a square keeps its own.
+ * Gives a design just made its framing square, when the setting asks for one (#1386): at the origin, or at the corner
+ * of the design's plate (Discussion #1961). Only a new design gets it: a design that had one and lost it keeps it
+ * removed, and one that has a square keeps its own.
  */
-export function seedStartCornerRuler(projectId: string) {
+export function seedStartCornerRuler(projectId: string, plate?: { width: number; depth: number } | null) {
   if (!readStartWithCornerRuler() || readCornerRulers(projectId).length) return;
-  writeCornerRulers(projectId, [startCornerRuler()]);
+  writeCornerRulers(projectId, [startCornerRuler(readStartCornerRulerPlace() === "plateCorner" ? plate : null)]);
 }

@@ -10,7 +10,8 @@ import { createStarGeometry } from "@/lib/starGeometry";
 import { createHeartGeometry } from "@/lib/heartGeometry";
 import { createCrescentGeometry } from "@/lib/crescentGeometry";
 import { createCurvedConeGeometry } from "@/lib/curvedCone";
-import { createParaboloidGeometry } from "@/lib/roundBodyGeometry";
+import { createBooleanHollowCylinderGeometry, createParaboloidGeometry } from "@/lib/roundBodyGeometry";
+import { createCoveGeometry } from "@/lib/coveGeometry";
 import { createSlotGeometry } from "@/lib/slotGeometry";
 import { createDovetailGeometry } from "@/lib/dovetailGeometry";
 import { createScrewBossGeometry } from "@/lib/screwBoss";
@@ -28,10 +29,19 @@ import { createHoneycombGeometry } from "@/lib/honeycombGeometry";
 import { createRoundedBoxGeometry } from "@/lib/roundedBoxGeometry";
 import { createThreadGeometry } from "@/lib/threadGeometry";
 import { bentTubeNaturalDimensions, createBentTubeGeometry } from "@/lib/bentTubeGeometry";
-import { createGearGeometry } from "@/lib/gearGeometry";
+import { createGearGeometry, wormGearPairPlacement } from "@/lib/gearGeometry";
 import { createHirthGeometry } from "@/lib/hirthGeometry";
 import { createPulleyGeometry } from "@/lib/pulleyGeometry";
+import { createPattiesGeometry } from "@/lib/pattiesGeometry";
 import { createFinishingWasherGeometry } from "@/lib/finishingWasherGeometry";
+import { ARCH_PART_DEFAULT_MODEL, ARCH_PART_LIBRARY_ENTRIES, archPartNaturalSize, createArchPartGeometry } from "@/lib/archPartShape";
+import { createPictureFrameGeometry, pictureFrameNaturalSize } from "@/lib/pictureFrameShape";
+import { createWindowFrameGeometry } from "@/lib/windowFrameGeometry";
+import { createVesaPlateGeometry } from "@/lib/vesaPlate";
+import { createPipeClampGeometry } from "@/lib/pipeClamp";
+import { createCagedLadderGeometry } from "@/lib/cagedLadderGeometry";
+import { createEntryStairsGeometry } from "@/lib/entryStairsGeometry";
+import { createGratingPlatformGeometry } from "@/lib/gratingPlatformGeometry";
 import manifoldModule from "manifold-3d";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { rememberManifoldRuntime } from "@/lib/manifoldHandle";
@@ -45,7 +55,7 @@ import type { WorkplaneShape } from "@/types/layerling";
 /*
  * Zeichnet die Symbole fuer die Formenliste aus genau der Geometrie, die der
  * Editor auch auf die Arbeitsebene legt - ein gemaltes Gewinde war jedes Mal
- * daneben. Aufruf: npm run icons:shapes
+ * daneben. Aufruf: npm run icons:shapes - fuer ein einzelnes Symbol mit ICONS=cove davor (siehe ONLY unten).
  *
  * Orthografische Sicht auf derselben Achse wie die uebrigen Symbole,
  * Gouraud-Schattierung, Konturen aus Tiefen- und Normalensprung, vierfach
@@ -117,7 +127,15 @@ type Variant = {
   elevation: number;
 };
 
+/**
+ * ICONS=cove,loft npm run icons:shapes draws only the pictures whose file name holds one of these words. Without it
+ * every picture is drawn again, and those whose geometry has changed a little since they were made come out a few
+ * pixels different: they then have to be put back by hand (git checkout) so that only the wanted one changes.
+ */
+const ONLY = (process.env.ICONS ?? "").split(",").map((word) => word.trim().toLowerCase()).filter(Boolean);
+
 function render({ name, build, height, lay, azimuth, elevation }: Variant) {
+  if (ONLY.length && !ONLY.some((word) => (name.split("/").pop() ?? name).toLowerCase().includes(word))) return;
   {
     const project = makeProject((azimuth * Math.PI) / 180, (elevation * Math.PI) / 180, lay);
     const geometry = build();
@@ -287,6 +305,60 @@ describe("palette icons", () => {
       elevation: 40,
       build: () => createGearGeometry({ width: 32, depth: 32, height: 14, teeth: 14, gearType: "herringbone", gearProfile: "involute", gearBacklash: 0, helixAngle: 25, helixQuality: 15 }),
     });
+    // Worm, worm wheel and worm gear set (Discussion #2603).
+    render({
+      name: "apps/web/public/assets/editor/gear-types/worm.png",
+      height: 32,
+      lay: true,
+      azimuth: 35,
+      elevation: 28,
+      build: () => createGearGeometry({ width: 26, depth: 26, height: 32, gearType: "worm", gearProfile: "involute", wormStarts: 1, wormDiameterFactor: 11, wormHand: "right", gearBacklash: 0.2, centerHoleSize: 6 }),
+    });
+    render({
+      name: "apps/web/public/assets/editor/gear-types/wormWheel.png",
+      height: 12,
+      lay: false,
+      azimuth: 35,
+      elevation: 40,
+      build: () => createGearGeometry({ width: 46, depth: 46, height: 12, teeth: 20, gearType: "wormWheel", gearProfile: "involute", wormStarts: 1, wormDiameterFactor: 11, wormHand: "right", wormThroated: true, gearBacklash: 0.2, centerHoleSize: 6 }),
+    });
+    render({
+      name: "apps/web/public/assets/editor/gear-types/ratchet.png",
+      height: 8,
+      lay: false,
+      azimuth: 35,
+      elevation: 48,
+      build: () => createGearGeometry({ width: 40, depth: 40, height: 8, teeth: 14, gearType: "ratchet", ratchetToothDepth: 0.5, ratchetDirection: "clockwise", centerHoleSize: 8 }),
+    });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/wormGearSet.png",
+      height: 26,
+      lay: false,
+      azimuth: 32,
+      elevation: 36,
+      build: () => {
+        const placed = wormGearPairPlacement();
+        const wheel = createGearGeometry({
+          width: placed.wheel.width, depth: placed.wheel.depth, height: placed.wheel.height,
+          teeth: placed.wheelTeeth, gearType: "wormWheel", gearProfile: "involute",
+          wormStarts: placed.starts, wormDiameterFactor: placed.diameterFactor, wormHand: placed.hand, wormThroated: placed.throated,
+          gearBacklash: 0.2, centerHoleSize: 6,
+        });
+        wheel.rotateY((placed.wheel.rotation * Math.PI) / 180);
+        wheel.translate(0, placed.wheel.elevation, -placed.centreDistance / 2);
+        const worm = createGearGeometry({
+          width: placed.worm.width, depth: placed.worm.depth, height: placed.worm.height,
+          gearType: "worm", gearProfile: "involute",
+          wormStarts: placed.starts, wormDiameterFactor: placed.diameterFactor, wormHand: placed.hand,
+          gearBacklash: 0.2, centerHoleSize: 6,
+        });
+        worm.translate(0, -placed.worm.height / 2, 0);
+        worm.rotateZ((placed.worm.rotationZ * Math.PI) / 180);
+        worm.rotateX((placed.worm.rotationX * Math.PI) / 180);
+        worm.translate(0, placed.worm.elevation + placed.worm.height / 2, placed.centreDistance / 2);
+        return mergeGeometries([wheel, worm], false)!;
+      },
+    });
     render({
       name: "apps/web/public/assets/editor/shape-icons-gray/thread.png",
       height: 14,
@@ -352,6 +424,25 @@ describe("palette icons", () => {
         const prism = createPrismGeometry((20 * aspect.width) / longest, 20, (20 * aspect.depth) / longest, 6)
           .toNonIndexed();
         // Flache Normalen, damit die Flaechen als Flaechen stehen.
+        prism.computeVertexNormals();
+        return prism;
+      },
+    });
+    // The roof (#1931): the three-sided polygon lying on one flat side, as the library tile puts it in.
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/roof.png",
+      height: 17,
+      lay: false,
+      azimuth: 35,
+      elevation: 26,
+      build: () => {
+        const aspect = regularPolygonAspect(3);
+        const longest = Math.max(aspect.width, aspect.depth);
+        const prism = createPrismGeometry((22 * aspect.width) / longest, 26, (22 * aspect.depth) / longest, 3).toNonIndexed();
+        prism.rotateX(-Math.PI / 2);
+        prism.computeBoundingBox();
+        const box = prism.boundingBox!;
+        prism.translate(-(box.min.x + box.max.x) / 2, -box.min.y, -(box.min.z + box.max.z) / 2);
         prism.computeVertexNormals();
         return prism;
       },
@@ -424,6 +515,16 @@ describe("palette icons", () => {
       build: () => createHirthGeometry(30, 10, 30, { teeth: 12, toothSize: 4.5, centerHoleSize: 9 }),
     });
     render({
+      // Patties, the pattern plate: the warp grid with few, large figures and a thick plate, so the pattern and
+      // the plate both show at the icon's size.
+      name: "apps/web/public/assets/editor/shape-icons-gray/patties.png",
+      height: 3,
+      lay: false,
+      azimuth: 28,
+      elevation: 52,
+      build: () => createPattiesGeometry(40, 3, 40, { patties: { pattern: "warp", count: 5, gap: 2.4, frame: 2.6, bulge: 28, roundness: 100 } }),
+    });
+    render({
       // A GT2 pulley (Discussion #1319) with few teeth, so the grooves show at the icon's size; from above, for the hub and bore.
       name: "apps/web/public/assets/editor/shape-icons-gray/pulley.png",
       height: 15,
@@ -431,6 +532,15 @@ describe("palette icons", () => {
       azimuth: 35,
       elevation: 32,
       build: () => createPulleyGeometry({ teeth: 16, pulleyBeltWidth: 7, pulleyFlange: 1.2, pulleyFlangeRise: 2, pulleyHubHeight: 6, pulleyHubDiameter: 9, centerHoleSize: 4 }),
+    });
+    render({
+      // A round-groove rope pulley (Discussion #2603): tilted slightly so both the deep semicircular rope groove and the bore read clearly.
+      name: "apps/web/public/assets/editor/shape-icons-gray/ropePulley.png",
+      height: 8.4,
+      lay: false,
+      azimuth: 35,
+      elevation: 28,
+      build: () => createPulleyGeometry({ pulleyGroove: "round", pulleyDiameter: 24, pulleyRopeDiameter: 5, pulleyFlange: 1.5, pulleyFlangeRise: 3, pulleyHubHeight: 0, centerHoleSize: 6, pulleyThrustRing: true, pulleyThrustRingHeight: 0.8, pulleyThrustRingDiameter: 11 }),
     });
     render({
       name: "apps/web/public/assets/editor/shape-icons-gray/paraboloid.png",
@@ -491,6 +601,15 @@ describe("palette icons", () => {
       build: () => createRibGeometry({ width: 16, depth: 3, height: 16, ribStyle: "gusset" }),
     });
     render({
+      // The cove seen into its hollow, the two flat sides away from the eye.
+      name: "apps/web/public/assets/editor/shape-icons-gray/cove.png",
+      height: 16,
+      lay: false,
+      azimuth: 130,
+      elevation: 24,
+      build: () => createCoveGeometry(16, 16, 26, undefined, 1.2),
+    });
+    render({
       name: "apps/web/public/assets/editor/shape-icons-gray/counterbore.png",
       height: 12,
       lay: false,
@@ -513,6 +632,19 @@ describe("palette icons", () => {
       azimuth: 35,
       elevation: 32,
       build: () => createScrewHoleGeometry({ kind: "doubleCountersink", width: 16, depth: 16, height: 20, screwHoleShaft: 8, screwHoleAngle: 90 }),
+    });
+    render({
+      // Flat washer (ISO 7089 M6 proportions, Discussion #2556): slightly angled from above so the flat ring and bore read clearly.
+      name: "apps/web/public/assets/editor/shape-icons-gray/washer.png",
+      height: 4,
+      lay: false,
+      azimuth: 35,
+      elevation: 40,
+      build: () => {
+        const g = createBooleanHollowCylinderGeometry(30, 4, 30, 7, 96);
+        g.computeVertexNormals();
+        return g;
+      },
     });
     render({
       // Schraeg von oben, damit Woelbung und Senkung zu sehen sind.
@@ -615,6 +747,24 @@ describe("palette icons", () => {
       build: () => createVaseGeometry({ width: 90, depth: 90, height: 180, vase: { ribCount: 24, ribDepth: 2.4, quality: "entwurf" } }),
     });
     render({
+      // The plant pot the library puts down: the classic pot, as it stands.
+      name: "apps/web/public/assets/editor/shape-icons-gray/planter.png",
+      height: 120,
+      lay: false,
+      azimuth: 30,
+      elevation: 24,
+      build: () => createVaseGeometry({ width: 140, depth: 140, height: 120, vase: { profile: "topfKlassik", body: "hohl", wall: 4, bottom: 4, quality: "entwurf" } }),
+    });
+    render({
+      // The lampshade the library puts down, as it hangs: turned over, with grooves, seen a little from below its rim.
+      name: "apps/web/public/assets/editor/shape-icons-gray/lampshade.png",
+      height: 160,
+      lay: false,
+      azimuth: 30,
+      elevation: 14,
+      build: () => createVaseGeometry({ width: 180, depth: 180, height: 160, vase: { profile: "schirmGlocke", body: "hohl", wall: 3, lamp: "haengend", effect: "rillen", ribCount: 28, ribDepth: 3, quality: "entwurf" } }).rotateX(Math.PI).translate(0, 160, 0),
+    });
+    render({
       name: "apps/web/public/assets/editor/shape-icons-gray/roundedBox.png",
       height: 20,
       lay: false,
@@ -714,6 +864,42 @@ describe("palette icon of the icon tag", () => {
   });
 });
 
+describe("palette icon of the tool insert", () => {
+  it("renders a tray with the pocket of a wrench and a grip recess", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    const { CrossSection } = runtime;
+    const height = 9;
+    const depth = 5;
+    const tray = CrossSection.square([64, 34], true).offset(-4, "Round").offset(4, "Round", 2, 48).extrude(height);
+    // A wrench: a round jaw with its mouth cut open, the shaft, the ring at the other end.
+    const jaw = CrossSection.circle(9, 48).translate([-20, 0]).subtract(CrossSection.square([10, 7], true).translate([-27, 0]));
+    const shaft = CrossSection.square([36, 6], true);
+    const ring = CrossSection.circle(6.5, 48).translate([20, 0]);
+    const wrench = jaw.add(shaft).add(ring).offset(0.8, "Round", 2, 24);
+    const grip = CrossSection.circle(7, 48).translate([2, -5]);
+    const mesh = tray.subtract(wrench.add(grip).extrude(depth + 1).translate([0, 0, height - depth])).getMesh();
+    const { BufferGeometry, Float32BufferAttribute } = await import("three");
+    const positions: number[] = [];
+    for (let index = 0; index < mesh.triVerts.length; index += 1) {
+      const at = mesh.triVerts[index] * mesh.numProp;
+      // The kernel's z is up; the picture's y is.
+      positions.push(mesh.vertProperties[at], mesh.vertProperties[at + 2], -mesh.vertProperties[at + 1]);
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/toolInsert.png",
+      height,
+      lay: false,
+      azimuth: 28,
+      elevation: 48,
+      build: () => geometry,
+    });
+  });
+});
+
 describe("palette icon of the torus", () => {
   it("renders a donut with a round profile, as the editor builds it", () => {
     // The old picture was SketchForge's flat ring with a square profile (reported by DrJones).
@@ -775,6 +961,445 @@ describe("palette icon of the SBC board (#1098)", () => {
       azimuth: 30,
       elevation: 34,
       build: () => merged,
+    });
+  });
+});
+
+describe("palette icons of the building parts", () => {
+  it("renders each style's first part upright, the front towards the viewer", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const entries = [{ id: "archPart", model: ARCH_PART_DEFAULT_MODEL }, ...ARCH_PART_LIBRARY_ENTRIES.filter((entry) => entry.id !== "archPart")];
+    for (const entry of entries) {
+      const natural = archPartNaturalSize({ archPartModel: entry.model });
+      const geometry = createArchPartGeometry({ archPartModel: entry.model, ...natural }, true);
+      // Built lying on its back (the glued side down): stand it up, the front facing the viewer. A dormer's back is
+      // the roof's slope: tipped back by about that much, its front stands upright as on a roof.
+      geometry.rotateX(Math.PI / 2 - (entry.id === "archPart-roof" ? 1 : 0));
+      geometry.computeBoundingBox();
+      const box = geometry.boundingBox!;
+      geometry.translate(0, -box.min.y, 0);
+      const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+      render({
+        name: `apps/web/public/assets/editor/shape-icons-gray/${entry.id}.png`,
+        height: box.max.y - box.min.y,
+        lay: false,
+        azimuth: 25,
+        elevation: 18,
+        build: () => flat,
+      });
+    }
+  }, 120_000);
+});
+
+/** A Manifold body (the kernel's z up) as a picture's geometry (y up), with flat normals. */
+async function kernelGeometry(solid: { getMesh: () => { triVerts: Uint32Array; vertProperties: Float32Array; numProp: number } }) {
+  const mesh = solid.getMesh();
+  const { BufferGeometry, Float32BufferAttribute } = await import("three");
+  const positions: number[] = [];
+  for (let index = 0; index < mesh.triVerts.length; index += 1) {
+    const at = mesh.triVerts[index] * mesh.numProp;
+    positions.push(mesh.vertProperties[at], mesh.vertProperties[at + 2], -mesh.vertProperties[at + 1]);
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+describe("palette icons of the Nordic Hook and the tools beside the shapes", () => {
+  it("renders the Nordic Hook as a new one comes from the library, its hooks seen from behind", async () => {
+    const { createSkadisGeometry, DEFAULT_SKADIS_CLEARANCE, DEFAULT_SKADIS_FILLET, DEFAULT_SKADIS_HEIGHT, DEFAULT_SKADIS_PLATE, DEFAULT_SKADIS_WIDTH, skadisDepthForPlate } = await import("@/lib/skadisGeometry");
+    const geometry = createSkadisGeometry({
+      width: DEFAULT_SKADIS_WIDTH,
+      height: DEFAULT_SKADIS_HEIGHT,
+      depth: skadisDepthForPlate(DEFAULT_SKADIS_PLATE, DEFAULT_SKADIS_CLEARANCE),
+      skadisClearance: DEFAULT_SKADIS_CLEARANCE,
+      skadisFillet: DEFAULT_SKADIS_FILLET,
+    });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadis.png",
+      height: DEFAULT_SKADIS_HEIGHT,
+      lay: false,
+      azimuth: 118,
+      elevation: 22,
+      build: () => geometry,
+    });
+  });
+
+  it("renders the Nordic Cup with two columns of hooks, its back ending beside them", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const { createSkadisGeometry, DEFAULT_SKADIS_CLEARANCE, DEFAULT_SKADIS_FILLET, skadisDepthForHolder } = await import("@/lib/skadisGeometry");
+    const width = 74;
+    const height = 70;
+    const geometry = createSkadisGeometry({
+      width,
+      height,
+      depth: skadisDepthForHolder(width, DEFAULT_SKADIS_CLEARANCE),
+      skadisClearance: DEFAULT_SKADIS_CLEARANCE,
+      skadisFillet: DEFAULT_SKADIS_FILLET,
+      skadisPart: "cup",
+    });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisCup.png",
+      height,
+      lay: false,
+      azimuth: 125,
+      elevation: 32,
+      build: () => geometry,
+    });
+  });
+
+  it("renders the Slot Back from behind, its three slots open at the top, and the Slot Peg on its neck", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const { createSkadisGeometry } = await import("@/lib/skadisGeometry");
+    const rail = createSkadisGeometry({ width: 75, height: 75, depth: 8, skadisPart: "rail" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisRail.png",
+      height: 75,
+      lay: false,
+      azimuth: 215,
+      elevation: 28,
+      build: () => rail,
+    });
+    const peg = createSkadisGeometry({ width: 20, height: 4.8, depth: 20, skadisPart: "railPeg" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisRailPeg.png",
+      height: 4.8,
+      lay: false,
+      azimuth: 35,
+      elevation: 40,
+      build: () => peg,
+    });
+  });
+
+  it("renders the openGrid Board from the front, three by three cells, the openGrid Snap with its bumps and the openGrid Connector", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const { createSkadisGeometry } = await import("@/lib/skadisGeometry");
+    const board = createSkadisGeometry({ width: 84, height: 84, depth: 6.8, skadisPart: "openGrid" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisOpenGrid.png",
+      height: 84,
+      lay: false,
+      azimuth: 25,
+      elevation: 28,
+      build: () => board,
+    });
+    const snap = createSkadisGeometry({ width: 25.6, height: 25.6, depth: 6.8, skadisPart: "openGridSnap" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisOpenGridSnap.png",
+      height: 25.6,
+      lay: false,
+      azimuth: 210,
+      elevation: 35,
+      build: () => snap,
+    });
+    // The connector lies flat as it prints, seen from above so its two round ends and the neck between them show.
+    const connector = createSkadisGeometry({ width: 10, height: 2.2, depth: 5, skadisPart: "openGridConnector" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisOpenGridConnector.png",
+      height: 2.2,
+      lay: false,
+      azimuth: 20,
+      elevation: 60,
+      build: () => connector,
+    });
+  });
+
+  it("renders the T-Clip lying flat from above, its head and foot, and its seat from the front with the slot and the cone", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const { createSkadisGeometry, tClipLength, T_CLIP_HEAD_WIDTH, T_CLIP_THICKNESS, T_CLIP_SEAT_DIAMETER, T_CLIP_SEAT_THICKNESS } = await import("@/lib/skadisGeometry");
+    const clip = createSkadisGeometry({ width: T_CLIP_HEAD_WIDTH, height: T_CLIP_THICKNESS, depth: tClipLength(false, 5), skadisPart: "tClip" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisTClip.png",
+      height: T_CLIP_THICKNESS,
+      lay: false,
+      azimuth: 200,
+      elevation: 55,
+      build: () => clip,
+    });
+    const seat = createSkadisGeometry({ width: T_CLIP_SEAT_DIAMETER, height: T_CLIP_SEAT_DIAMETER, depth: T_CLIP_SEAT_THICKNESS, skadisPart: "tClipSeat" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisTClipSeat.png",
+      height: T_CLIP_SEAT_DIAMETER,
+      lay: false,
+      azimuth: 20,
+      elevation: 25,
+      build: () => seat,
+    });
+  });
+
+  it("renders the Nordic Joiner from the front at an angle, its plate and the pegs in two columns", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const { createSkadisGeometry } = await import("@/lib/skadisGeometry");
+    const joiner = createSkadisGeometry({ width: 60, height: 100, depth: 8, skadisBoard: 5, skadisPart: "joiner" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisJoiner.png",
+      height: 100,
+      lay: false,
+      azimuth: 35,
+      elevation: 30,
+      build: () => joiner,
+    });
+  });
+
+  it("renders the Nordic Edge Joiner from the front at an angle: the clip with its back, bridge and low front lip", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const { createSkadisGeometry } = await import("@/lib/skadisGeometry");
+    const clip = createSkadisGeometry({ width: 60, height: 25, depth: 10.2, skadisBoard: 5, skadisPart: "edgeJoiner" });
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/skadisEdgeJoiner.png",
+      height: 100,
+      lay: false,
+      azimuth: 35,
+      elevation: 30,
+      build: () => clip,
+    });
+  });
+
+  it("renders the magnet pocket: a block with the pocket and its glue well, the magnet above it", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    const { Manifold } = runtime;
+    const { MAGNET_POCKET_DEFAULTS, magnetPocketMeasures } = await import("@/lib/magnetPocket");
+    const measures = magnetPocketMeasures(MAGNET_POCKET_DEFAULTS);
+    const block = 14;
+    const thick = 6;
+    let body = Manifold.cube([block, block, thick], true).translate([0, 0, thick / 2]);
+    body = body.subtract(Manifold.cylinder(measures.pocketDepth + 1, measures.pocketDiameter / 2, measures.pocketDiameter / 2, 64).translate([0, 0, thick - measures.pocketDepth]));
+    body = body.subtract(Manifold.cylinder(measures.wellDepth + 0.01, measures.wellDiameter / 2, measures.wellDiameter / 2, 48).translate([0, 0, thick - measures.totalDepth]));
+    const magnet = Manifold.cylinder(MAGNET_POCKET_DEFAULTS.height, MAGNET_POCKET_DEFAULTS.diameter / 2, MAGNET_POCKET_DEFAULTS.diameter / 2, 64).translate([0, 0, thick + 5]);
+    const geometry = await kernelGeometry(Manifold.union([body, magnet]));
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/magnetPocket.png",
+      height: thick + 5 + MAGNET_POCKET_DEFAULTS.height,
+      lay: false,
+      azimuth: 30,
+      elevation: 40,
+      build: () => geometry,
+    });
+  });
+
+  it("renders the thread insert: a block with the insert's hole, the knurled insert above it", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    const { Manifold, CrossSection } = runtime;
+    const { THREAD_INSERT_DEFAULT, THREAD_INSERT_SIZES } = await import("@/lib/threadInsert");
+    const spec = THREAD_INSERT_SIZES.find((entry) => entry.name === THREAD_INSERT_DEFAULT)!;
+    const block = 4 * spec.d3;
+    const thick = spec.L + 1.5;
+    let body = Manifold.cube([block, block, thick], true).translate([0, 0, thick / 2]);
+    body = body.subtract(Manifold.cylinder(spec.L + 1, spec.d3 / 2, spec.d3 / 2, 64).translate([0, 0, thick - spec.L]));
+    // The insert: a knurled sleeve a little wider than its hole, its thread a plain bore.
+    const ridges = 18;
+    const outer = spec.d3 / 2 + 0.25;
+    const knurl: Array<[number, number]> = [];
+    for (let step = 0; step < ridges * 2; step += 1) {
+      const angle = (step / (ridges * 2)) * Math.PI * 2;
+      const radius = step % 2 === 0 ? outer : outer - 0.35;
+      knurl.push([radius * Math.cos(angle), radius * Math.sin(angle)]);
+    }
+    const sleeve = new CrossSection([knurl]).subtract(CrossSection.circle(spec.d3 * 0.3, 48)).extrude(spec.L).translate([0, 0, thick + 4]);
+    const geometry = await kernelGeometry(Manifold.union([body, sleeve]));
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/threadInsert.png",
+      height: thick + 4 + spec.L,
+      lay: false,
+      azimuth: 30,
+      elevation: 40,
+      build: () => geometry,
+    });
+  });
+
+  it("renders the folding handle with its default measures, the handle swung up about its pins", async () => {
+    const runtime = await manifoldModule();
+    runtime.setup();
+    const { Manifold } = runtime;
+    const { FOLDING_HANDLE_DEFAULTS, foldingHandlePlan } = await import("@/lib/foldingHandle");
+    const plan = foldingHandlePlan(FOLDING_HANDLE_DEFAULTS);
+    const lift = 55;
+    // The plan's frame: x across, z along (in the kernel -y, so the bar is in front), elevation up (the kernel's z).
+    const solids = plan.parts.map((part) => {
+      let solid;
+      if (part.kind === "box") {
+        solid = Manifold.cube([part.width, part.depth, part.height], true).translate([part.x, -part.z, part.elevation + part.height / 2]);
+      } else {
+        const length = part.height;
+        const radius = part.width / 2;
+        let lying = Manifold.cylinder(length, radius, radius, 48, true);
+        if (part.kind === "tube") lying = lying.subtract(Manifold.cylinder(length + 1, radius - (part.wall ?? 1), radius - (part.wall ?? 1), 48, true));
+        solid = lying.rotate([0, 90, 0]).translate([part.x, -part.z, plan.axisHeight]);
+      }
+      // The handle turns about the pins' axis.
+      if (part.role === "handle") solid = solid.translate([0, 0, -plan.axisHeight]).rotate([-lift, 0, 0]).translate([0, 0, plan.axisHeight]);
+      return solid;
+    });
+    const geometry = await kernelGeometry(Manifold.union(solids));
+    geometry.computeBoundingBox();
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/foldingHandle.png",
+      height: geometry.boundingBox!.max.y,
+      lay: false,
+      azimuth: 30,
+      elevation: 26,
+      build: () => geometry,
+    });
+  });
+});
+
+describe("palette icon of the picture frame", () => {
+  it("renders the frame upright, its face towards the viewer", () => {
+    const natural = pictureFrameNaturalSize({});
+    const geometry = createPictureFrameGeometry({ pictureFrame: {}, ...natural });
+    // Built lying on its back (the face up, the picture's top towards -z): stood up, the face looks at the viewer.
+    geometry.rotateX(Math.PI / 2);
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    geometry.translate(0, -box.min.y, 0);
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/pictureFrame.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 25,
+      elevation: 18,
+      build: () => flat,
+    });
+  });
+});
+
+describe("palette icon of the window frame", () => {
+  it("renders a frame of two by three openings upright, its face towards the viewer", () => {
+    const geometry = createWindowFrameGeometry({ width: 20, depth: 26, height: 2.4, windowFrameColumns: 2, windowFrameRows: 3, windowFrameBorder: 2, windowFrameDivider: 1.4 });
+    // Built lying on its back (the window's top towards -z): stood up, the face looks at the viewer.
+    geometry.rotateX(Math.PI / 2);
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    geometry.translate(0, -box.min.y, 0);
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/windowFrame.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 25,
+      elevation: 18,
+      build: () => flat,
+    });
+  });
+});
+
+describe("palette icon of the pipe clamp", () => {
+  it("renders a 25 mm pipe clamp lying flat with its ears towards the back-right", () => {
+    const geometry = createPipeClampGeometry({ pipeClampDiameter: 25, pipeClampPlay: 0.4, pipeClampWall: 4, height: 12, pipeClampGap: 3, pipeClampScrewSize: "M4", pipeClampSinkHead: true, pipeClampNutPocket: true, pipeClampParts: "onePiece" });
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/pipeClamp.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 38,
+      elevation: 32,
+      build: () => flat,
+    });
+  });
+});
+
+describe("palette icon of the caged ladder", () => {
+  it("renders a short ladder with its cage upright, the cage towards the viewer", async () => {
+    // Joined by the kernel into one body, as the editor shows it.
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    // Thicker than the N-scale default, so the rungs and hoops read at icon size.
+    const geometry = createCagedLadderGeometry({ height: 24, ladderWidth: 8, ladderRail: 1.2, ladderRung: 1, ladderRungSpacing: 3, ladderFirstRung: 2, ladderBracketSetback: 2, ladderBracketThickness: 1, ladderCageStart: 9, ladderCageEnd: 23, ladderCageWidth: 11, ladderCageDepth: 9, ladderHoopSpacing: 4.7, ladderHoopThickness: 1, ladderCageBars: 5, ladderBarThickness: 0.9 });
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/cagedLadder.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 35,
+      elevation: 20,
+      build: () => flat,
+    });
+  });
+});
+
+describe("palette icon of the entry stairs", () => {
+  it("renders concrete stairs with a landing and handrails on both sides, the steps towards the viewer", async () => {
+    // Joined by the kernel into one body, as the editor shows it; four steps and thicker rails so they read at icon size.
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const geometry = createEntryStairsGeometry({ stairsRise: 8, stairsRisers: 4, stairsWidth: 10, stairsTread: 3, stairsLanding: 5, stairsRailing: "both", stairsRailHeight: 7, stairsRailThickness: 1 });
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/entryStairs.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 35,
+      elevation: 20,
+      build: () => flat,
+    });
+  });
+});
+
+describe("palette icon of the grating platform", () => {
+  it("renders an open grating deck with railings on three sides, the open front towards the viewer", async () => {
+    // Joined by the kernel into one body, as the editor shows it; coarse bars and thick rails so they read at icon size.
+    const runtime = await manifoldModule();
+    runtime.setup();
+    rememberManifoldRuntime(runtime);
+    const geometry = createGratingPlatformGeometry({
+      platformLength: 16, platformWidth: 12, platformThickness: 1, platformFrame: 1, platformGrating: "open", platformBar: 0.7, platformGap: 1.1,
+      platformCrossBar: 0.6, platformCrossSpacing: 3, platformRailHeight: 4, platformRailThickness: 0.8, platformPostSpacing: 8, platformMidrail: false, platformToePlate: false,
+      platformRailBack: true, platformRailLeft: true, platformRailRight: true, platformRailFront: false, platformOpening: "none",
+    });
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/gratingPlatform.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 35,
+      elevation: 45,
+      build: () => flat,
+    });
+  });
+});
+
+describe("palette icon of the VESA plate", () => {
+  it("renders a square plate with its four holes, seen from above at a slant", () => {
+    // Lying flat as it prints: 95 x 95 mm and 5 mm thick, with the four holes of the 75 mm pattern drawn wide (10 mm) so they read at icon size.
+    const geometry = createVesaPlateGeometry({ width: 95, depth: 95, height: 5, vesaSpacing: 75, vesaHole: 10, vesaCorner: 10 });
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+    render({
+      name: "apps/web/public/assets/editor/shape-icons-gray/vesaPlate.png",
+      height: box.max.y - box.min.y,
+      lay: false,
+      azimuth: 20,
+      elevation: 50,
+      build: () => flat,
     });
   });
 });

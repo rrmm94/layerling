@@ -20,6 +20,26 @@ export function sketchEditTurn(origin: Vec2, xAxis: Vec2, zAxis: Vec2): SketchEd
   return { origin, xAxis, zAxis };
 }
 
+/**
+ * The turn for a sketch that lies on a further build plate (Discussion #1887): the sketch's plane is moved to that
+ * plate's middle, `plateX` and `plateZ` from the first plate's, so the drawing counts from there.
+ */
+export function sketchEditTurnOnPlate(turn: SketchEditTurn | null, plateX: number, plateZ = 0): SketchEditTurn | null {
+  if (!turn || (Math.abs(plateX) < 1e-9 && Math.abs(plateZ) < 1e-9)) return turn;
+  return { ...turn, origin: { x: turn.origin.x - plateX, z: turn.origin.z - plateZ } };
+}
+
+/**
+ * Vertical shift for editing an upright revolved body at its current elevation (Discussion #2344): moves the profile's
+ * bottom (`profileMaxZ`, since sketch z runs downwards) to `-elevation` so the sketch aligns with the surrounding
+ * bodies while the ground line stays at z = 0. Null when the profile already sits at that elevation.
+ */
+export function revolveEditVerticalTurn(elevation: number, profileMaxZ: number): SketchEditTurn | null {
+  const dz = -elevation - profileMaxZ;
+  if (Math.abs(dz) < 1e-6) return null;
+  return sketchEditTurn({ x: 0, z: dz }, { x: 1, z: 0 }, { x: 0, z: 1 });
+}
+
 function toPlate(turn: SketchEditTurn, point: Vec2): Vec2 {
   return {
     x: turn.origin.x + point.x * turn.xAxis.x + point.z * turn.zAxis.x,

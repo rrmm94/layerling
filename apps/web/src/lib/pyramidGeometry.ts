@@ -49,10 +49,13 @@ export function createPyramidGeometry(
   topWidth = 0,
   topDepth = 0,
 ) {
-  const count = Math.max(3, Math.round(sides));
-  const base = outline(count, Math.max(0.01, width), Math.max(0.01, depth));
-  const cappedTopWidth = normalizePyramidTop(topWidth, width);
-  const cappedTopDepth = normalizePyramidTop(topDepth, depth);
+  const count = Math.max(3, Math.round(Number.isFinite(sides) ? sides : 4));
+  const safeHeight = Math.max(0.01, Number.isFinite(height) ? height : 10);
+  const safeWidth = Math.max(0.01, Number.isFinite(width) ? width : 10);
+  const safeDepth = Math.max(0.01, Number.isFinite(depth) ? depth : 10);
+  const base = outline(count, safeWidth, safeDepth);
+  const cappedTopWidth = normalizePyramidTop(topWidth, safeWidth);
+  const cappedTopDepth = normalizePyramidTop(topDepth, safeDepth);
   const pointed = cappedTopWidth <= 0 || cappedTopDepth <= 0;
   const top = pointed ? null : outline(count, cappedTopWidth, cappedTopDepth);
 
@@ -65,8 +68,8 @@ export function createPyramidGeometry(
   };
 
   const bottomRing = base.map(([x, z]) => push(x, 0, z));
-  const topRing = top ? top.map(([x, z]) => push(x, height, z)) : null;
-  const apex = topRing ? null : push(0, height, 0);
+  const topRing = top ? top.map(([x, z]) => push(x, safeHeight, z)) : null;
+  const apex = topRing ? null : push(0, safeHeight, 0);
 
   // Die Umrisspunkte laufen wie bei den uebrigen Koerpern ueber Sinus und
   // Kosinus, also im Uhrzeigersinn von oben - danach richtet sich die
@@ -83,7 +86,7 @@ export function createPyramidGeometry(
       indices.push(bottomRing[index], topRing[next], topRing[index]);
       indices.push(bottomRing[index], bottomRing[next], topRing[next]);
     }
-    const topCentre = push(0, height, 0);
+    const topCentre = push(0, safeHeight, 0);
     for (let index = 0; index < count; index += 1) {
       const next = (index + 1) % count;
       indices.push(topCentre, topRing[index], topRing[next]);

@@ -79,7 +79,7 @@ async function gesture(page, start, end) {
 }
 try {
   await page.goto(base);
-  await page.getByRole("heading", { name: "Dein Kurs wartet.", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Anmelden", exact: true }).waitFor();
   await layout(page); await shot(page, "ipad-anmeldung-hochformat");
   await api(admin, { action: "adminLogin", password });
   await page.reload();
@@ -123,8 +123,8 @@ try {
     const child = await browser.newContext({ ...options, viewport: { width, height } });
     const p = await child.newPage(); p.setDefaultTimeout(60000); p.on("pageerror", e => errors.push(e.message));
     await p.goto(`${base}/?class=${course.code}&mode=${simple ? "simple" : "full"}`);
-    await p.getByLabel("Dein Login-Name", { exact: true }).fill("Ben");
-    await p.getByRole("button", { name: "Los geht’s", exact: true }).tap();
+    await p.getByLabel("Login-Name", { exact: true }).fill("Ben");
+    await p.getByRole("button", { name: "Anmelden", exact: true }).tap();
     await p.getByRole("button", { name: "Neuen 3D-Entwurf anlegen", exact: true }).tap();
     await p.locator(".shape-menu-trigger").tap();
     await p.getByRole("button", { name: "Quader", exact: true }).tap();
@@ -156,7 +156,7 @@ try {
     }
     await shot(p, `ipad-editor-${width}-${height}`);
     await p.getByRole("button", { name: "Abmelden", exact: true }).tap();
-    await p.getByRole("heading", { name: "Dein Kurs wartet.", exact: true }).waitFor();
+    await p.getByRole("heading", { name: "Anmelden", exact: true }).waitFor();
     await api(child, { action: "login", code: course.code, name: "Ben" });
     saved = await geometry(child); assert.ok(saved, "CAD geometry was not saved on the server");
     await child.close();

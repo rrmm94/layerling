@@ -30,11 +30,27 @@ import { automaticSideCount, roundSideCount } from "@/lib/roundSideCount";
  * Statt Senkungen koennen die Schraubenloecher Sechskant-Taschen fuer Muttern
  * haben, auf beiden Blaettern oder auf B allein.
  *
+ * Zum Einschnappen (Discussion #1520) traegt A den Stift wie sonst, die
+ * Knoechel von B aber sind offene Klammern: Ihre Bohrung ist oben durch einen
+ * Schlitz offen (oben wie bei den Senkungen, die Seite, die beim Zuklappen zu A
+ * zeigt), etwas schmaler als der Stift, mit einer Fase als Einfuehrung. Jede
+ * Haelfte wird fuer sich flach gedruckt, ohne Stuetzen, und zugeklappt drueckt
+ * man B auf den Stift, bis es einrastet; dann dreht es sich frei.
+ *
  * Erhoeht liegt Blatt B um Hoehe - 2 Staerken - Spiel ueber der Platte
  * (#1259): Zugeklappt liegt es dann flach auf A, das Spiel dazwischen, und das
  * Scharnier klappt weit ueber die flache Lage hinaus nach unten. Es beginnt
  * weiter aussen, so bleibt das Spiel zu den Knoecheln von A; gedruckt wird es
  * mit Stuetzen darunter.
+ *
+ * Wie beim Scharnier des Deckels (Discussion #2405) koennen die Bohrungen
+ * tropfenfoermig sein: oben eine Spitze mit 45 Grad, so haengt beim flachen
+ * Druck nichts durch. Die Spitze zeigt immer nach oben, wie gedruckt wird,
+ * auch wenn B aufgeklappt ist, und laesst wie beim Deckel mindestens 0,8 mm
+ * Knoechel ueber sich; wo sie hoeher reichen wuerde, beginnt sie tiefer. Ohne
+ * Stift kann der eigene Stift (ein Stueck Filament) in den Knoecheln von A
+ * fest sitzen, wie im Kasten beim Deckel: Ihre Bohrung ist nur um den Halt
+ * groesser als der Stift, so rutscht er nicht heraus, und B dreht sich darauf.
  *
  * Statt zweier Blaetter gibt es auch Finger: Jeder Knoechel traegt seinen
  * eigenen, so breit wie er, und die Finger beider Seiten wechseln sich ab wie
@@ -60,8 +76,16 @@ export const MAX_HINGE_CLEARANCE = 1;
 /** Folded down past lying flat, as far as a full turn from closed. */
 export const MIN_HINGE_ANGLE = -180;
 export const MAX_HINGE_ANGLE = 180;
-const MIN_LEAF = 0.4;
+export const MIN_HINGE_WIDTH = 1;
+export const MIN_HINGE_PIN_DIAMETER = 0.2;
+export const MIN_HINGE_LEAF_THICKNESS = 0.4;
+const MIN_LEAF = MIN_HINGE_LEAF_THICKNESS;
 const MIN_KNUCKLE_LENGTH = 1;
+/**
+ * What a tiny hinge keeps of a knuckle's length, between bore and outside, and a cone's recess of the knuckle, when the
+ * clearance or the cone has to give way: only just more than nothing, so a hinge that was whole keeps its sizes.
+ */
+const TINY_HINGE_KEEP = 0.001;
 /** The cone hinge needs a cone at least this big to hold; knuckles that are too short for it are made fewer. */
 const MIN_CONE_RADIUS = 0.8;
 /** A wall at least this thick stays in a knuckle between the two recesses. */
@@ -84,17 +108,55 @@ const MIN_NUT_DEPTH = 0.4;
 export const MAX_HINGE_NUT_WIDTH = 40;
 /** A cone reaches this far into its own knuckle, and a recess's cutter this far out of the end face, so no faces lie flush. */
 const CONE_OVERCUT = 0.05;
+/** The snap hinge: how much narrower the clip's opening is than the pin, in mm (#1520). */
+export const DEFAULT_HINGE_SNAP_GRIP = 0.3;
+export const MIN_HINGE_SNAP_GRIP = 0.05;
+export const MAX_HINGE_SNAP_GRIP = 1.5;
+/** The snap clip's lead-in: at the top of the knuckle its 45 degree chamfers are this much wider than the pin each side. */
+const SNAP_LEAD_IN = 0.5;
+/** Its opening is at least this wide, however small the pin, and its cutters reach this far past the knuckle. */
+const MIN_SNAP_OPENING = 0.4;
+const SNAP_OVERCUT = 0.05;
 
-export type HingeStyle = "pin" | "pinless" | "cone" | "liftOff";
+/**
+ * A piece of filament as the pin sits tight in one part's holes and turns in the other's (#1220): the tight holes are
+ * this much larger than the pin per side at least, and usually HINGE_PIN_GRIP_SHARE of the play the turning ones have.
+ * The lid's hinge (lidTool), the split bolt's pin (boltSplit) and the hinge shape's tight pin (#2405) share it.
+ */
+export const HINGE_PIN_GRIP = 0.05;
+export const HINGE_PIN_GRIP_SHARE = 0.5;
+
+/** How much larger than a piece of filament the holes it sits tight in are, per side, in mm: never more than the `play`. */
+export function filamentPinGrip(play: number) {
+  return Math.min(play, Math.max(HINGE_PIN_GRIP, HINGE_PIN_GRIP_SHARE * play));
+}
+
+/**
+ * How much of a knuckle a teardrop hole leaves above its point, in mm, in the lid's hinge and the hinge shape (#2405):
+ * a point that would reach closer is cut flat in the lid's and starts lower in the shape's.
+ */
+export const HINGE_TEARDROP_WALL = 0.8;
+
+export type HingeStyle = "pin" | "pinless" | "cone" | "liftOff" | "snap";
 
 /**
  * The hinge's style (#907): a printed pin through the knuckles (default), a bore for a pin of one's own ("pinless", which
  * `hingePinless` used to switch on and still does for designs that have it), cones on every other knuckle nesting into the
- * others, or lift-off: two knuckles, the lower one carrying the pin to the end, the upper one a sleeve that lifts off it.
+ * others, lift-off: two knuckles, the lower one carrying the pin to the end, the upper one a sleeve that lifts off it, or
+ * snap (#1520): A's knuckles carry the pin and B's are open clips that snap over it, the two halves printed apart.
  */
 export function normalizeHingeStyle(value?: string, pinless?: boolean): HingeStyle {
-  if (value === "cone" || value === "pinless" || value === "pin" || value === "liftOff") return value;
+  if (value === "cone" || value === "pinless" || value === "pin" || value === "liftOff" || value === "snap") return value;
   return pinless === true ? "pinless" : "pin";
+}
+
+/**
+ * How much narrower the snap clip's opening is than the pin, in mm: what the clip's sides give way by as the pin goes in,
+ * and what holds it there. At 0.3 the clip of a hinge of the default size bends by about one percent, which PLA and PETG
+ * take again and again; more holds tighter and bends further.
+ */
+export function normalizeHingeSnapGrip(value?: number) {
+  return clamp(finite(value, DEFAULT_HINGE_SNAP_GRIP), MIN_HINGE_SNAP_GRIP, MAX_HINGE_SNAP_GRIP);
 }
 
 /**
@@ -174,11 +236,23 @@ export function hingeKnucklesForWidth(width: number, maxWidth: number, clearance
   return normalizeHingeKnuckles(count, width, clearance, MAX_HINGE_KNUCKLES_BY_WIDTH);
 }
 
+/** The largest pin diameter that leaves a wall of at least MIN_LEAF around its bore in B's knuckles. */
+export function hingeMaxPinDiameter(height: number, clearance = DEFAULT_HINGE_CLEARANCE) {
+  const radius = Math.max(0.5, height / 2);
+  return Math.max(MIN_HINGE_PIN_DIAMETER, 2 * (radius - clearance - MIN_LEAF));
+}
+
 /** The pin keeps a wall of at least 0.4 mm around its bore in B's knuckles. */
 export function normalizeHingePinDiameter(value: number | undefined, height: number, clearance = DEFAULT_HINGE_CLEARANCE) {
+  const max = hingeMaxPinDiameter(height, clearance);
+  return clamp(finite(value, Math.min(DEFAULT_HINGE_PIN_DIAMETER, height * 0.4)), Math.min(MIN_HINGE_PIN_DIAMETER, max), max);
+}
+
+/** The largest leaf thickness that stays below B's bore (or within the knuckle for cone / raised leaves). */
+export function hingeMaxLeafThickness(height: number, pinDiameter: number, clearance = DEFAULT_HINGE_CLEARANCE, style: HingeStyle = "pin", raised = false) {
   const radius = Math.max(0.5, height / 2);
-  const max = Math.max(0.2, 2 * (radius - clearance - MIN_LEAF));
-  return clamp(finite(value, Math.min(DEFAULT_HINGE_PIN_DIAMETER, height * 0.4)), Math.min(0.2, max), max);
+  const base = style === "cone" ? Math.max(0.1, height) : Math.max(0.1, radius - pinDiameter / 2 - clearance);
+  return raised ? Math.min(base, Math.max(0.1, (height - clearance) / 2)) : base;
 }
 
 /**
@@ -186,8 +260,7 @@ export function normalizeHingePinDiameter(value: number | undefined, height: num
  * leaf may be as thick as the whole knuckle: flush with it (#907).
  */
 export function normalizeHingeLeafThickness(value: number | undefined, height: number, pinDiameter: number, clearance = DEFAULT_HINGE_CLEARANCE, style: HingeStyle = "pin") {
-  const radius = Math.max(0.5, height / 2);
-  const max = style === "cone" ? Math.max(0.1, height) : Math.max(0.1, radius - pinDiameter / 2 - clearance);
+  const max = hingeMaxLeafThickness(height, pinDiameter, clearance, style);
   return clamp(finite(value, DEFAULT_HINGE_LEAF_THICKNESS), Math.min(MIN_LEAF, max), max);
 }
 
@@ -206,9 +279,20 @@ export function minimumHingeDepth(height: number, leaf: number, clearance: numbe
   return 2 * (leafReach(height / 2, lift, lift + leaf, clearance) + 0.5);
 }
 
+/**
+ * The largest cone radius on knuckles `length` long: at least 0.3 where the knuckle takes it, but the recess round it
+ * (as much wider and deeper than the cone as the gap is wider than the clearance) stays inside the knuckle's round end
+ * and short of the middle, where the recess from the other end comes; deeper, the two met and came out the far side
+ * (Antigravity, 04.12.2026).
+ */
+function largestHingeCone(length: number, height: number, clearance: number) {
+  const recessExtra = coneGap(clearance) - clearance;
+  return Math.min(Math.max(0.3, hingeConeRadius(length, height, clearance)), length / 2 - recessExtra - TINY_HINGE_KEEP, height / 2 - recessExtra - TINY_HINGE_KEEP);
+}
+
 /** The largest cone diameter that fits knuckles `length` long on a hinge `height` high, for the size field. */
 export function hingeLargestConeSize(length: number, height: number, clearance: number) {
-  return 2 * Math.max(0.3, hingeConeRadius(length, height, clearance));
+  return 2 * Math.max(0, largestHingeCone(length, height, clearance));
 }
 
 export type HingeLeafStyle = "plate" | "fingers" | "raised";
@@ -270,10 +354,12 @@ export type HingeShapeFields = Pick<WorkplaneShape, "width" | "height"> & {
   hingeClearance?: number;
   /** No printed pin: the bore runs through every knuckle, for a pin of one's own. */
   hingePinless?: boolean;
-  /** "pin" (default), "pinless" (a bore for a pin of one's own), "cone" (cones on every other knuckle nesting into the others) or "liftOff" (two knuckles, the upper one lifts off the pin). */
+  /** "pin" (default), "pinless" (a bore for a pin of one's own), "cone" (cones on every other knuckle nesting into the others), "liftOff" (two knuckles, the upper one lifts off the pin) or "snap" (B's knuckles are clips that snap over the pin). */
   hingeStyle?: string;
   /** The cone hinge: the diameter of a cone where it grows from its knuckle, in mm; left out, the largest that fits. */
   hingeConeSize?: number;
+  /** The snap hinge: how much narrower the clip's opening is than the pin, in mm; left out, 0.3. */
+  hingeSnapGrip?: number;
   /** Part B folded up about the pin's axis, in degrees (0 = lying flat, 180 = closed, below 0 folded down). */
   hingeAngle?: number;
   /** Screw holes in each leaf along the axis; 0 or left out, none. */
@@ -297,15 +383,32 @@ export type HingeShapeFields = Pick<WorkplaneShape, "width" | "height"> & {
    * screw holes on fingers. "raised": B's plate lifted so that it closes flat on A's.
    */
   hingeLeafStyle?: string;
+  /** The bores have a point on top at 45 degrees, so they do not droop when printed (#2405); not for cones or clips. */
+  hingeTeardrop?: boolean;
+  /** Without a printed pin: A's bores only the grip larger than the pin, so a piece of filament sits tight in them (#2405). */
+  hingePinTight?: boolean;
   sides?: number;
 };
 
 /** Everything the body is built from, in the shape's own frame (x along the axis, y up from 0, z across). */
 export function hingePlan(shape: HingeShapeFields) {
-  const width = Math.max(1, shape.width);
+  const width = Math.max(MIN_HINGE_WIDTH, shape.width);
   const height = Math.max(1, shape.height);
   const radius = height / 2;
-  const clearance = normalizeHingeClearance(shape.hingeClearance);
+  // A tiny hinge with a large clearance had knuckles of no length or less, and a bore wider than its knuckle, an open
+  // body (Antigravity, 04.12.2026, measured: a 1 mm wide hinge from 0.5 mm clearance, one 1-1.5 mm high from 0.35 mm).
+  // The clearance is held below where that starts; a hinge that was whole keeps its clearance.
+  const askedStyle = normalizeHingeStyle(shape.hingeStyle, shape.hingePinless);
+  const fewestKnuckles = askedStyle === "liftOff" ? 2 : MIN_HINGE_KNUCKLES;
+  // A cone hinge has no bore, but its recess is wider and deeper than the cone by (sqrt 2 - 1) times the clearance: that
+  // has to leave a cone, however small, inside the knuckle's round end and short of its middle (see largestHingeCone).
+  const recessGrowth = Math.SQRT2 - 1;
+  // A multiple of four puts a corner exactly at the bottom of every circle.
+  const sides = Math.max(16, Math.ceil(roundSideCount(shape.sides, height, height) / 4) * 4);
+  const boreRoom = askedStyle === "cone"
+    ? Math.min((radius - 2 * TINY_HINGE_KEEP) / recessGrowth, (width / (2 * fewestKnuckles) - 2 * TINY_HINGE_KEEP) / ((fewestKnuckles - 1) / (2 * fewestKnuckles) + recessGrowth))
+    : (askedStyle === "snap" ? radius * Math.cos(Math.PI / sides) : radius) - 0.1 - TINY_HINGE_KEEP;
+  const clearance = Math.max(MIN_HINGE_CLEARANCE, Math.min(normalizeHingeClearance(shape.hingeClearance), (width - fewestKnuckles * TINY_HINGE_KEEP) / (fewestKnuckles - 1), boreRoom));
   const pinDiameter = normalizeHingePinDiameter(shape.hingePinDiameter, height, clearance);
   const pinRadius = pinDiameter / 2;
   const boreRadius = pinRadius + clearance;
@@ -316,7 +419,19 @@ export function hingePlan(shape: HingeShapeFields) {
   // knuckle: a thicker leaf (a cone hinge's may be as thick as the knuckle) is made thinner, and a knuckle too small for
   // two leaves keeps both on the plate. A lift of a rounding error is none, or B's knuckle would tear open.
   const most = (height - clearance) / 2;
-  const raised = leafStyle === "raised" && most >= MIN_LEAF;
+  // The snap clip's opening: narrower than the pin by the grip, but never closed (a pin of a few tenths keeps a slit narrower
+  // than itself). Its chamfers run from the top of the knuckle down to where the opening is the pin and the lead-in wider
+  // each side; they stop short of the bore, and where the bore comes too near the top there is none.
+  const snap = style === "snap";
+  const snapGrip = normalizeHingeSnapGrip(shape.hingeSnapGrip);
+  const snapHalf = Math.max(pinRadius - snapGrip / 2, Math.min(MIN_SNAP_OPENING / 2, pinRadius / 2));
+  const snapRoom = radius - Math.sqrt(boreRadius * boreRadius - snapHalf * snapHalf) - 0.2;
+  const snapLeadIn = snap ? Math.max(0, Math.min(pinRadius - snapHalf + SNAP_LEAD_IN, snapRoom)) : 0;
+  // A raised leaf B joins its clip near the top: it has to join below the opening and its lead-in, with a little to spare,
+  // or the opening would cut the clip off its leaf. Where it would, B's leaf stays on the plate.
+  const snapReach = snapHalf + 0.2 < radius ? radius + Math.sqrt(radius * radius - (snapHalf + 0.2) ** 2) - snapLeadIn : 0;
+  const snapLets = !snap || height - Math.min(asked, most) - clearance <= snapReach;
+  const raised = leafStyle === "raised" && most >= MIN_LEAF && snapLets;
   const leaf = raised ? Math.min(asked, most) : asked;
   const above = height - 2 * leaf - clearance;
   const lift = raised && above > 1e-6 ? above : 0;
@@ -327,7 +442,7 @@ export function hingePlan(shape: HingeShapeFields) {
   // Knuckles too short to carry a cone are made fewer, the way ones shorter than 1 mm are.
   if (style === "cone") while (knuckles > MIN_HINGE_KNUCKLES && hingeConeRadius(lengthFor(knuckles), height, clearance) < MIN_CONE_RADIUS) knuckles -= 2;
   const knuckleLength = lengthFor(knuckles);
-  const largestCone = Math.max(0.3, hingeConeRadius(knuckleLength, height, clearance));
+  const largestCone = largestHingeCone(knuckleLength, height, clearance);
   const coneRadius = style === "cone"
     ? Number.isFinite(shape.hingeConeSize) && (shape.hingeConeSize as number) > 0 ? clamp((shape.hingeConeSize as number) / 2, 0.3, largestCone) : largestCone
     : 0;
@@ -347,10 +462,10 @@ export function hingePlan(shape: HingeShapeFields) {
   const depth = Math.max(minimumHingeDepth(height, leaf, clearance, lift), shape.depth ?? shape.width);
   const segments = Array.from({ length: knuckles }, (_, index) => {
     const x0 = -width / 2 + index * (knuckleLength + clearance);
-    return { x0, x1: x0 + knuckleLength, owner: index % 2 === 0 ? "a" as const : "b" as const };
+    // The last knuckle ends on the hinge's own end, where the cap and the leaf end: summed up it could miss that by a
+    // rounding grain, and the seam came apart for a welder that compares coordinates exactly (Antigravity, 04.12.2026).
+    return { x0, x1: index === knuckles - 1 ? width / 2 : x0 + knuckleLength, owner: index % 2 === 0 ? "a" as const : "b" as const };
   });
-  // A multiple of four puts a corner exactly at the bottom of every circle.
-  const sides = Math.max(16, Math.ceil(roundSideCount(shape.sides, height, height) / 4) * 4);
   const pinless = style === "pinless";
   const angle = normalizeHingeAngle(shape.hingeAngle);
   const fingers = leafStyle === "fingers";
@@ -374,8 +489,15 @@ export function hingePlan(shape: HingeShapeFields) {
   // The holes lie alike on both leaves, so they keep their walls by the wider top of the two.
   const footprint = Math.max(...[screwTops.a, screwTops.b].map((kind) => (kind === "countersunk" ? screwHeadRadius : kind === "nut" ? nutRadius : screwRadius)));
   const screws = screwHolePlaces(fingers ? 0 : normalizeHingeScrewHoles(shape.hingeScrewHoles), width, depth / 2, leafStartB, cornerRadius, footprint, finite(shape.hingeScrewSpacing, 0), finite(shape.hingeScrewAcross, 0));
+  // Without a printed pin, A's knuckles can hold the pin of one's own tight, as the box's do on the lid's hinge (#2405).
+  const pinTight = pinless && shape.hingePinTight === true;
+  const boreRadiusA = pinTight ? pinRadius + filamentPinGrip(clearance) : boreRadius;
+  // A teardrop bore's point, from the axis: as high as a 45 degree point on the round reaches, but leaving
+  // HINGE_TEARDROP_WALL of the knuckle above it; no lower than the round. 0 for none: a cone has no bore, a clip is open on top.
+  const teardrop = shape.hingeTeardrop === true && style !== "cone" && style !== "snap";
+  const tipFor = (bore: number) => (teardrop ? Math.max(bore, Math.min(bore * Math.SQRT2, radius - HINGE_TEARDROP_WALL)) : 0);
   return {
-    width, depth, height, radius, clearance, pinless, angle, style, coneRadius, recessRadius, recessDepth, pinRadius, boreRadius, leaf, raised, lift, knuckles, knuckleLength, chord, leafStart, leafStartB, segments, sides,
+    width, depth, height, radius, clearance, pinless, pinTight, boreRadiusA, teardrop, tipB: tipFor(boreRadius), tipA: tipFor(boreRadiusA), angle, style, snapGrip, snapHalf, snapLeadIn, coneRadius, recessRadius, recessDepth, pinRadius, boreRadius, leaf, raised, lift, knuckles, knuckleLength, chord, leafStart, leafStartB, segments, sides,
     fingers, cornerRadius, screwRadius, screwSink, screwHeadRadius, screwHead, screwTops, nutWidth, nutDepth, nutRadius, screwZ: screws.z, screwXs: screws.xs,
   };
 }
@@ -402,6 +524,33 @@ function circle(plan: HingePlan, r: number): P[] {
   });
 }
 
+/**
+ * A bore of radius `r` about the axis, counter-clockwise from the bottom as `circle`; with a point `tip` above the axis
+ * (more than `r`), a teardrop (#2405): the round, and above it a square standing on its corner, its sides at 45 degrees
+ * and as long as the radius, its top corner the point. With the point as high as `r` times the square root of 2 the
+ * sides touch the round; lower, they meet it a little above where they would touch. `turn` (radians) turns it about the
+ * axis, so that B's point stays on top when B is folded up.
+ */
+function bore(plan: HingePlan, r: number, tip: number, turn = 0): P[] {
+  const round = circle(plan, r);
+  let points = round;
+  if (tip > r + 1e-6) {
+    // Where the sides meet the round: r (sin a + cos a) = tip on the right, a between 45 and 90 degrees.
+    const meet = (3 * Math.PI) / 4 - Math.asin(Math.min(1, tip / (r * Math.SQRT2)));
+    const angleOf = (k: number) => -Math.PI / 2 + (2 * Math.PI * k) / plan.sides;
+    const at = (angle: number): P => ({ u: r * Math.cos(angle), v: plan.radius + r * Math.sin(angle) });
+    const below = round.filter((_, k) => angleOf(k) < meet - 1e-9);
+    const after = round.filter((_, k) => angleOf(k) > Math.PI - meet + 1e-9);
+    points = [...below, at(meet), { u: 0, v: plan.radius + tip }, at(Math.PI - meet), ...after];
+  }
+  if (!turn) return points;
+  const sin = Math.sin(turn), cos = Math.cos(turn);
+  return points.map((p) => {
+    const dv = p.v - plan.radius;
+    return { u: -dv * sin + p.u * cos, v: plan.radius + dv * cos + p.u * sin };
+  });
+}
+
 /** The knuckle's outside from angle `from` to `to` (radians, increasing), its corners in between. */
 function arc(plan: HingePlan, from: number, to: number): P[] {
   const points: P[] = [];
@@ -410,6 +559,69 @@ function arc(plan: HingePlan, from: number, to: number): P[] {
     if (angle > from + 1e-9 && angle < to - 1e-9) points.push({ u: plan.radius * Math.cos(angle), v: plan.radius + plan.radius * Math.sin(angle) });
   }
   return points;
+}
+
+/** Where the segment p-q crosses r-s: the share `t` along p-q and `s` along r-s, or null when they do not cross. */
+function crossing(p: P, q: P, r: P, s: P) {
+  const du = q.u - p.u, dv = q.v - p.v, eu = s.u - r.u, ev = s.v - r.v;
+  const det = du * ev - dv * eu;
+  if (Math.abs(det) < 1e-12) return null;
+  const t = ((r.u - p.u) * ev - (r.v - p.v) * eu) / det;
+  const k = ((r.u - p.u) * dv - (r.v - p.v) * du) / det;
+  return t >= 0 && t <= 1 && k >= 0 && k < 1 ? { t, k } : null;
+}
+
+/**
+ * The snap hinge's clip: B's knuckle section `knuckle` (as bKnuckle, from the leaf's top round to its bottom) with its bore
+ * opened up through the top. The opening is a slot `snapHalf` either side of the axis from the bore up, its mouth
+ * chamfered at 45 degrees from `snapLeadIn` below the top; the cut follows that line from beyond the knuckle on the right
+ * down the slot, round the bore underneath and up and out on the left. Where it first crosses the knuckle's outline and
+ * where it last does, it takes the outline's place, so the loop still starts and ends at the leaf.
+ */
+function snapClip(plan: HingePlan, knuckle: P[]): P[] {
+  const { radius, boreRadius, snapHalf: h, snapLeadIn: c } = plan;
+  const top = 2 * radius;
+  const lip = Math.sqrt(boreRadius * boreRadius - h * h);
+  // The bore's corners from the right side of the slot clockwise round to the left side, the long way.
+  const from = Math.atan2(lip, h);
+  const bore = Array.from({ length: plan.sides }, (_, k) => {
+    let angle = -Math.PI / 2 + (2 * Math.PI * k) / plan.sides;
+    while (angle > from) angle -= 2 * Math.PI;
+    while (angle <= from - 2 * Math.PI) angle += 2 * Math.PI;
+    return angle;
+  })
+    .filter((angle) => angle < from - 1e-9 && angle > -Math.PI - from + 1e-9)
+    .sort((p, q) => q - p)
+    .map((angle) => ({ u: boreRadius * Math.cos(angle), v: radius + boreRadius * Math.sin(angle) }));
+  const cut: P[] = [
+    { u: h + c + 1, v: top + 1 },
+    { u: h, v: top - c },
+    { u: h, v: radius + lip },
+    ...bore,
+    { u: -h, v: radius + lip },
+    { u: -h, v: top - c },
+    { u: -h - c - 1, v: top + 1 },
+  ];
+  const hits: Array<{ along: number; edge: number; at: P }> = [];
+  for (let n = 0; n + 1 < cut.length; n += 1) {
+    knuckle.forEach((p, edge) => {
+      const hit = crossing(cut[n], cut[n + 1], p, knuckle[(edge + 1) % knuckle.length]);
+      if (hit) hits.push({ along: n + hit.t, edge, at: { u: cut[n].u + hit.t * (cut[n + 1].u - cut[n].u), v: cut[n].v + hit.t * (cut[n + 1].v - cut[n].v) } });
+    });
+  }
+  if (hits.length < 2) return knuckle;
+  hits.sort((p, q) => p.along - q.along);
+  const enter = hits[0], leave = hits[hits.length - 1];
+  if (enter.edge > leave.edge) return knuckle;
+  const loop = [
+    ...knuckle.slice(0, enter.edge + 1),
+    enter.at,
+    ...cut.slice(Math.floor(enter.along) + 1, Math.floor(leave.along) + 1),
+    leave.at,
+    ...knuckle.slice(leave.edge + 1),
+  ];
+  // A crossing on a corner of the outline or the cut would repeat that corner.
+  return loop.filter((p, n) => n === 0 || Math.hypot(p.u - loop[n - 1].u, p.v - loop[n - 1].v) > 1e-9);
 }
 
 /** The sections every body is made of, counter-clockwise in (u = z, v = y). */
@@ -428,6 +640,7 @@ export function hingeSections(plan: HingePlan) {
   const arcA = arc(plan, -Math.PI / 2, left);
   const low = meet(lift), high = meet(lift + leaf);
   const arcB = arc(plan, high.angle, low.angle + 2 * Math.PI);
+  const bKnuckle = [{ u: eB, v: lift + leaf }, high.at, ...arcB, low.at, { u: eB, v: lift }];
   return {
     // A's knuckle with its leaf, the pin inside it.
     aFull: [{ u: -half, v: 0 }, { u: -e, v: 0 }, bottom, ...arcA, { u: -chord, v: leaf }, { u: -e, v: leaf }, { u: -half, v: leaf }],
@@ -439,9 +652,15 @@ export function hingeSections(plan: HingePlan) {
     bFull: [low.at, { u: eB, v: lift }, { u: half, v: lift }, { u: half, v: lift + leaf }, { u: eB, v: lift + leaf }, high.at, ...arcB],
     bCap: [low.at, { u: eB, v: lift }, { u: eB, v: lift + leaf }, high.at, ...arcB],
     // B's knuckle as bCap, starting so that the side towards the leaf (u = eB) closes the loop, as aCap's does.
-    bKnuckle: [{ u: eB, v: lift + leaf }, high.at, ...arcB, low.at, { u: eB, v: lift }],
+    bKnuckle,
+    // The snap hinge's B: its knuckle as a clip open at the top, the same way round.
+    clip: plan.style === "snap" ? snapClip(plan, bKnuckle) : bKnuckle,
     bLeaf: [{ u: eB, v: lift }, { u: half, v: lift }, { u: half, v: lift + leaf }, { u: eB, v: lift + leaf }],
-    bore: circle(plan, plan.boreRadius),
+    bore: bore(plan, plan.boreRadius, plan.tipB),
+    // A pinless hinge's bore through A's knuckles: tight round the pin with `hingePinTight` (#2405).
+    boreA: bore(plan, plan.boreRadiusA, plan.tipA),
+    // B's bore turned back by its opening angle, so that its point is on top again once B is folded up (#2405).
+    boreB: bore(plan, plan.boreRadius, plan.tipB, plan.tipB ? -(plan.angle * Math.PI) / 180 : 0),
   };
 }
 
@@ -511,10 +730,13 @@ export function hingeTriangles(shape: HingeShapeFields) {
     const sign = solid ? 1 : -1;
     for (let k = 0; k < plan.sides; k += 1) {
       const a0 = -Math.PI / 2 + (2 * Math.PI * k) / plan.sides;
-      const a1 = -Math.PI / 2 + (2 * Math.PI * (k + 1)) / plan.sides;
+      // The last side ends on the first one's angle, not on a full turn: that differs by a rounding grain, and the rim
+      // came apart there for a welder that compares coordinates exactly (Antigravity, 04.12.2026).
+      const a1 = -Math.PI / 2 + (2 * Math.PI * ((k + 1) % plan.sides)) / plan.sides;
+      const end = -Math.PI / 2 + (2 * Math.PI * (k + 1)) / plan.sides;
       const p: P = { u: r * Math.cos(a0), v: plan.radius + r * Math.sin(a0) };
       const q: P = { u: r * Math.cos(a1), v: plan.radius + r * Math.sin(a1) };
-      const mid = (a0 + a1) / 2;
+      const mid = (a0 + end) / 2;
       push(at(x, p), at(x, q), axis, [toward, sign * Math.sin(mid), sign * Math.cos(mid)]);
     }
   };
@@ -604,9 +826,9 @@ export function hingeTriangles(shape: HingeShapeFields) {
   const a = plan.segments.filter((segment) => segment.owner === "a");
   a.forEach((segment, index) => {
     walls(s.aCap, segment.x0, segment.x1, false, true);
-    if (plan.pinless && !coned) walls(s.bore, segment.x0, segment.x1, true);
-    const hole = coned ? s.coneBase : plan.pinless ? s.bore : s.pin;
-    const endHoles = plan.pinless && !coned ? [s.bore] : [];
+    if (plan.pinless && !coned) walls(s.boreA, segment.x0, segment.x1, true);
+    const hole = coned ? s.coneBase : plan.pinless ? s.boreA : s.pin;
+    const endHoles = plan.pinless && !coned ? [s.boreA] : [];
     if (index === 0) cap(s.aCap, endHoles, left, -1);
     else {
       cap(s.aCap, [hole], segment.x0, -1);
@@ -632,6 +854,13 @@ export function hingeTriangles(shape: HingeShapeFields) {
   const firstOfB = triangles.length;
   const b = plan.segments.filter((segment) => segment.owner === "b");
   b.forEach((segment) => {
+    if (plan.style === "snap") {
+      // The clip: one loop round the knuckle, down the slot and round the bore, open only where the leaf joins it.
+      walls(s.clip, segment.x0, segment.x1, false, true);
+      cap(s.clip, [], segment.x0, -1);
+      cap(s.clip, [], segment.x1, 1);
+      return;
+    }
     walls(s.bKnuckle, segment.x0, segment.x1, false, true);
     if (coned) {
       // A blind conical recess in each end face, for the cones of the neighbours.
@@ -640,9 +869,9 @@ export function hingeTriangles(shape: HingeShapeFields) {
       cap(s.bCap, [s.recess], segment.x1, 1);
       cone(segment.x1, plan.recessRadius, segment.x1 - plan.recessDepth, false);
     } else {
-      cap(s.bCap, [s.bore], segment.x0, -1);
-      walls(s.bore, segment.x0, segment.x1, true);
-      cap(s.bCap, [s.bore], segment.x1, 1);
+      cap(s.bCap, [s.boreB], segment.x0, -1);
+      walls(s.boreB, segment.x0, segment.x1, true);
+      cap(s.bCap, [s.boreB], segment.x1, 1);
     }
   });
   leaves.filter((leaf) => leaf.side > 0).forEach(plate);
@@ -674,7 +903,7 @@ export function createHingeGeometry(shape: HingeShapeFields): THREE.BufferGeomet
 }
 
 export type HingeLocalPart = Pick<WorkplaneShape, "kind" | "x" | "z" | "elevation" | "width" | "depth" | "height" | "rotationX" | "rotationZ" | "bevel" | "hole" | "screwHoleShaft" | "screwHoleAngle" | "sides"> & {
-  /** Its knuckle's index in `plan.segments`, for a knuckle of B whose parts are joined and cut on their own (the cone hinge). */
+  /** Its knuckle's index in `plan.segments`, for a knuckle of B whose parts are joined and cut on their own (the cone and snap hinges). */
   knuckle?: number;
 };
 
@@ -686,7 +915,9 @@ export type HingeLocalPart = Pick<WorkplaneShape, "kind" | "x" | "z" | "elevatio
  * the screw holes are parts marked `hole`, cut out of them afterwards. The cone
  * hinge's cones are lying cones on A's knuckles; each knuckle of B, with the
  * strip under it, has its two recesses cut on its own (`knuckle`), as the cone
- * of the neighbour sits in each recess and would be cut with it.
+ * of the neighbour sits in each recess and would be cut with it. The snap
+ * hinge's clips are opened the same way, each on its own round the pin: a box
+ * for the slot and two boxes turned 45 degrees for the lead-in.
  */
 export function hingeLocalParts(shape: HingeShapeFields): HingeLocalPart[] {
   const plan = hingePlan(shape);
@@ -725,17 +956,24 @@ export function hingeLocalParts(shape: HingeShapeFields): HingeLocalPart[] {
   // B's parts that fold up with it; its tubes lie on the axis and only spin in place.
   const folding = new Set<HingeLocalPart>(bLeaf);
   // The pin runs the whole length: through all knuckles, or (lift-off) on into the upper one, which lifts off it.
-  if (plan.style === "pin" || plan.style === "liftOff") parts.push({ kind: "cylinder", ...lying(0, pinRadius * 2, width) });
+  if (plan.style === "pin" || plan.style === "liftOff" || plan.style === "snap") parts.push({ kind: "cylinder", ...lying(0, pinRadius * 2, width) });
   const coned = plan.style === "cone";
   // A cone lying on the axis, its base of radius `base` at `x` and its point at `apexX`: turned -90 degrees about z its
   // point is towards +x, turned 90 towards -x.
   const cone = (x: number, base: number, apexX: number): HingeLocalPart => ({ kind: "cone", ...lying((x + apexX) / 2, 2 * base, Math.abs(apexX - x)), rotationZ: apexX > x ? -90 : 90 });
+  // A teardrop bore's point (#2405): a square standing on its corner, its sides as long as the bore's radius, its top
+  // corner the point; a little longer than the knuckle. It stays upright when B folds, as the tube it is cut from only
+  // spins in place, and it is cut from its own knuckle alone, as the pin lies in it and would be cut with it.
+  const point = (center: number, bore: number, tip: number, index: number): HingeLocalPart => ({ kind: "box", x: center, z: 0, elevation: radius + tip - bore / Math.SQRT2 - bore / 2, width: knuckleLength + 2 * SNAP_OVERCUT, depth: bore, height: bore, rotationX: 45, hole: true, knuckle: index });
   plan.segments.forEach((segment, index) => {
     const center = (segment.x0 + segment.x1) / 2;
     if (segment.owner === "a") {
-      // A pinless hinge has the same bore through A's knuckles as through B's.
-      if (plan.pinless) parts.push({ kind: "tube", ...lying(center, radius * 2, knuckleLength), bevel: radius - boreRadius });
-      else parts.push({ kind: "cylinder", ...lying(center, radius * 2, knuckleLength) });
+      // A pinless hinge has a bore through A's knuckles too, as B's or tight round the pin (#2405).
+      if (plan.pinless) {
+        const pointed = plan.tipA > plan.boreRadiusA + 1e-6;
+        parts.push({ kind: "tube", ...lying(center, radius * 2, knuckleLength), bevel: radius - plan.boreRadiusA, ...(pointed ? { knuckle: index } : {}) });
+        if (pointed) parts.push(point(center, plan.boreRadiusA, plan.tipA, index));
+      } else parts.push({ kind: "cylinder", ...lying(center, radius * 2, knuckleLength) });
       parts.push({ kind: "box", x: center, z: -e / 2, elevation: 0, width: knuckleLength, depth: e, height: leaf });
       // The cone hinge's cones point into the neighbours, their bases a little inside this knuckle.
       if (coned && index > 0) parts.push(cone(segment.x0 + CONE_OVERCUT, plan.coneRadius + CONE_OVERCUT, segment.x0 - plan.coneRadius));
@@ -751,14 +989,28 @@ export function hingeLocalParts(shape: HingeShapeFields): HingeLocalPart[] {
       parts.push(under);
       folding.add(under);
     } else {
-      parts.push({ kind: "tube", ...lying(center, radius * 2, knuckleLength), bevel: radius - boreRadius });
+      // The snap hinge's clip is cut open on its own, as the pin lies in it and would be cut with it; so is a teardrop bore.
+      const pointed = plan.tipB > boreRadius + 1e-6;
+      const own = plan.style === "snap" || pointed ? { knuckle: index } : {};
+      parts.push({ kind: "tube", ...lying(center, radius * 2, knuckleLength), bevel: radius - boreRadius, ...own });
+      if (pointed) parts.push(point(center, boreRadius, plan.tipB, index));
       // Raised, the strip under the knuckle starts in the tube's wall where the bore ends at the leaf's height nearest the
       // axis, so the pin stays free and the leaf still reaches the knuckle.
       const near = Math.max(0, lift - radius, radius - lift - leaf);
       const from = lift > 0 ? Math.sqrt(Math.max(0, boreRadius * boreRadius - near * near)) : 0;
-      const under: HingeLocalPart = { kind: "box", x: center, z: (from + eB) / 2, elevation: lift, width: knuckleLength, depth: eB - from, height: leaf };
+      const under: HingeLocalPart = { kind: "box", x: center, z: (from + eB) / 2, elevation: lift, width: knuckleLength, depth: eB - from, height: leaf, ...own };
       parts.push(under);
       folding.add(under);
+      if (plan.style === "snap") {
+        // The opening: a slot from inside the bore up through the top, and for the lead-in a square turned 45 degrees on
+        // each of its edges, its corner where the chamfer meets the slot. All a little longer than the knuckle and turning with B.
+        const long = knuckleLength + 2 * SNAP_OVERCUT;
+        const cutters: HingeLocalPart[] = [{ kind: "box", x: center, z: 0, elevation: radius, width: long, depth: 2 * plan.snapHalf, height: radius + SNAP_OVERCUT, hole: true, knuckle: index }];
+        const side = plan.snapLeadIn * Math.SQRT2;
+        if (side > 0) cutters.push(...[-1, 1].map((end): HingeLocalPart => ({ kind: "box", x: center, z: end * plan.snapHalf, elevation: 2 * radius - side / 2, width: long, depth: side, height: side, rotationX: 45, hole: true, knuckle: index })));
+        parts.push(...cutters);
+        cutters.forEach((part) => folding.add(part));
+      }
     }
   });
   const bScrews = screwParts(1);
@@ -772,7 +1024,8 @@ export function hingeLocalParts(shape: HingeShapeFields): HingeLocalPart[] {
       const dz = part.z ?? 0;
       part.elevation = radius + dy * Math.cos(turn) + dz * Math.sin(turn) - part.height / 2;
       part.z = -dy * Math.sin(turn) + dz * Math.cos(turn);
-      part.rotationX = -plan.angle;
+      // On top of its own turn: the snap clip's lead-in stands at 45 degrees.
+      part.rotationX = (part.rotationX ?? 0) - plan.angle;
     });
   }
   return parts;

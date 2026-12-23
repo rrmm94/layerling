@@ -1,0 +1,269 @@
+import * as THREE from "three";
+import { plateCenterX, plateCenterZ, plateIndexAt, shapeMovedBy, type PlateWorkspace } from "@/lib/buildPlates";
+import { boundsForShapes, localGroupBounds } from "@/lib/editorMeshCore";
+import { restoreGroupedChildren } from "@/lib/editorBooleans";
+import { normalizeGridfinityType } from "@/lib/gridfinityGeometry";
+import { composedShapeRotation, quaternionForShape } from "@/lib/geometryRotation";
+import { shapeBedFootprint } from "@/lib/printBed";
+import { groupedContentScale } from "@/lib/groupScale";
+import { canChangeSurfaceTexture, shapeUnderSurfaceTexture } from "@/lib/surfaceTextureShape";
+import { carryShapePivot } from "@/lib/rotationPivot";
+import { carryPreservedShapeMetadata } from "@/lib/shapeMetadataCarry";
+import { resizedShapeSize, shapeDepth, shapeWidth, shellRebuildEntry } from "@/lib/workplaneShapes";
+import type { WorkplaneShape } from "@/types/layerling";
+
+/**
+ * A box that Make lid grouped with the lid's parts - a hinge's knuckles, latches' cheeks, magnets' pockets and posts -
+ * and what Hollow, the Lid tool and a resize need of it: the hollowed box inside the group, as it stands in the design.
+ */
+
+/** The part of a lid's group that is the box: the solid that can be hollowed again from its settings. */
+const isHollowedBox = (child: WorkplaneShape) => !child.hole && shellRebuildEntry(child) !== null;
+
+/**
+ * The part of a lid's group that is the box the lid was made for, as the Lid tool sees it: a hollowed box, or a
+ * Gridfinity bin or tray, which is open at the top as it is made and is not hollowed (issue #2252). Hollow and a resize
+ * keep to hollowed boxes: a Gridfinity bin is made again from its own settings, not from a hollowing.
+ */
+export const isLidBox = (child: WorkplaneShape) => isHollowedBox(child) || (!child.hole && child.kind === "gridfinity" && normalizeGridfinityType(child.gridfinityType) !== "baseplate");
+
+/**
+ * The hollowed box inside a body that Make lid grouped with the lid's parts, as it stands in the design and under the
+ * group's id and name: Hollow works on it, and the lid's parts are made again with the lid afterwards. Null for anything
+ * else, and for a box that cannot be hollowed again from its settings.
+ */
+export function lidGroupBody(group: WorkplaneShape, isBox: (child: WorkplaneShape) => boolean = isHollowedBox): WorkplaneShape | null {
+  if (!group.groupedShapes?.length || group.hole) return null;
+  const at = group.groupedShapes.findIndex(isBox);
+  const inner = at < 0 ? undefined : restoreGroupedChildren(group)[at];
+  // The group's own pins, folder, look, formulas and shape lock stay on the box (Discussion #2464).
+  return inner ? carryShapePivot(group, carryPreservedShapeMetadata(group, {
+    ...inner,
+    id: group.id,
+    name: group.name,
+    pinnedSizes: group.pinnedSizes,
+    pinnedSelections: group.pinnedSelections,
+    listFolder: group.listFolder,
+    ...(group.finish !== undefined ? { finish: group.finish } : {}),
+    ...(group.transparent !== undefined ? { transparent: group.transparent } : {}),
+    ...(group.formulas ? { formulas: group.formulas } : {}),
+    ...(group.shapeLocked ? { shapeLocked: group.shapeLocked } : {}),
+  })) : null;
+}
+
+type Standing = Pick<WorkplaneShape, "rotation" | "rotationX" | "rotationZ" | "mirrorX" | "mirrorY" | "mirrorZ">;
+
+/**
+ * Which of a body's ends is up, as the body itself sees it: the direction that points up in the design, in the body's
+ * own frame - before its turns and its mirroring. A body turned about the vertical keeps its answer; one turned over or
+ * mirrored top to bottom gets the opposite one. Make lid remembers it on the lid (`lidFor.up`), so the Lid tool knows
+ * later which end the lid was made for (Discussion #2052).
+ */
+export function lidBodyUp(body: Standing): [number, number, number] {
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternionForShape(body).invert());
+  const clean = (value: number, mirrored: boolean | undefined) => (Math.round(value * 1e4) / 1e4) * (mirrored ? -1 : 1) + 0;
+  return [clean(up.x, body.mirrorX), clean(up.y, body.mirrorY), clean(up.z, body.mirrorZ)];
+}
+
+/**
+ * Whether a lid sits on the end of `body` that is up now: the end it was made for. A lid from before the end was
+ * remembered is taken to sit there, as it was until then.
+ */
+export function lidSitsOnTop(lid: Pick<WorkplaneShape, "lidFor">, body: Standing): boolean {
+  const made = lid.lidFor?.up;
+  if (!made) return true;
+  const now = lidBodyUp(body);
+  return made[0] * now[0] + made[1] * now[1] + made[2] * now[2] > 0.999;
+}
+
+/** The lids made for `body`, as it stands in the design under its id. */
+function lidsOf(shapes: readonly WorkplaneShape[], body: WorkplaneShape): WorkplaneShape[] {
+  return shapes.filter((shape) => shape.lidFor?.body === body.id && shape.id !== body.id);
+}
+
+/** The lid of `body` that sits on the end that is up now: the one the Lid tool changes. Undefined where that end has none. */
+export function lidOnTop(shapes: readonly WorkplaneShape[], body: WorkplaneShape): WorkplaneShape | undefined {
+  return lidsOf(shapes, body).find((lid) => lidSitsOnTop(lid, body));
+}
+
+/**
+ * What the Lid tool changes on `body` instead of making another lid: the lid on the end that is up, and the body to make
+ * it again for - the body itself, or the box inside it where a lid's parts were grouped with it. That box is taken out of
+ * its group and gets all its lids made again, which goes only where none of them sits on the other end. Null where the
+ * tool makes a new lid: no lid on this end, or a group that cannot be taken apart so.
+ */
+export function lidToChange(shapes: readonly WorkplaneShape[], body: WorkplaneShape, isBox: (child: WorkplaneShape) => boolean = isLidBox): { lid: WorkplaneShape; bare: WorkplaneShape } | null {
+  const lid = body.hole ? undefined : lidOnTop(shapes, body);
+  const bare = lid ? (body.groupedShapes?.length ? (lidsAllOnTop(shapes, body) ? lidGroupBody(body, isBox) : null) : body) : null;
+  return lid && bare ? { lid, bare } : null;
+}
+
+/**
+ * The body a lid is made for or changed on: a textured body whose texture can be changed is taken as the body under the
+ * texture, under its own id (Discussion #2281), so its lid is found and its hinge's knuckles are not taken for a wall.
+ */
+export function lidBodyUnderTexture(body: WorkplaneShape): WorkplaneShape {
+  const under = body.surfaceTexture && canChangeSurfaceTexture(body) ? shapeUnderSurfaceTexture(body) : null;
+  return under ? { ...under, id: body.id } : body;
+}
+
+/** Whether `body` has a lid on an end that is not up now, and none on the end that is: the Lid tool makes a second lid, for this end. */
+export function lidOnOtherEndOnly(shapes: readonly WorkplaneShape[], body: WorkplaneShape): boolean {
+  return lidsOf(shapes, body).length > 0 && !lidOnTop(shapes, body);
+}
+
+/**
+ * Whether `body` has lids and each of them sits on the end that is up now: only then do they follow the body as it is
+ * hollowed again or resized. A lid on the other end was made for the body turned over, and would come out for the wrong
+ * end if it were made again for the body as it stands.
+ */
+export function lidsAllOnTop(shapes: readonly WorkplaneShape[], body: WorkplaneShape): boolean {
+  const lids = lidsOf(shapes, body);
+  return lids.length > 0 && lids.every((lid) => lidSitsOnTop(lid, body));
+}
+
+/** Whether a group has been resized since it was made: its parts are stretched to fit, by more than a hundredth of a millimetre. */
+export function lidGroupStretched(group: WorkplaneShape): boolean {
+  const children = group.groupedShapes ?? [];
+  if (!children.length) return false;
+  const [sx, sy, sz] = groupedContentScale(group, localGroupBounds(children));
+  return Math.abs(sx - 1) * shapeWidth(group) > 0.01 || Math.abs(sy - 1) * group.height > 0.01 || Math.abs(sz - 1) * shapeDepth(group) > 0.01;
+}
+
+/** A box smaller than this along any side, in mm, is none to hollow. */
+const MIN_BOX = 2;
+
+/**
+ * The box inside a lid's group that was resized, at the size the group now asks of it (under the group's id and name):
+ * what stood out of the box on each side - the hinge's knuckles behind it, a latch's cheeks in front - stands out as far
+ * as before, and the box takes the rest, where stretching the group stretched the knuckles and the walls with it. So a
+ * group made 30 mm wider gets a box 30 mm wider. A box that stands turned inside its group is given the group's stretch
+ * as it is. Null where there is no box in the group, or none would be left.
+ */
+export function lidGroupBodyResized(group: WorkplaneShape, isBox: (child: WorkplaneShape) => boolean = isHollowedBox): WorkplaneShape | null {
+  const children = group.groupedShapes ?? [];
+  const at = children.findIndex(isBox);
+  if (at < 0 || group.hole) return null;
+  const child = children[at];
+  const named = (shape: WorkplaneShape): WorkplaneShape => carryShapePivot(group, carryPreservedShapeMetadata(group, {
+    ...shape,
+    id: group.id,
+    name: group.name,
+    size: resizedShapeSize(shapeWidth(shape), shapeDepth(shape)),
+    pinnedSizes: group.pinnedSizes,
+    pinnedSelections: group.pinnedSelections,
+    listFolder: group.listFolder,
+    ...(group.finish !== undefined ? { finish: group.finish } : {}),
+    ...(group.transparent !== undefined ? { transparent: group.transparent } : {}),
+    ...(group.formulas ? { formulas: group.formulas } : {}),
+    ...(group.shapeLocked ? { shapeLocked: group.shapeLocked } : {}),
+  }));
+  const [sx, sy, sz] = groupedContentScale(group, localGroupBounds(children));
+  const turned = Math.abs(child.rotation ?? 0) > 1e-6 || Math.abs(child.rotationX ?? 0) > 1e-6 || Math.abs(child.rotationZ ?? 0) > 1e-6;
+  if (turned || group.mirrorX || group.mirrorY || group.mirrorZ) return named(restoreGroupedChildren(group)[at]);
+  // The group as it was made, standing square where it stands now: the box in it, and how far the group reaches past it.
+  const width = shapeWidth(group);
+  const depth = shapeDepth(group);
+  const made: WorkplaneShape = { ...group, rotation: 0, rotationX: 0, rotationZ: 0, width: width / sx, depth: depth / sz, height: group.height / sy, size: resizedShapeSize(width / sx, depth / sz) };
+  const box = boundsForShapes([restoreGroupedChildren(made)[at]]);
+  const foot = group.elevation ?? 0;
+  const past = {
+    left: box.minX - (group.x - width / sx / 2), right: group.x + width / sx / 2 - box.maxX,
+    back: box.minZ - (group.z - depth / sz / 2), front: group.z + depth / sz / 2 - box.maxZ,
+    below: box.minY - foot, above: foot + group.height / sy - box.maxY,
+  };
+  const size = { width: width - past.left - past.right, depth: depth - past.back - past.front, height: group.height - past.below - past.above };
+  if (size.width < MIN_BOX || size.depth < MIN_BOX || size.height < MIN_BOX) return null;
+  const placements = children.map((part, index) => index === at
+    ? {
+      center: [-width / 2 + past.left + size.width / 2, past.below + size.height / 2, -depth / 2 + past.back + size.depth / 2] as [number, number, number],
+      stretch: [size.width / shapeWidth(part), size.height / part.height, size.depth / shapeDepth(part)] as [number, number, number],
+    }
+    : { center: [part.x * sx, ((part.elevation ?? 0) + part.height / 2) * sy, part.z * sz] as [number, number, number], stretch: [sx, sy, sz] as [number, number, number] });
+  return named(restoreGroupedChildren(group, placements)[at]);
+}
+
+/**
+ * Where a lid made again lies: where the old one lay (`old`: moved beside the printer's other parts, or set on the box),
+ * or, after a resize (`clear`), beside the box again (`fresh`, where Make lid lays it) when the old place is on the plate
+ * and the box now stands there - a lid lying flat at the box's foot whose outline meets the box's from above.
+ */
+export function lidPlaceAgain(
+  old: Pick<WorkplaneShape, "x" | "z" | "elevation" | "rotationX" | "rotationZ">,
+  fresh: Pick<WorkplaneShape, "x" | "z" | "elevation"> & { width: number; depth: number },
+  box: { minX: number; maxX: number; minZ: number; maxZ: number } | null,
+  clear: boolean,
+): { x: number; z: number; elevation: number | undefined } {
+  const there = { x: old.x, z: old.z, elevation: old.elevation };
+  if (!clear || !box) return there;
+  const lying = Math.abs((old.elevation ?? 0) - (fresh.elevation ?? 0)) < 0.01 && !(old.rotationX ?? 0) && !(old.rotationZ ?? 0);
+  const meets = old.x - fresh.width / 2 < box.maxX && old.x + fresh.width / 2 > box.minX && old.z - fresh.depth / 2 < box.maxZ && old.z + fresh.depth / 2 > box.minZ;
+  return lying && meets ? { x: fresh.x, z: fresh.z, elevation: fresh.elevation } : there;
+}
+
+/**
+ * Whether Make lid turns a hinged lid half round as it lays it beside the box (Discussion #2308). The lid is turned
+ * over about the left-right axis to lie on its plate, which puts a hinge at the back of the box at the front of the lid.
+ * Turned half round on the plate as well, its hinge lies on the same side as the box's, the two in line; a hinge on
+ * the left or the right already does. A stacking top prints upright, not turned over, so its hinge is already on the
+ * box's side and it is not turned (PR #2340).
+ */
+export function lidTurnsWithHinge(hinge: boolean, side: string, stackTop = false): boolean {
+  return hinge && !stackTop && (side === "back" || side === "front");
+}
+
+/**
+ * Whether a latch's loose parts are printed on the box rather than beside the lid (PR #2340): bolts stay in their
+ * tubes, turn latches' bars on their pins, draw latches' levers and hook clasps' hooks on the box. They stay where they are when the lid
+ * is turned with its hinge. Clips and sliders lie beside the lid and turn with it.
+ */
+export function lidLatchOnBox(style: string | undefined): boolean {
+  return style === "bolt" || style === "turn" || style === "draw" || style === "hook";
+}
+
+/**
+ * The lid and its loose parts turned half round about the lid's centre with its hinge (`lidTurnsWithHinge`), as Make
+ * lid lays them out and its grey preview shows them; the parts for which `onBox` is true are printed on the box and
+ * stay where they are (PR #2340).
+ */
+export function lidTurnedWithHinge(lid: WorkplaneShape, loose: readonly WorkplaneShape[], onBox: (part: WorkplaneShape) => boolean): { lid: WorkplaneShape; loose: WorkplaneShape[] } {
+  const [turned, ...parts] = lidPartsTurned([lid, ...loose], { x: lid.x, z: lid.z }, 180);
+  return { lid: turned, loose: loose.map((part, index) => (onBox(part) ? part : parts[index])) };
+}
+
+/**
+ * `parts` turned about the vertical through `centre` by `degrees`, as one piece: each moves round the centre and turns
+ * by as much, so a lid and the parts printed on it or beside it keep their places to one another.
+ */
+export function lidPartsTurned(parts: readonly WorkplaneShape[], centre: { x: number; z: number }, degrees: number): WorkplaneShape[] {
+  if (Math.abs(degrees % 360) < 1e-9) return [...parts];
+  const turn = quaternionForShape({ rotation: degrees });
+  const clean = (value: number) => (Math.abs(value) < 1e-9 ? 0 : Math.round(value * 1e6) / 1e6);
+  return parts.map((part) => {
+    const offset = new THREE.Vector3(part.x - centre.x, 0, part.z - centre.z).applyQuaternion(turn);
+    return { ...part, ...composedShapeRotation({ rotation: degrees }, part), x: clean(centre.x + offset.x), z: clean(centre.z + offset.z) };
+  });
+}
+
+/**
+ * How far Make lid moves the box, its lid and their loose parts so that together they stand in the middle of the plate
+ * the box stands on (Discussion #2308): the lid lies beside the box, and a box near the plate's edge would push it past
+ * the plate. Seen from above, as the plate check sees them. Zero for nothing to move.
+ */
+export function lidSetToPlateMiddle(workspace: PlateWorkspace, box: readonly WorkplaneShape[], all: readonly WorkplaneShape[]): { dx: number; dz: number } {
+  if (!box.length || !all.length) return { dx: 0, dz: 0 };
+  const reach = (shapes: readonly WorkplaneShape[]) => shapes.map(shapeBedFootprint).reduce((sum, foot) => ({
+    minX: Math.min(sum.minX, foot.minX), maxX: Math.max(sum.maxX, foot.maxX), minZ: Math.min(sum.minZ, foot.minZ), maxZ: Math.max(sum.maxZ, foot.maxZ),
+  }), { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity });
+  const under = reach(box);
+  const plate = plateIndexAt(workspace, (under.minX + under.maxX) / 2, (under.minZ + under.maxZ) / 2);
+  const set = reach(all);
+  const round = (value: number) => (Math.abs(value) < 1e-6 ? 0 : Math.round(value * 1000) / 1000);
+  return { dx: round(plateCenterX(workspace, plate) - (set.minX + set.maxX) / 2), dz: round(plateCenterZ(workspace, plate) - (set.minZ + set.maxZ) / 2) };
+}
+
+/** `shapes` with those in `ids` moved by `by`; the parts of a group sit relative to it and move along. */
+export function lidSetMoved(shapes: readonly WorkplaneShape[], ids: ReadonlySet<string>, by: { dx: number; dz: number }): WorkplaneShape[] {
+  if (!by.dx && !by.dz) return [...shapes];
+  return shapes.map((shape) => (ids.has(shape.id) ? shapeMovedBy(shape, by.dx, by.dz) : shape));
+}

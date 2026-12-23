@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { groupedShape, restoreGroupedChildren } from "@/lib/editorBooleans";
 import { editorHistoryEntry } from "@/lib/editorHistory";
 import { describeHistoryStep, historyStepsAround } from "@/lib/historyStepDescription";
@@ -180,5 +180,73 @@ describe("history step measures (#1023)", () => {
     expect(historyStepTextIn("en", { key: "historyStep.resizedOne", values: { name: "Box" }, detail: { kind: "size", mm: [30, 20, 12.5] } })).toBe("Resized Box (30 × 20 × 12.5 mm)");
     expect(historyStepTextIn("en", { key: "historyStep.rotatedOne", values: { name: "Box" }, detail: { kind: "angle", degrees: -45 } })).toBe("Rotated Box (-45°)");
     expect(historyStepTextIn("en", { key: "historyStep.colorOne", values: { name: "Box" } })).toBe("Changed the colour of Box");
+  });
+
+  // Discussion #1637: the fields used to be compared as JSON text, which took seconds for a group with
+  // its parts' CAD data. The comparison by structure must tell the same changes apart.
+  it("reads a step of a group carrying large data by what changed, not by the data it carries", () => {
+    const part = (id: string, brep: string) => box({ id, cadBrep: brep });
+    const parts = [part("a", "B".repeat(200_000)), part("b", "C".repeat(200_000))];
+    const group = (name: string, x: number, brep: string) => box({ id: "grp", name, kind: "group", x, groupedShapes: parts.map((p) => ({ ...p, cadBrep: p.id === "a" ? brep : p.cadBrep })) } as Partial<WorkplaneShape>);
+    const same = "B".repeat(200_000);
+    expect(step([group("Group", 0, same)], [group("Lid", 0, same)])).toEqual({ key: "historyStep.renamedOne", values: { name: "Group", newName: "Lid" } });
+    expect(step([group("Group", 0, same)], [group("Group", 5, same)])?.key).toBe("historyStep.movedOne");
+    expect(step([group("Group", 0, same)], [group("Group", 0, `${same}x`)])?.key).toBe("historyStep.editedOne");
+  });
+
+  it("treats a missing key and one set to undefined alike, and the order of keys as no change", () => {
+    expect(describeHistoryStep(entry([box({ formulas: undefined } as Partial<WorkplaneShape>)]), entry([box()])).key).toBe("historyStep.changed");
+    const ordered = { a: 1, b: [1, 2] };
+    const reversed = { b: [1, 2], a: 1 };
+    expect(step([box({ paint: ordered } as unknown as Partial<WorkplaneShape>)], [box({ paint: reversed } as unknown as Partial<WorkplaneShape>)])).toEqual({ key: "historyStep.changed" });
+  });
+
+  it("reads the same step only once", () => {
+    const before = entry([box()]);
+    const after = entry([box({ name: "Lid" })]);
+    expect(describeHistoryStep(before, after)).toBe(describeHistoryStep(before, after));
+  });
+});
+
+// A duplicated mesh of a million triangles was written out as JSON text, twice, to see that the copy is one: past
+// what the browser holds as one string, and the History view fell over (29.11.2026).
+describe("a copy of a large mesh is known without writing the mesh out", () => {
+  const positions = Array.from({ length: 90_000 }, (_unused, index) => (index * 7919) % 1000 / 10);
+  const mesh = (overrides: Partial<WorkplaneShape> = {}) => box({
+    id: "mesh-1", name: "Part", kind: "mesh",
+    importedMesh: { positions, baseWidth: 20, baseDepth: 20, baseHeight: 20, triangleCount: 10_000, sourceFormat: "stl" },
+    ...overrides,
+  });
+
+  it("tells a duplicate and a pattern of it, with no text of the mesh made", () => {
+    const source = mesh();
+    const before = entry([source]);
+    const one = entry([source, mesh({ id: "mesh-2", x: 40 })]);
+    const many = entry([source, mesh({ id: "mesh-2", x: 40 }), mesh({ id: "mesh-3", x: 80 }), mesh({ id: "mesh-4", x: 120 })]);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      expect(describeHistoryStep(before, one)).toEqual({ key: "historyStep.duplicatedOne", values: { name: "Part" } });
+      expect(describeHistoryStep(before, many)).toEqual({ key: "historyStep.copiesOf", values: { count: 3, name: "Part" } });
+      const longest = Math.max(0, ...stringify.mock.results.map((result) => (typeof result.value === "string" ? result.value.length : 0)));
+      expect(longest).toBeLessThan(10_000);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it("still tells a copy whose mesh is an equal one of its own, and an added body whose mesh differs", () => {
+    const source = mesh();
+    const equal = mesh({ id: "mesh-2", x: 40, importedMesh: { ...source.importedMesh!, positions: [...positions] } });
+    expect(step([source], [source, equal])).toEqual({ key: "historyStep.duplicatedOne", values: { name: "Part" } });
+    const other = mesh({ id: "mesh-2", x: 40, importedMesh: { ...source.importedMesh!, positions: positions.map((value, index) => (index === 4711 ? value + 1 : value)) } });
+    expect(step([source], [source, other])).toEqual({ key: "historyStep.addedOne", values: { name: "Part" } });
+  });
+
+  it("tells a copy of a group by its parts, whatever ids the copy gave them", () => {
+    const group = box({ id: "group-1", name: "Group", groupedShapes: [box({ id: "a" }), mesh({ id: "b", x: 5 })] });
+    const copy = { ...group, id: "group-2", x: 60, groupedShapes: [box({ id: "a-copy" }), mesh({ id: "b-copy", x: 5 })] };
+    expect(step([group], [group, copy])).toEqual({ key: "historyStep.duplicatedOne", values: { name: "Group" } });
+    const changed = { ...copy, groupedShapes: [box({ id: "a-copy", width: 21 }), mesh({ id: "b-copy", x: 5 })] };
+    expect(step([group], [group, changed])).toEqual({ key: "historyStep.addedOne", values: { name: "Group" } });
   });
 });

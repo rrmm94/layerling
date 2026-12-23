@@ -16,6 +16,14 @@ export const MIN_SPRING_QUALITY = 12;
 export const MAX_SPRING_QUALITY = 96;
 
 /**
+ * Eine Feder mit vielen Windungen und hoher Qualitaet baut ohne Deckel
+ * Hunderttausende Dreiecke (60 Windungen x 96 Stationen x 24 Ringpunkte = 276.528).
+ * Bevor die Punktzahl entgleist, wird die Zahl der Stationen je Windung gesenkt;
+ * die Windungszahl selbst bleibt unberuehrt.
+ */
+export const MAX_SPRING_VERTICES = 55_000;
+
+/**
  * Damit sich die Windungen nicht durchdringen, bleibt zwischen ihnen ein
  * schmaler Spalt. Beruehrende Flaechen waeren kein Koerper mehr, den ein
  * Schneidewerkzeug oder ein Slicer sauber lesen kann.
@@ -38,6 +46,7 @@ export type SpringShapeFields = {
   springForm?: SpringForm;
   springPattern?: FlatSpringPattern;
   springEnds?: FlatSpringEnds;
+  springInner?: number;
 };
 
 export type SpringSettings = {
@@ -51,10 +60,24 @@ export function normalizeSpringHand(value?: string): ThreadHand {
   return value === "left" ? "left" : DEFAULT_SPRING_HAND;
 }
 
-/** Die Drahtstaerke passt in den Durchmesser und laesst noch eine Mitte frei. */
+/**
+ * In einer sehr kleinen Feder ist der Draht hoechstens dieser Anteil des kleineren Masses: knapp unter der Haelfte,
+ * damit in der Mitte ein Loch bleibt und eine Windung mit Spalt (`MIN_PITCH_FACTOR`) in die Hoehe passt.
+ */
+const SMALL_SPRING_WIRE_SHARE = 0.48;
+
+/**
+ * Die Drahtstaerke passt in den Durchmesser und laesst noch eine Mitte frei. Unter 0,625 mm ist auch der duennste
+ * Draht (`MIN_SPRING_WIRE`) zu dick: er fuellte die Mitte (bis 0,6 mm Durchmesser war der Halbmesser der Wendel nicht
+ * groesser als der des Drahts, den exakten Koerper gab es dann nicht) und war hoeher als eine flache Feder selbst.
+ * Dort gilt deshalb der Anteil am kleineren Mass, und die untere Grenze geht mit hinunter.
+ */
 export function springWireLimits(diameter: number, height: number) {
-  const across = Math.max(0.2, Math.min(diameter, height));
-  return { min: MIN_SPRING_WIRE, max: Math.max(MIN_SPRING_WIRE, across * 0.4) };
+  const safeD = Number.isFinite(diameter) ? diameter : 0.2;
+  const safeH = Number.isFinite(height) ? height : 0.2;
+  const across = Math.max(0.2, Math.min(safeD, safeH));
+  const max = Math.max(Math.min(MIN_SPRING_WIRE, across * SMALL_SPRING_WIRE_SHARE), across * 0.4);
+  return { min: Math.min(MIN_SPRING_WIRE, max), max };
 }
 
 export function normalizeSpringWire(value: number | undefined, diameter: number, height: number) {
@@ -133,9 +156,9 @@ function triangle(builder: Builder, a: number, b: number, c: number) {
  * und danach auf `scaleX`/`scaleZ` gezogen.
  */
 export function springBuildPlan(options: SpringGeometryOptions) {
-  const width = Math.max(0.2, options.width);
-  const depth = Math.max(0.2, options.depth);
-  const height = Math.max(0.2, options.height);
+  const width = Math.max(0.2, finite(options.width, 0.2));
+  const depth = Math.max(0.2, finite(options.depth, width));
+  const height = Math.max(0.2, finite(options.height, 0.2));
   const diameter = Math.max(width, depth);
   const settings = springSettings(options, diameter, height);
   const wireRadius = settings.wire / 2;
@@ -173,8 +196,11 @@ export function springBuildPlan(options: SpringGeometryOptions) {
 export function createSpringGeometry(options: SpringGeometryOptions) {
   if (options.springForm === "flat") return createFlatSpringGeometry(options);
   const { settings, wireRadius, coilRadius, twist, span, bottom, zSign, scaleX, scaleZ } = springBuildPlan(options);
-  const stations = Math.max(8, Math.round(settings.quality)) * settings.turns;
   const ringSegments = springRingSegments(settings.quality);
+  const requestedPerTurn = Math.max(8, Math.round(settings.quality));
+  const affordablePerTurn = Math.floor(MAX_SPRING_VERTICES / Math.max(1, settings.turns * ringSegments) / 4) * 4;
+  const stationsPerTurn = clamp(Math.min(requestedPerTurn, affordablePerTurn), MIN_SPRING_QUALITY, MAX_SPRING_QUALITY);
+  const stations = stationsPerTurn * settings.turns;
 
   const builder: Builder = { positions: [], indices: [] };
   const rings: number[][] = [];

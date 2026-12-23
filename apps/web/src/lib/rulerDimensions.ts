@@ -1,5 +1,31 @@
 import * as THREE from "three";
 import { quaternionForShape } from "@/lib/geometryRotation";
+import {
+  CORNER_RULER_AXES,
+  CORNER_RULER_MAX_ARM,
+  CORNER_RULER_MIN_ARM,
+  fromVector,
+  keptCornerRulerArms,
+  cornerRulerArmsShown,
+  type CornerRulerAxis,
+  type CornerRulerFrame,
+  type CornerRulerVector,
+} from "@/lib/cornerRulerFrame";
+
+const toVector = (value: CornerRulerVector) => new THREE.Vector3(value.x, value.y, value.z);
+
+export {
+  CORNER_RULER_DEFAULT_ARM_ELEVATION,
+  CORNER_RULER_MAX_ARM,
+  CORNER_RULER_MIN_ARM,
+  cornerRulerArmsShown,
+  cornerRulerFrameForWorkplane,
+  cornerRulerPlateArms,
+  keptCornerRulerArms,
+  rotateCornerRulerFrame,
+  type CornerRulerAxis,
+  type CornerRulerFrame,
+} from "@/lib/cornerRulerFrame";
 
 /** Lage und Masse des Lineal-Koerpers, so wie sie auf der Arbeitsebene stehen. */
 export type RulerPose = {
@@ -207,35 +233,118 @@ export function cornerRulerDimensionMatchesFromCorner(
 const CORNER_RULER_SIDE_TOLERANCE = 0.01;
 
 /**
- * Teilstriche fuer einen Arm des Winkellineal-Werkzeugs, einer je Millimeter -
- * dieselbe Dichte wie die verworfene Tick-Textur (`createRulerTickTexture`),
- * nur als reine Zahlenliste statt als Zeichnung, damit die Bildschirm-Anzeige
- * jeden Strich einzeln ueber `projectToScreen` platzieren kann.
+ * Teilstriche fuer einen Arm des Winkellineal-Werkzeugs, als reine Zahlenliste,
+ * damit die Bildschirm-Anzeige jeden Strich einzeln ueber `projectToScreen`
+ * platzieren kann. Metrisch einer je Millimeter mit Zahl alle 10 mm; mit Zoll
+ * (oder Fuss) eingestellt einer je 1/16" mit Zahl an jedem ganzen Zoll, wie auf
+ * einem echten Winkel (Discussion #1618: vorher immer Millimeter).
+ * `offset` ist immer in Millimetern, `height` der Anteil der Armbreite.
  */
 export type CornerRulerTick = {
   offset: number;
-  isTen: boolean;
-  isFive: boolean;
+  height: number;
+  label?: string;
 };
 
-export function cornerRulerTicks(length: number): CornerRulerTick[] {
+const CORNER_RULER_INCH_STEPS = 16;
+const CORNER_RULER_STUD_MM = 8;
+const CORNER_RULER_STUD_STEPS = 4;
+
+export function cornerRulerTicks(length: number, unitLabel = "mm"): CornerRulerTick[] {
   const ticks: CornerRulerTick[] = [];
+  if (!Number.isFinite(length)) return ticks;
+  if (unitLabel === "in" || unitLabel === "ft") {
+    const step = 25.4 / CORNER_RULER_INCH_STEPS;
+    const last = Math.max(0, Math.floor(length / step + 1e-6));
+    for (let index = 0; index <= last; index += 1) {
+      const height = index % 16 === 0 ? 0.62 : index % 8 === 0 ? 0.48 : index % 4 === 0 ? 0.38 : index % 2 === 0 ? 0.3 : 0.22;
+      const inches = index / CORNER_RULER_INCH_STEPS;
+      ticks.push({ offset: index * step, height, label: index > 0 && index % 16 === 0 ? (unitLabel === "ft" ? `${inches}"` : String(inches)) : undefined });
+    }
+    return ticks;
+  }
+  if (unitLabel === "stud") {
+    const step = CORNER_RULER_STUD_MM / CORNER_RULER_STUD_STEPS;
+    const last = Math.max(0, Math.floor(length / step + 1e-6));
+    for (let index = 0; index <= last; index += 1) {
+      const isWhole = index % CORNER_RULER_STUD_STEPS === 0;
+      const isHalf = index % (CORNER_RULER_STUD_STEPS / 2) === 0;
+      ticks.push({
+        offset: index * step,
+        height: isWhole ? 0.62 : isHalf ? 0.42 : 0.26,
+        label: index > 0 && isWhole ? String(index / CORNER_RULER_STUD_STEPS) : undefined,
+      });
+    }
+    return ticks;
+  }
   const last = Math.max(0, Math.floor(length));
+  if (unitLabel === "cm") {
+    for (let value = 0; value <= last; value += 1) {
+      const isTen = value % 10 === 0;
+      ticks.push({ offset: value, height: isTen ? 0.62 : value % 5 === 0 ? 0.42 : 0.26, label: isTen && value > 0 ? String(value / 10) : undefined });
+    }
+    return ticks;
+  }
+  if (unitLabel === "m") {
+    for (let value = 0; value <= last; value += 1) {
+      const isTen = value % 10 === 0;
+      const height = value % 100 === 0 ? 0.62 : value % 50 === 0 ? 0.48 : isTen ? 0.38 : value % 5 === 0 ? 0.3 : 0.22;
+      ticks.push({
+        offset: value,
+        height,
+        label: isTen && value > 0 ? String(Number((value / 1000).toFixed(3))) : undefined,
+      });
+    }
+    return ticks;
+  }
   for (let value = 0; value <= last; value += 1) {
-    ticks.push({ offset: value, isTen: value % 10 === 0, isFive: value % 5 === 0 });
+    const isTen = value % 10 === 0;
+    ticks.push({ offset: value, height: isTen ? 0.62 : value % 5 === 0 ? 0.42 : 0.26, label: isTen && value > 0 ? String(value) : undefined });
   }
   return ticks;
 }
 
-export type CornerRulerMode = "endpoint" | "midpoint";
+/** Width of one character of a framing square's number on screen (px), and the room around the number. */
+const CORNER_RULER_LABEL_CHAR_PX = 7.5;
+const CORNER_RULER_LABEL_PAD_PX = 10;
+const CORNER_RULER_LABEL_HEIGHT_PX = 16;
+const CORNER_RULER_LABEL_GAP_PX = 4;
+const CORNER_RULER_LABEL_STRIDES = [1, 2, 5, 10, 20, 50, 100];
 
-/** The three numbers a framing square gives a body: along its two arms and in height. */
-export type CornerRulerAxis = "x" | "z" | "elevation";
+/**
+ * The numbers along one arm of the framing square, thinned so they do not run into each
+ * other (Discussion #1704): each number has a small plate behind it, so the grid does not
+ * cross its digits, and zoomed out the plates would cover their neighbours. Kept is every
+ * number, every 2nd, 5th, 10th ... (counted from the corner: 10, 20, 30 mm or 1, 2, 3"),
+ * the first step at which neighbours stand apart by a plate and a gap along the arm.
+ * The labels come in order from the corner outwards, in screen pixels.
+ */
+export function thinCornerRulerLabels<T extends { x: number; y: number; text: string }>(labels: T[]): T[] {
+  if (labels.length < 2) return labels;
+  const longest = labels.reduce((most, label) => Math.max(most, label.text.length), 0);
+  const width = longest * CORNER_RULER_LABEL_CHAR_PX + CORNER_RULER_LABEL_PAD_PX;
+  // The closest two neighbours, and the room a plate needs in their direction.
+  let closest = Infinity;
+  let needed = width + CORNER_RULER_LABEL_GAP_PX;
+  for (let index = 1; index < labels.length; index += 1) {
+    const dx = labels[index].x - labels[index - 1].x;
+    const dy = labels[index].y - labels[index - 1].y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < closest) {
+      closest = distance;
+      needed = distance > 1e-6
+        ? (Math.abs(dx) / distance) * width + (Math.abs(dy) / distance) * CORNER_RULER_LABEL_HEIGHT_PX + CORNER_RULER_LABEL_GAP_PX
+        : width + CORNER_RULER_LABEL_GAP_PX;
+    }
+  }
+  const stride = CORNER_RULER_LABEL_STRIDES.find((step) => closest * step >= needed) ?? CORNER_RULER_LABEL_STRIDES[CORNER_RULER_LABEL_STRIDES.length - 1];
+  return stride === 1 ? labels : labels.filter((_, index) => (index + 1) % stride === 0);
+}
+
+export type CornerRulerMode = "endpoint" | "midpoint";
 
 /** A mode for single axes; what is not named follows the square's overall mode. */
 export type CornerRulerAxisModes = Partial<Record<CornerRulerAxis, CornerRulerMode>>;
-
-const CORNER_RULER_AXES: readonly CornerRulerAxis[] = ["x", "z", "elevation"];
 
 /** What each of the three numbers counts to: the edge of the body or its middle. */
 export function cornerRulerAxisModes(mode: CornerRulerMode | undefined, axisModes?: CornerRulerAxisModes): Record<CornerRulerAxis, CornerRulerMode> {
@@ -262,47 +371,22 @@ export function toggledCornerRulerMode(mode: CornerRulerMode | undefined, axisMo
   return { mode: same && current.x === "endpoint" ? "midpoint" : "endpoint" };
 }
 
-type CornerRulerVector = { x: number; y: number; z: number };
-
 /**
- * The plane a framing square lies in: its two arms and the direction its
- * height counts in. On the plate that is the plate itself, on a face
- * workplane the face (#105).
+ * The mouse pointer over an arm's end: a double arrow along the arm as it runs on the screen, from the corner `from`
+ * to the end `to` (screen pixels, y down). The arm running up and down shows the up-and-down arrows, a slanted one
+ * the slanted arrows (Discussion #1743: every end showed the left-right arrows).
  */
-export type CornerRulerFrame = {
-  xAxis: CornerRulerVector;
-  zAxis: CornerRulerVector;
-  normal: CornerRulerVector;
-};
-
-const toVector = (value: CornerRulerVector) => new THREE.Vector3(value.x, value.y, value.z);
-const fromVector = (value: THREE.Vector3): CornerRulerVector => ({
-  x: Math.abs(value.x) < 1e-12 ? 0 : value.x,
-  y: Math.abs(value.y) < 1e-12 ? 0 : value.y,
-  z: Math.abs(value.z) < 1e-12 ? 0 : value.z,
-});
-
-/** The frame turned by a quarter turn about its normal, as a click on the handle does. */
-export function rotateCornerRulerFrame(frame: CornerRulerFrame): CornerRulerFrame {
-  const normal = toVector(frame.normal).normalize();
-  return {
-    xAxis: fromVector(toVector(frame.xAxis).applyAxisAngle(normal, Math.PI / 2)),
-    zAxis: fromVector(toVector(frame.zAxis).applyAxisAngle(normal, Math.PI / 2)),
-    normal: fromVector(normal),
-  };
+export function cornerRulerArmCursor(from: { x: number; y: number }, to: { x: number; y: number }) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (Math.hypot(dx, dy) < 1e-6) return "ew-resize";
+  // The direction folded onto 0..180 degrees, since both ways of an arm show the same double arrow.
+  const angle = ((Math.atan2(dy, dx) * 180) / Math.PI + 180) % 180;
+  if (angle < 22.5 || angle >= 157.5) return "ew-resize";
+  if (angle < 67.5) return "nwse-resize";
+  if (angle < 112.5) return "ns-resize";
+  return "nesw-resize";
 }
-
-/**
- * The frame a framing square starts with on a workplane: the workplane's own
- * axes, turned a quarter as on the plate, where it has always started at 90 degrees.
- */
-export function cornerRulerFrameForWorkplane(workplane: { xAxis: CornerRulerVector; zAxis: CornerRulerVector; normal: CornerRulerVector }): CornerRulerFrame {
-  return rotateCornerRulerFrame({ xAxis: workplane.xAxis, zAxis: workplane.zAxis, normal: workplane.normal });
-}
-
-/** An arm dragged at its end stays this long at least and this long at most, in whole millimetres (Discussion #1469). */
-export const CORNER_RULER_MIN_ARM = 10;
-export const CORNER_RULER_MAX_ARM = 5000;
 
 /**
  * How long an arm becomes when its end is dragged to `point`: the distance from the corner along that arm, rounded
@@ -316,15 +400,37 @@ export function cornerRulerArmLength(ruler: { corner: CornerRulerVector; frame: 
 }
 
 /**
- * Both arms as long as the build plate: the arm that runs more along the plate's width (x) gets the width, the other
- * its depth, so a square turned a quarter still spans the plate (Discussion #1469).
+ * One arm switched on or off, the others as they were (Discussion #1649). The last arm shown stays on. What is kept
+ * names only the arms that differ from the start, so a square as it always was keeps nothing (undefined).
  */
-export function cornerRulerPlateArms(frame: CornerRulerFrame, width: number, depth: number) {
-  const alongWidth = (axis: CornerRulerVector) => Math.abs(axis.x) >= Math.abs(axis.z);
-  return {
-    armLengthX: Math.round(alongWidth(frame.xAxis) ? width : depth),
-    armLengthZ: Math.round(alongWidth(frame.zAxis) ? width : depth),
-  };
+export function toggledCornerRulerArms(arms: Partial<Record<CornerRulerAxis, boolean>> | undefined, arm: CornerRulerAxis): Partial<Record<CornerRulerAxis, boolean>> | undefined {
+  const shown = cornerRulerArmsShown(arms);
+  const next = { ...shown, [arm]: !shown[arm] };
+  return keptCornerRulerArms(CORNER_RULER_AXES.some((entry) => next[entry]) ? next : shown);
+}
+
+/**
+ * How long the third arm becomes when its end is dragged (Discussion #1649): the arm stands out of the square's
+ * plane, so the pointer's ray is taken, and the point of the arm's line closest to that ray. Whole millimetres,
+ * between CORNER_RULER_MIN_ARM and CORNER_RULER_MAX_ARM. Null when the ray runs almost along the arm, as when looking
+ * straight down onto a square on the plate: then the place along it cannot be told.
+ */
+export function cornerRulerElevationArmLength(
+  ruler: { corner: CornerRulerVector; frame: CornerRulerFrame },
+  ray: { origin: CornerRulerVector; direction: CornerRulerVector },
+): number | null {
+  const arm = toVector(ruler.frame.normal);
+  const along = toVector(ray.direction);
+  if (arm.lengthSq() < 1e-12 || along.lengthSq() < 1e-12) return null;
+  arm.normalize();
+  along.normalize();
+  const offset = toVector(ruler.corner).sub(toVector(ray.origin));
+  const b = arm.dot(along);
+  const denominator = 1 - b * b;
+  // Less than about 3 degrees between the ray and the arm.
+  if (denominator < 0.0025) return null;
+  const t = (b * along.dot(offset) - arm.dot(offset)) / denominator;
+  return Math.min(CORNER_RULER_MAX_ARM, Math.max(CORNER_RULER_MIN_ARM, Math.round(t)));
 }
 
 /**
@@ -459,7 +565,7 @@ const MM_PER_INCH = 25.4;
  */
 export function rulerTicks(length: number, inches = false): RulerTick[] {
   const ticks: RulerTick[] = [];
-  if (!(length > 0)) return ticks;
+  if (!Number.isFinite(length) || !(length > 0)) return ticks;
   if (inches) {
     const last = Math.floor((length / MM_PER_INCH) * 16);
     for (let step = 0; step <= last; step += 1) {

@@ -70,6 +70,12 @@
   border-width: 2px;
 }
 
+/* The rotation pivot sits on this point: the red marker is the one to see and drag. */
+.note-pin.point-pin.under-pivot {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
 .note-pin-anchor.flipped .note-pin.point-pin {
   border-radius: 999px;
 }
@@ -199,6 +205,11 @@
 .note-hint {
   color: var(--muted-strong);
   font: 500 11px/1 var(--font-ui);
+}
+
+/* The line under the text field while writing can run over two lines. */
+.note-card > .note-hint {
+  line-height: 1.35;
 }
 
 /* Solange das Werkzeug an ist, sagt der Zeiger, dass der naechste Klick eine

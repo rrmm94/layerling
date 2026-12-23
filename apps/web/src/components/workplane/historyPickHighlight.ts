@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
-import { RENDER_LAYER_HELPERS, findShapeObject, setObjectRenderLayer, type ThreeState } from "@/components/workplane/ViewportOverlays";
+import { RENDER_LAYER_HELPERS, findShapeObject, setObjectRenderLayer, sharedEdgesGeometryCache, viewScreenSize, type ThreeState } from "@/components/workplane/ViewportOverlays";
+import { fastEdgesGeometry } from "@/lib/fastEdgesGeometry";
 
 /**
  * The marking of the objects picked in the History view. There are no handles
@@ -21,9 +22,35 @@ const PICK_OUTLINE_TRIANGLE_LIMIT = 200_000;
 
 const highlightLayers = new WeakMap<ThreeState, Map<string, THREE.Group>>();
 
+/** The outlines keep their width when the view changes size (Antigravity round 25). */
+export function resizePickHighlights(state: ThreeState, width: number, height: number) {
+  highlightLayers.get(state)?.forEach((layer) => {
+    (layer.userData.materials as THREE.Material[] | undefined)?.forEach((material) => {
+      if (material instanceof LineMaterial) material.resolution.set(width, height);
+    });
+  });
+}
+
 /** Draws the marking for these objects, replacing what was drawn before; no ids clears it. */
 export function syncHistoryPickHighlight(state: ThreeState, ids: readonly string[]) {
   syncPickHighlight(state, ids, "history-pick-highlight");
+}
+
+function pickOutlineEdges(geometry: THREE.BufferGeometry): { edges: THREE.EdgesGeometry; cached: boolean } {
+  if (!geometry.userData.cached) {
+    return { edges: fastEdgesGeometry(geometry, PICK_EDGE_ANGLE), cached: false };
+  }
+  let cache = sharedEdgesGeometryCache.get(geometry);
+  if (!cache) {
+    cache = new Map<number, THREE.EdgesGeometry>();
+    sharedEdgesGeometryCache.set(geometry, cache);
+  }
+  const existing = cache.get(PICK_EDGE_ANGLE);
+  if (existing) return { edges: existing, cached: true };
+  const edges = fastEdgesGeometry(geometry, PICK_EDGE_ANGLE);
+  edges.userData.cached = true;
+  cache.set(PICK_EDGE_ANGLE, edges);
+  return { edges, cached: true };
 }
 
 /**
@@ -33,19 +60,23 @@ export function syncHistoryPickHighlight(state: ThreeState, ids: readonly string
 export function syncPickHighlight(state: ThreeState, ids: readonly string[], name: string) {
   let layers = highlightLayers.get(state);
   if (!layers) {
+    if (ids.length === 0) return;
     layers = new Map();
     highlightLayers.set(state, layers);
   }
   let layer = layers.get(name);
   if (!layer) {
+    if (ids.length === 0) return;
     layer = new THREE.Group();
     layer.name = name;
     state.scene.add(layer);
     layers.set(name, layer);
   }
+  const hadChildren = layer.children.length > 0;
   clearLayer(layer);
 
   if (ids.length > 0) {
+    const clippingPlanes = state.sectionPlane ? [state.sectionPlane] : null;
     const tint = new THREE.MeshBasicMaterial({
       color: PICK_COLOR,
       transparent: true,
@@ -55,9 +86,10 @@ export function syncPickHighlight(state: ThreeState, ids: readonly string[], nam
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
       side: THREE.DoubleSide,
+      clippingPlanes,
     });
     tint.toneMapped = false;
-    const rect = state.renderer.domElement.getBoundingClientRect();
+    const rect = viewScreenSize(state);
     const outline = new LineMaterial({
       color: PICK_COLOR,
       linewidth: PICK_OUTLINE_PX,
@@ -66,6 +98,7 @@ export function syncPickHighlight(state: ThreeState, ids: readonly string[], nam
       opacity: 0.95,
       depthTest: false,
       depthWrite: false,
+      clippingPlanes,
     });
     outline.toneMapped = false;
     outline.resolution.set(Math.max(1, rect.width), Math.max(1, rect.height));
@@ -73,10 +106,10 @@ export function syncPickHighlight(state: ThreeState, ids: readonly string[], nam
 
     for (const id of ids) {
       const object = findShapeObject(state, id);
-      if (!object) continue;
+      if (!object || !object.visible) continue;
       object.updateWorldMatrix(true, true);
-      object.traverse((child) => {
-        if (!(child instanceof THREE.Mesh) || !child.visible) return;
+      object.traverseVisible((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
         const geometry = child.geometry as THREE.BufferGeometry;
         const surface = new THREE.Mesh(geometry, tint);
         surface.matrixAutoUpdate = false;
@@ -86,9 +119,9 @@ export function syncPickHighlight(state: ThreeState, ids: readonly string[], nam
 
         const triangles = (geometry.index ? geometry.index.count : geometry.getAttribute("position")?.count ?? 0) / 3;
         if (triangles > PICK_OUTLINE_TRIANGLE_LIMIT) return;
-        const edges = new THREE.EdgesGeometry(geometry, PICK_EDGE_ANGLE);
+        const { edges, cached } = pickOutlineEdges(geometry);
         const lineGeometry = new LineSegmentsGeometry().setPositions(edges.getAttribute("position").array as Float32Array);
-        edges.dispose();
+        if (!cached) edges.dispose();
         const line = new LineSegments2(lineGeometry, outline);
         line.matrixAutoUpdate = false;
         line.matrix.copy(child.matrixWorld);
@@ -100,7 +133,9 @@ export function syncPickHighlight(state: ThreeState, ids: readonly string[], nam
     }
     setObjectRenderLayer(layer, RENDER_LAYER_HELPERS);
   }
-  state.needsRender = true;
+  if (ids.length > 0 || hadChildren) {
+    state.needsRender = true;
+  }
 }
 
 function clearLayer(layer: THREE.Group) {

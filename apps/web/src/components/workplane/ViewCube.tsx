@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { orbitCameraByDrag, setCameraToViewDirection, setCameraToViewFace, syncViewCube, type CameraRig } from "@/components/workplane/cameraRig";
 import { t } from "@/lib/i18n";
 import { capturePointer } from "@/lib/pointerCapture";
@@ -39,6 +39,30 @@ export function ViewCube({ getRig, cubeRef }: ViewCubeProps) {
   const dragRef = useRef<ViewCubeDrag | null>(null);
   const suppressClickRef = useRef(false);
   const [dragging, setDragging] = useState(false);
+
+  // Release stuck drag state when a press ends outside the cube before capture or when the window loses focus.
+  useEffect(() => {
+    const endWindowDrag = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      dragRef.current = null;
+      if (drag.dragging) setDragging(false);
+    };
+    const clearOnBlur = () => {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      setDragging(false);
+    };
+    const ownWindow = cubeRef.current?.ownerDocument.defaultView ?? window;
+    ownWindow.addEventListener("pointerup", endWindowDrag);
+    ownWindow.addEventListener("pointercancel", endWindowDrag);
+    ownWindow.addEventListener("blur", clearOnBlur);
+    return () => {
+      ownWindow.removeEventListener("pointerup", endWindowDrag);
+      ownWindow.removeEventListener("pointercancel", endWindowDrag);
+      ownWindow.removeEventListener("blur", clearOnBlur);
+    };
+  }, [cubeRef]);
 
   const lookFrom = useCallback((turn: (rig: CameraRig) => void) => {
     const rig = getRig();
@@ -126,6 +150,7 @@ export function ViewCube({ getRig, cubeRef }: ViewCubeProps) {
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       onClickCapture={handleClickCapture}
     >
       <div className="view-cube-inner" ref={cubeRef}>

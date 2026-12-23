@@ -131,6 +131,15 @@ function baseWorkplaneGridPalette(theme: ResolvedAppTheme, configuredColor: stri
       border: { color: "#c8c8c8", opacity: 0.88 },
     };
   }
+  if (theme === "light" && palette === "silver") {
+    // Neutral grey lines on a light grey ground, no warm sepia cast.
+    return {
+      minor: { color: "#b8b8b8", opacity: 0.55 },
+      major: { color: "#8c8c8c", opacity: 0.72 },
+      axis: { color: "#5c5c5c", opacity: 0.88 },
+      border: { color: "#787878", opacity: 0.9 },
+    };
+  }
   if (theme === "dark") {
     return {
       minor: { color: "#6b5a2a", opacity: 0.5 },
@@ -162,6 +171,15 @@ export function workplaneThemePalette(
       sceneBackground: "#1e1e1e",
       surface: { color: "#343434", opacity: 0.9 },
       grid: workplaneGridPalette("dark", configuredGridColor, "graphite", configuredMajorColor),
+    };
+  }
+  if (theme === "light" && palette === "silver") {
+    const background = configuredBackground.toLowerCase() === DEFAULT_WORKPLANE_BACKGROUND ? "#f5f5f5" : configuredBackground;
+    const surface = configuredSurface.toLowerCase() === DEFAULT_WORKPLANE_SURFACE_COLOR ? "#ececec" : configuredSurface;
+    return {
+      sceneBackground: background,
+      surface: { color: surface, opacity: 0.72 },
+      grid: workplaneGridPalette("light", configuredGridColor, "silver", configuredMajorColor),
     };
   }
   return theme === "dark"
@@ -238,6 +256,46 @@ export function workplaneGridBandWidths(step: number) {
   return { minor, major: minor * 2 };
 }
 
+/** How wide the centre cross stays on the screen at least, in CSS pixels, however far out you zoom (Discussion #1666). */
+export const AXIS_MIN_PIXELS = 3;
+
+/**
+ * How many mm one CSS pixel covers at a point `depth` mm in front of the camera: for a perspective camera from its
+ * vertical field of view, for an orthographic one from its frame and zoom. Not finite when it cannot be told.
+ */
+export function mmPerScreenPixel(
+  camera: { perspective: true; fovDegrees: number } | { perspective: false; top: number; bottom: number; zoom: number },
+  depth: number,
+  viewportHeight: number,
+) {
+  if (!(viewportHeight > 0)) return Number.NaN;
+  if (camera.perspective) return (2 * Math.max(0, depth) * Math.tan((camera.fovDegrees * Math.PI) / 360)) / viewportHeight;
+  return (camera.top - camera.bottom) / (camera.zoom || 1) / viewportHeight;
+}
+
+/**
+ * World length in mm that spans `pixels` CSS pixels at `depth` mm in front of the camera, reusing `mmPerScreenPixel`.
+ * Returns `fallbackMm` when the camera or viewport cannot be measured (for instance behind the camera or zero height).
+ */
+export function worldLengthForScreenPixels(
+  camera: { perspective: true; fovDegrees: number; zoom?: number } | { perspective: false; top: number; bottom: number; zoom: number },
+  depth: number,
+  viewportHeight: number,
+  pixels: number,
+  fallbackMm: number,
+) {
+  if (!(pixels > 0) || !Number.isFinite(pixels)) return fallbackMm;
+  const rawPerPixel = mmPerScreenPixel(camera, depth, viewportHeight);
+  const perPixel = camera.perspective ? rawPerPixel / (camera.zoom || 1) : rawPerPixel;
+  if (!Number.isFinite(perPixel) || perPixel <= 0) return fallbackMm;
+  return pixels * perPixel;
+}
+
+/** The centre cross's width in mm: its own band, or wider when that would come out thinner than AXIS_MIN_PIXELS on the screen. */
+export function axisCrossWidth(bandWidth: number, mmPerPixel: number) {
+  return Number.isFinite(mmPerPixel) && mmPerPixel > 0 ? Math.max(bandWidth, AXIS_MIN_PIXELS * mmPerPixel) : bandWidth;
+}
+
 export function workplaneGridLines(span: number, layout: WorkplaneGridLayout) {
   const coordinates = centeredWorkplaneGridCoordinates(span, layout.step);
   return coordinates.map(({ coordinate, index }) => ({
@@ -310,6 +368,14 @@ export function shadowBlurRadius(softness: number) {
 
 /** The colours of the axis arrows, as in Bambu Studio and OrcaSlicer: X red, Y green, Z blue. */
 export const AXIS_ARROW_COLORS = { x: "#e5484d", y: "#3fae5a", z: "#3b82f6" } as const;
+
+/**
+ * A zero line of the sketch's grid in its axis arrow's colour, as on the 3D workplane: the line across the sheet is the
+ * X axis, the one up the sheet the Y axis. None for any other line, nor with "Axis arrows" off: the stylesheet colours it.
+ */
+export function sketchZeroLineStyle(coordinate: number, axis: "x" | "y", showAxes: boolean) {
+  return showAxes && Math.abs(coordinate) < 0.0001 ? { stroke: AXIS_ARROW_COLORS[axis] } : undefined;
+}
 
 /**
  * Where the axis arrows stand and how long they are: at the front left corner of the plate, so

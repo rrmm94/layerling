@@ -3,9 +3,9 @@ title: Raccourcis clavier
 summary: Toutes les clés en un coup d'œil, extraites directement du programme afin que la liste soit toujours exacte.
 ---
 
-Les raccourcis fonctionnent tant que le plan de travail a le focus. Pendant que vous tapez dans un champ, ils restent à l'écart. Sur Mac, [[Cmd]] s'applique partout où [[Ctrl]] est répertorié ici.
+Les raccourcis fonctionnent tant que le plan de travail a le focus. Pendant que vous tapez dans un champ, ils restent à l'écart. Sur Mac, [[Cmd]] s'applique partout où [[Ctrl]] est répertorié ici. Les touches portent les noms du clavier de votre langue. Une lettre est la lettre de votre clavier ; sur un clavier d'une autre écriture (cyrillique, grecque, arabe, hébraïque), c'est la touche à la place de la lettre latine qui compte.
 
-Sous l'éditeur, {{ui:editor.keyboardShortcuts}} dans la zone {{ui:editor.group.help}} ouvre la même liste sous forme de fenêtre. Le bouton d'imprimante de la fenêtre ({{ui:shortcuts.print}}) imprime la liste seule, en noir sur blanc et en gros caractères ; la boîte de dialogue d'impression du navigateur propose aussi de l'enregistrer en PDF.
+Sous l'éditeur, {{ui:editor.keyboardShortcuts}} dans la zone {{ui:editor.group.help}} ouvre la même liste sous forme de fenêtre. Le bouton d'imprimante de la fenêtre ({{ui:shortcuts.print}}) imprime la liste seule, en noir sur blanc, la liste entière sur une face d'une feuille A4 ou Letter en trois colonnes, à garder sous la main comme aide-mémoire ; la boîte de dialogue d'impression du navigateur propose aussi de l'enregistrer en PDF.
 
 Le champ en haut de la fenêtre cherche dans la liste : il ne garde que les raccourcis dont la phrase, le groupe ou les touches contiennent chaque mot tapé, ainsi « ctrl+z » ne laisse que ces lignes. Les majuscules et les accents ne comptent pas, et une seule lettre ou un seul chiffre trouve cette touche et les mots qui commencent par elle. Le X au bout du champ le vide ; champ vide, toute la liste revient. Le bouton d'imprimante imprime ce que montre la fenêtre : après une recherche, il n'imprime que les raccourcis trouvés.
 
@@ -15,16 +15,16 @@ Le champ en haut de la fenêtre cherche dans la liste : il ne garde que les racc
 
 Vous ne trouvez pas d'outil ? Appuyez sur [[Ctrl]]+[[K]] ou cliquez sur la loupe dans la zone {{ui:editor.group.help}}, puis tapez ce que vous recherchez : un outil ("congé", "miroir"), une forme ("cylindre") ou une commande ("exporter", "annuler"). Déplacez-vous avec les touches fléchées et appuyez sur [[Enter]], ou cliquez sur l'entrée.
 
-- La recherche comprend aussi bien le mot anglais que le mot allemand et ignore les majuscules et les trémas : "aushoehlen" trouve {{ui:editor.tool.hollow}}.
+- La recherche comprend aussi bien le mot anglais que le mot allemand et ignore les majuscules et les trémas : "aushoehlen" trouve {{ui:editor.tool.hollow}}. La recherche fonctionne avec toutes les écritures : un nom se trouve tel qu'il est écrit dans la langue de l'interface (« 円柱 » en japonais). Les caractères pleine chasse et demi-chasse, le katakana et le hiragana ainsi que les accents comptent pour identiques.
 - Chaque entrée affiche les touches qui font la même chose et le groupe du ruban dans lequel elle se trouve, afin que vous sachiez où elle se trouve.
 - Les entrées grisées ne peuvent pas être exécutées pour le moment, principalement parce que rien n'est sélectionné. Ils restent dans la liste afin que la recherche vous indique toujours où se trouve l'outil.
-
-Le guide que vous lisez dispose également d'un champ de recherche, en haut de chaque page : tapez un mot ou deux et il répertorie les sections qui les contiennent tous, avec les mots correspondants marqués. Cliquez sur un ou appuyez sur [[Enter]] pour le premier, pour y accéder directement. La page qui s'ouvre marque chaque endroit où apparaissent vos mots et défile jusqu'au premier dans cette section ; [[Esc]] ou un clic sur une marque les efface.
 - Le nom d'une forme ajoute cette forme au plan de travail, tout comme si vous cliquez dessus dans le menu des formes.
 - Avec un champ vide, la recherche répertorie les commandes que vous avez utilisées en dernier en haut.
 - Le nom d'un corps dans votre conception trouve ce corps et le sélectionne, ce qui facilite une conception comportant de nombreuses pièces. Les corps n'apparaissent qu'une fois que vous tapez.
 - Une forme personnalisée que vous avez enregistrée se trouve aussi par son nom dès que vous tapez, et un clic l'insère dans le motif comme dans le panneau des formes.
 - Cela fonctionne également en mode esquisse, avec les outils d'esquisse.
+
+Le guide que vous lisez dispose également d'un champ de recherche, en haut de chaque page : tapez un mot ou deux et il répertorie les sections qui les contiennent tous, avec les mots correspondants marqués. Cliquez sur un ou appuyez sur [[Enter]] pour le premier, pour y accéder directement. La page qui s'ouvre marque chaque endroit où apparaissent vos mots et défile jusqu'au premier dans cette section ; [[Esc]] ou un clic sur une marque les efface. Les mots entre guillemets sont recherchés comme une expression exacte : seules les sections où ils se suivent dans cet ordre sont répertoriées, et un mot seul entre guillemets n'est trouvé qu'en entier, pas à l'intérieur d'un mot plus long.
 
 ## Vos propres touches
 

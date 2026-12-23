@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { editorHistoryEntry } from "@/lib/editorHistory";
-import { compactProjectShapeState, hydrateProjectShapeState, reconcileLoadedProjectShapeCacheEntry } from "@/lib/projectShapePersistence";
+import { compactProjectShapeState, hydrateProjectShapeState, nextProjectRevision, reconcileLoadedProjectShapeCacheEntry, settledProjectSaves } from "@/lib/projectShapePersistence";
 import type { WorkplaneShape } from "@/types/layerling";
 
 function importedShape(): WorkplaneShape {
@@ -87,5 +87,79 @@ describe("project shape persistence resources", () => {
     expect(currentMesh?.normals).toEqual(mesh.importedMesh?.normals);
     expect(currentMesh?.storageResourceId).toBeUndefined();
     expect(historyMesh).toBe(currentMesh);
+  });
+});
+
+describe("the revision of an edit (Discussion #1652)", () => {
+  const now = 1_800_000_000_000;
+
+  it("is the time when nothing is newer", () => {
+    expect(nextProjectRevision(now, 0, now - 5_000, undefined)).toBe(now);
+  });
+
+  it("follows the last one given out within the same millisecond", () => {
+    expect(nextProjectRevision(now, now, now - 5_000)).toBe(now + 1);
+  });
+
+  it("is newer than a stored revision ahead of the clock, also right after a reload", () => {
+    const ahead = now + 86_400_000;
+    const first = nextProjectRevision(now, 0, ahead, ahead);
+    expect(first).toBeGreaterThan(ahead);
+    // The next edit, a moment later, is newer again: every edit is kept.
+    expect(nextProjectRevision(now + 50, first, first)).toBe(first + 1);
+  });
+
+  it("ignores revisions that are not numbers", () => {
+    expect(nextProjectRevision(now, 0, Number.NaN, Number.POSITIVE_INFINITY, undefined)).toBe(now);
+  });
+});
+
+describe("waiting for a design's saves before it is removed", () => {
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  it("settles at once when nothing is being saved", async () => {
+    await expect(settledProjectSaves({}, "design")).resolves.toBeUndefined();
+  });
+
+  it("waits for the save that is still writing, so the removal comes after it", async () => {
+    const order: string[] = [];
+    let finishSave = () => {};
+    const queues: Record<string, Promise<unknown>> = {
+      design: new Promise<void>((resolve) => { finishSave = resolve; }).then(() => { order.push("saved"); }),
+    };
+    const removal = settledProjectSaves(queues, "design").then(() => { order.push("removed"); });
+    await tick();
+    expect(order).toEqual([]);
+    finishSave();
+    await removal;
+    expect(order).toEqual(["saved", "removed"]);
+  });
+
+  it("waits for a save queued behind the one that was writing", async () => {
+    const order: string[] = [];
+    let finishFirst = () => {};
+    let finishSecond = () => {};
+    const first = new Promise<void>((resolve) => { finishFirst = resolve; }).then(() => { order.push("first"); });
+    const queues: Record<string, Promise<unknown>> = { design: first };
+    const removal = settledProjectSaves(queues, "design").then(() => { order.push("removed"); });
+    // As page.tsx queues it: the next save waits for the one before and takes its place in the queue.
+    queues.design = first.then(() => new Promise<void>((resolve) => { finishSecond = resolve; })).then(() => { order.push("second"); });
+    finishFirst();
+    await tick();
+    expect(order).toEqual(["first"]);
+    finishSecond();
+    await removal;
+    expect(order).toEqual(["first", "second", "removed"]);
+  });
+
+  it("goes on after a save that failed, and when the queue's entry was taken away meanwhile", async () => {
+    const queues: Record<string, Promise<unknown>> = { design: Promise.reject(new Error("no room")) };
+    await expect(settledProjectSaves(queues, "design")).resolves.toBeUndefined();
+    let finish = () => {};
+    queues.other = new Promise<void>((resolve) => { finish = resolve; });
+    const removal = settledProjectSaves(queues, "other");
+    delete queues.other;
+    finish();
+    await expect(removal).resolves.toBeUndefined();
   });
 });

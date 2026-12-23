@@ -145,8 +145,19 @@ export function ribOvalFootStretch(thickness: number, footWidth: number) {
   // The ellipse through the rib's end, reaching `half` from the rib's middle there.
   const through = (half: number) => 1 / Math.sqrt(1 - (half / b) ** 2);
   const stretch = thickness < b ? through(thickness) : Infinity;
-  if (stretch <= MAX_RIB_OVAL_FOOT_STRETCH) return stretch;
-  return Math.max(MAX_RIB_OVAL_FOOT_STRETCH, through((b + thickness / 2) / 2));
+  const base = stretch <= MAX_RIB_OVAL_FOOT_STRETCH
+    ? stretch
+    : Math.max(MAX_RIB_OVAL_FOOT_STRETCH, through((b + thickness / 2) / 2));
+  // Keep the rib's four corners strictly inside the inscribed RIB_OVAL_FOOT_SEGMENTS-gon
+  // (at extreme aspect ratios, e.g. ribThickness >= 332 with 0.4 mm overhang, the ellipse
+  // sits inside the rib's chord near (0, b) or (a, 0) unless widened by 1 / cos(pi / N)).
+  const halfStep = Math.PI / RIB_OVAL_FOOT_SEGMENTS;
+  const invCos = 1 / Math.cos(halfStep);
+  const tanHalf = Math.tan(halfStep);
+  const v = (thickness / 2) / b;
+  const topChord = (tanHalf * invCos) / (1 - v);
+  const endChord = invCos / Math.max(1e-6, 1 - v * tanHalf);
+  return Math.max(base, topChord, endChord);
 }
 
 /**
@@ -159,9 +170,9 @@ export function ribOvalFootStretch(thickness: number, footWidth: number) {
 export function ribSize(shape: RibFields) {
   const style = normalizeRibStyle(shape.ribStyle);
   const top = normalizeRibTop(shape.ribTop);
-  const width = Math.max(0.2, shape.width);
-  const height = Math.max(0.2, shape.height);
-  const depth = Math.max(0.2, shape.depth ?? shape.width);
+  const width = Math.max(0.2, finite(shape.width) ? shape.width : 0.2);
+  const height = Math.max(0.2, finite(shape.height) ? shape.height : 0.2);
+  const depth = Math.max(0.2, finite(shape.depth) ? shape.depth : width);
   if (shape.ribFoot !== true) return { style, top, width, height, thickness: depth, foot: null };
   const thickness = clamp(finite(shape.ribThickness) ? shape.ribThickness : depth / RIB_FOOT_WIDTH_FACTOR, 0.2, Math.max(0.2, depth - 2 * MIN_RIB_FOOT_OVERHANG));
   const footThickness = clamp(finite(shape.ribFootThickness) ? shape.ribFootThickness : DEFAULT_RIB_FOOT_THICKNESS, MIN_RIB_FOOT_THICKNESS, height / 2);

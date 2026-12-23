@@ -1,4 +1,8 @@
 import { CONCAVE_FILLET_STRAIGHT_MESSAGE } from "@/lib/cadConcaveFillet";
+import { DIVIDERS_FAILED_MESSAGE, DIVIDERS_NEEDS_TOP_MESSAGE, GRID_FAILED_MESSAGE, GRID_NEEDS_TOP_MESSAGE, GRID_NO_CELL_MESSAGE, GRID_TOO_LOW_MESSAGE } from "@/lib/shellGridLimits";
+import { FLOOR_FAILED_MESSAGE, FLOOR_NEEDS_BOTTOM_MESSAGE, FLOOR_TOO_THICK_MESSAGE } from "@/lib/shellFloor";
+import { SHELF_FAILED_MESSAGE, SHELF_HEIGHT_MESSAGE, SHELF_NEEDS_TOP_MESSAGE, SHELF_NOT_STRAIGHT_MESSAGE } from "@/lib/shellShelfMessages";
+import { STACK_FAILED_MESSAGE, STACK_NEEDS_TOP_MESSAGE, STACK_NOT_STRAIGHT_MESSAGE, STACK_TOO_LOW_MESSAGE, STACK_WALL_THIN_MESSAGE } from "@/lib/shellStackMessages";
 import { TREATMENT_LOST_FACES_MESSAGE } from "@/lib/cadLostFaces";
 import { t } from "@/lib/i18n";
 import { isKernelMemoryFault, isWasmMemoryFaultMessage } from "@/lib/kernelFault";
@@ -214,6 +218,14 @@ export function cadModifierPresetValues<Kind extends string>(
   };
 }
 
+/**
+ * What a chamfer or fillet preview is asked for, as one key: the preview that crashed the kernel is not sent again
+ * by itself when the tool comes back with the same edges and size (Discussion #1970).
+ */
+export function cadModifierPreviewKey(session: { kind: string; selectedEdgeIds: number[]; amount: number; quality: string; chamferAngle: number; endAmount?: number | null; concave?: boolean }) {
+  return JSON.stringify([session.kind, session.selectedEdgeIds, session.amount, session.quality, session.chamferAngle, session.endAmount ?? null, session.concave === true]);
+}
+
 export function defaultCadModifierTangentChain(appliedFeatureCount: number) {
   return appliedFeatureCount === 0;
 }
@@ -312,6 +324,20 @@ export const CAD_MODIFIER_EXACT_SEGMENT_LIMIT = 700;
 export const CAD_MODIFIER_EXACT_PART_BUDGET_MS = 2_000;
 export const CAD_MODIFIER_EXACT_SEGMENT_BUDGET_MS = 45;
 
+export const CAD_MODIFIER_SHELL_MIN_TIMEOUT_MS = 60_000;
+export const CAD_MODIFIER_SHELL_TIMEOUT_FACTOR = 5;
+export const CAD_MODIFIER_SHELL_MAX_TIMEOUT_MS = 600_000;
+/**
+ * How long hollowing (or offsetting) a body may take in the CAD worker. It was a fixed minute; a word of 7 script letters
+ * and 14 holes grouped into one body took 33 s to prepare and 112 s to hollow on a fast PC (Discussion #2591). It now
+ * grows with the body's preparation limit, 5 times it as that limit allows for slower PCs: never less than a minute,
+ * at most ten (the stretched word of Discussion #2591 took 255 s on a fast PC).
+ */
+export function cadModifierShellTimeoutMs(prepareTimeoutMs: number): number {
+  const prepared = Number.isFinite(prepareTimeoutMs) ? prepareTimeoutMs : 0;
+  return Math.min(CAD_MODIFIER_SHELL_MAX_TIMEOUT_MS, Math.max(CAD_MODIFIER_SHELL_MIN_TIMEOUT_MS, Math.ceil(prepared * CAD_MODIFIER_SHELL_TIMEOUT_FACTOR)));
+}
+
 export function cadModifierPrepareTimeoutMs(meshTriangleCount: number, exactPartCount = 0, exactSegmentCount = 0): number {
   if (Number.isFinite(exactPartCount) && exactPartCount > 0) {
     const segments = Number.isFinite(exactSegmentCount) && exactSegmentCount > 0 ? Math.ceil(exactSegmentCount) : 0;
@@ -343,10 +369,30 @@ export function cadModifierWorkerFailureMessage() {
 }
 
 /**
+ * Whether the worker refused a chamfer or fillet because of its size, so that a search for the largest size that fits
+ * can help (Discussion #1635). Read from the raw message: the panel only has the translated one.
+ */
+export function cadModifierSizeRefusal(rawError: string | null | undefined) {
+  if (!rawError) return false;
+  return (
+    rawError.includes("creates invalid or overlapping edge geometry") ||
+    rawError.includes(TREATMENT_LOST_FACES_MESSAGE) ||
+    rawError.includes("cannot be filleted together") ||
+    rawError.includes("cannot be chamfered together") ||
+    rawError.includes("The CAD kernel could not complete this edge treatment") ||
+    rawError.includes("does not leave a closed solid") ||
+    tightBendFromMessage(rawError) !== null
+  );
+}
+
+/**
  * Wandelt rohe Fehlermeldungen des CAD-Workers (z. B. geometrische Kollisionen
  * bei OpenCASCADE, Timeouts oder Worker-Ausfälle) in verständliche, lokalisierte
  * Hinweistexte für die Benutzeroberfläche um.
  */
+/** A request the CAD worker was still working on when it was started again (a time limit, a cancelled tool). */
+export const CAD_WORKER_RESTARTED_MESSAGE = "The CAD worker was restarted; try again";
+
 export function cadModifierUserErrorMessage(rawError: string | null | undefined): string | null {
   if (!rawError) return null;
   if (rawError.includes("creates invalid or overlapping edge geometry")) {
@@ -376,6 +422,23 @@ export function cadModifierUserErrorMessage(rawError: string | null | undefined)
   if (rawError.includes(CONCAVE_FILLET_STRAIGHT_MESSAGE)) {
     return t("edge.concaveStraightOnly");
   }
+  // The kernel's concave fillet on curved edges (andymai/occt-wasm#540).
+  if (/filletConcave: (the scoop would cross itself|the radius is too large)/.test(rawError)) {
+    return t("edge.concaveTooLarge");
+  }
+  if (/filletConcave: (edge \d|an edge|the edges do not make one chain)/.test(rawError)) {
+    return t("edge.concaveEdgeNotSupported");
+  }
+  // A size the kernel calls too small or not positive: a larger one helps, not a smaller one.
+  if (rawError.includes("filletConcave:") && (rawError.includes("too small") || rawError.includes("positive number"))) {
+    return t("edge.concaveTooSmall");
+  }
+  // Anything else the kernel says about a scoop (it could not sweep the circle, could not cut the scoop to its end
+  // face, removed nothing) was shown in its English words.
+  if (rawError.includes("filletConcave:")) {
+    return t("edge.errorFilletTogether");
+  }
+  if (rawError.includes(CAD_WORKER_RESTARTED_MESSAGE)) return t("edge.errorWorkerRestarted");
   if (
     rawError.includes("The CAD worker could not start") ||
     rawError.includes("The CAD worker was closed") ||
@@ -383,6 +446,24 @@ export function cadModifierUserErrorMessage(rawError: string | null | undefined)
   ) {
     return t("edge.errorWorkerFailed");
   }
+  if (rawError.includes(GRID_NEEDS_TOP_MESSAGE)) return t("shell.errorGridNeedsTop");
+  if (rawError.includes(GRID_TOO_LOW_MESSAGE)) return t("shell.errorGridTooLow");
+  if (rawError.includes(GRID_NO_CELL_MESSAGE)) return t("shell.errorGridNoCell");
+  if (rawError.includes(GRID_FAILED_MESSAGE)) return t("shell.errorGridFailed");
+  if (rawError.includes(DIVIDERS_NEEDS_TOP_MESSAGE)) return t("shell.errorDividersNeedsTop");
+  if (rawError.includes(DIVIDERS_FAILED_MESSAGE)) return t("shell.errorDividersFailed");
+  if (rawError.includes(SHELF_NEEDS_TOP_MESSAGE)) return t("shell.errorShelfNeedsTop");
+  if (rawError.includes(SHELF_HEIGHT_MESSAGE)) return t("shell.errorShelfHeight");
+  if (rawError.includes(SHELF_NOT_STRAIGHT_MESSAGE)) return t("shell.errorShelfNotStraight");
+  if (rawError.includes(SHELF_FAILED_MESSAGE)) return t("shell.errorShelfFailed");
+  if (rawError.includes(FLOOR_NEEDS_BOTTOM_MESSAGE)) return t("shell.errorFloorNeedsBottom");
+  if (rawError.includes(FLOOR_TOO_THICK_MESSAGE)) return t("shell.errorFloorTooThick");
+  if (rawError.includes(FLOOR_FAILED_MESSAGE)) return t("shell.errorFloorFailed");
+  if (rawError.includes(STACK_NEEDS_TOP_MESSAGE)) return t("shell.errorStackNeedsTop");
+  if (rawError.includes(STACK_WALL_THIN_MESSAGE)) return t("shell.errorStackWallThin");
+  if (rawError.includes(STACK_TOO_LOW_MESSAGE)) return t("shell.errorStackTooLow");
+  if (rawError.includes(STACK_NOT_STRAIGHT_MESSAGE)) return t("shell.errorStackNotStraight");
+  if (rawError.includes(STACK_FAILED_MESSAGE)) return t("shell.errorStackFailed");
   if (
     rawError.includes("The walls cannot be this thick for this body") ||
     rawError.includes("Choose a thinner wall")

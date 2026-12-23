@@ -4,6 +4,9 @@
  * tested on their own. The keys are a choice of this browser, kept in its storage like the theme.
  */
 
+import { pressedKey } from "@/lib/keyPressed";
+import { mergedLibraryId } from "@/lib/favoriteTools";
+
 export const CUSTOM_SHORTCUTS_STORAGE_KEY = "layerling.customShortcuts";
 /** Far more than anyone puts on keys; a stored value beyond it is not one of ours. */
 export const MAX_CUSTOM_SHORTCUTS = 200;
@@ -37,7 +40,8 @@ export function isAssignableKey(key: string) {
 /**
  * The keys of a key press as the shortcut list writes them, modifiers first ("Ctrl+Alt+Shift+K"), or null for a
  * modifier alone (the key that will follow is the one that counts). Cmd counts as Ctrl, as everywhere in the editor.
- * A letter is the letter on the key, so it stays the same on a German or French keyboard; a digit is taken from the
+ * A letter is the letter on the key, so it stays the same on a German or French keyboard (one
+ * of another script goes by the key's place); a digit is taken from the
  * key's place, so Shift+1 stays Shift+1 instead of "!". When Alt turns a letter into another character (Option on a
  * Mac), the key's place names it.
  */
@@ -45,7 +49,8 @@ export function comboFromKeyPress(event: KeyPress): string | null {
   const key = event.key ?? "";
   if (!key || MODIFIER_KEYS.has(key) || key === "Dead" || key === "Unidentified" || key === "Process") return null;
   let name: string;
-  if (/^[a-z]$/i.test(key)) name = key.toUpperCase();
+  const letter = pressedKey(event);
+  if (/^[a-z]$/.test(letter)) name = letter.toUpperCase();
   else if (/^Digit[0-9]$/.test(event.code ?? "")) name = event.code.slice(5);
   else if (/^Key[A-Z]$/.test(event.code ?? "") && (event.altKey || event.ctrlKey || event.metaKey)) name = event.code.slice(3);
   else if (/^F([1-9]|1[0-2])$/.test(key)) name = key;
@@ -106,7 +111,7 @@ export function expandShortcutCombo(combo: string): string[] {
     return range ? digitRange(range[1], range[2]) : [key];
   });
   return keys
-    .filter((key) => !["Click", "RightClick", "Drag", "Wheel", "Shift", "Alt", "Ctrl"].includes(key))
+    .filter((key) => !["Click", "RightClick", "MiddleClick", "Drag", "Wheel", "Shift", "Alt", "Ctrl"].includes(key))
     .map((key) => canonicalCombo([...modifiers, key].join("+")))
     .filter((value): value is string => value !== null);
 }
@@ -117,10 +122,14 @@ export function expandShortcutCombo(combo: string): string[] {
  * would run ahead of them, so they are kept free.
  */
 const EDITOR_KEYS: readonly string[] = [
-  ..."BDEFHLMNORSTW".split("").flatMap((letter) => [letter, `Shift+${letter}`]),
-  ..."CPQ".split(""),
+  // Q with Shift too: Shift+Q shows and hides the handles (shortcuts.toggleHandles).
+  ..."BDEFHLMNOQRSTW".split("").flatMap((letter) => [letter, `Shift+${letter}`]),
+  // V held shows every detail of the view (shortcuts.showAllDetails).
+  ..."CPV".split(""),
   ..."ABCDEGHILOSVXYZ".split("").flatMap((letter) => [`Ctrl+${letter}`, `Ctrl+Shift+${letter}`]),
   "Alt+W",
+  // J held moves along the shape's own axes: a key of your own on J would take the press and the hold never starts.
+  "J", "Shift+J", "Alt+J",
   ..."0123456789".split("").flatMap((digit) => [digit, `Shift+${digit}`, `Alt+${digit}`]),
   "Shift+F1",
 ];
@@ -186,19 +195,32 @@ export function isBindableCommandId(id: string) {
 }
 
 /**
- * A stored or imported value brought into shape: only commands that can keep a key, only keys that can carry one,
- * each key once (the first wins), each name a short text.
+ * The keys the shortcut list names in its own lines and the two lists above do not hold. The list loads with its window,
+ * so an import checks against these; a test keeps them in step with the list.
+ */
+const LISTED_ONLY_KEYS: readonly string[] = ["Alt+C", "Alt+D", "Alt+V", "Alt+X", "Ctrl+Shift+F"];
+
+let refusedKeys: ReadonlySet<string> | null = null;
+
+/**
+ * A stored or imported value brought into shape: only commands that can keep a key, only keys that can carry one and
+ * that the shortcut list would take when the key is pressed there (not one of the editor or the browser: a settings file
+ * put Ctrl+S, Ctrl+Z, F or F5 on a command of its own, and the key ran ahead of everything; Antigravity, round 28),
+ * each key once (the first wins), each name a short text. A key that does not pass is left out.
  */
 export function normalizeCustomShortcuts(value: unknown): CustomShortcuts {
   const result: CustomShortcuts = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return result;
+  refusedKeys ??= new Set([...takenKeys([]).keys(), ...LISTED_ONLY_KEYS.map((combo) => canonicalCombo(combo) ?? combo)]);
   const used = new Set<string>();
-  for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
+  for (const [storedId, entry] of Object.entries(value as Record<string, unknown>)) {
     if (Object.keys(result).length >= MAX_CUSTOM_SHORTCUTS) break;
+    const id = mergedLibraryId(storedId);
+    if (id !== storedId && Object.prototype.hasOwnProperty.call(value, id)) continue;
     if (!isBindableCommandId(id) || !entry || typeof entry !== "object") continue;
     const { combo, label } = entry as Record<string, unknown>;
     const canonical = typeof combo === "string" ? canonicalCombo(combo) : null;
-    if (!canonical || !isAssignableCombo(canonical) || used.has(canonical)) continue;
+    if (!canonical || !isAssignableCombo(canonical) || used.has(canonical) || refusedKeys.has(canonical)) continue;
     used.add(canonical);
     result[id] = { combo: canonical, label: typeof label === "string" ? label.slice(0, 200) : id };
   }
@@ -230,10 +252,10 @@ function isTextEntry(target: EventTarget | null) {
  * the other mode, a shape that is gone). Otherwise the key is stopped, so nothing else answers it as well, and the
  * command runs; one that cannot run right now says so through `unavailable`. True when the key was taken.
  */
-export function runCustomShortcutKey(
+export function runCustomShortcutKey<T extends RunnableCommand>(
   event: KeyboardEvent,
-  commands: () => readonly RunnableCommand[],
-  options: { blocked?: boolean; unavailable?: (command: RunnableCommand) => void } = {},
+  commands: () => readonly T[],
+  options: { blocked?: boolean; unavailable?: (command: T) => void } = {},
 ): boolean {
   if (event.repeat || event.isComposing || recording || options.blocked) return false;
   if (isTextEntry(event.target)) return false;

@@ -1,11 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { BAYONET_MIN_WALL, HINGE_PIN_GRIP, HINGE_PRINTED_PIN_GRIP, LID_DEFAULTS, LID_THREAD_STANDARD_SPECS, LID_THREAD_STANDARDS, LID_TYPES, NECK_LARGER, NECK_SMALLER, MAX_BAYONET_AXIAL_GAP, MAX_BAYONET_DEPTH, MAX_BAYONET_DETENT, MAX_BAYONET_LUGS, MAX_BAYONET_TURN, MIN_BAYONET_AXIAL_GAP, MIN_BAYONET_DEPTH, MIN_BAYONET_LUGS, MIN_BAYONET_TURN, MAX_CLICK_BUMP_HEIGHT, MAX_HINGE_PIN, MAX_HINGE_PIN_PLAY, MAX_LID_GAP, MAX_LID_THICKNESS, MAX_LID_THREAD_PITCH, MAX_LID_THREAD_TURNS, MAX_MAGNET_GAP, MIN_CLICK_BUMP_HEIGHT, MIN_HINGE_PIN, MIN_HINGE_PIN_PLAY, MIN_LID_THREAD_PITCH, MIN_LID_THREAD_TURNS, MIN_LID_WALL, MIN_MAGNET_DIAMETER, SCREW_MIN_WALL, bayonetLugSize, bayonetPlan, bayonetTurn, clickBumpPlaces, cornerKnucklePlan, endPlugPlan, hingeKnuckleRadius, hingePinGrip, hingePinHoles, lidClickBumpsFit, lidHandleFits, lidNeckFit, lidStandardThread, lidTakesExtras, lidTakesMagnets, lidThicknessForMagnets, lidThread, magnetPlaces, magnetPocketDepth, normalizeLidOptions, roundOutline, screwPlan, lidTetherFits, tetherPlan, FLIP_HINGE_LENGTH, FLIP_HINGE_THICKNESS, MAX_FLIP_TOP_OPENING, MIN_FLIP_TOP_OPENING, flipTopPlan, flipTopThickness, lidFlipTopFits, screwInPlan, LID_HINGE_TYPES, SLIDE_EDGE, SLIDE_LIP, SLIDE_MAX_GROOVE, SLIDE_MIN_HOLD, SLIDE_WALL_KEEP, slideBoxTurn, slidePlan, slideWall, MAX_SLIDE_FRAME, SLIDE_FRAME_KEEP, slideFrameNeeded, slideSlotRoom } from "@/lib/lidTool";
+import { lidSlides, lidFlushBaseFits, lidOpenThroughFits, lidPanelAsk, lidErrorMessage, lidSnapHookArm, LID_CORNER_SCREW_SIZES, MIN_LID_THICKNESS, cornerScrewPlan, lidThicknessForCornerScrews, BAYONET_MIN_WALL, HINGE_PIN_GRIP, HINGE_PIN_GRIP_SHARE, HINGE_PRINTED_PIN_GRIP, LID_DEFAULTS, LID_THREAD_STANDARD_SPECS, LID_THREAD_STANDARDS, LID_TYPES, NECK_LARGER, NECK_SMALLER, MAX_BAYONET_AXIAL_GAP, MAX_BAYONET_DEPTH, MAX_BAYONET_DETENT, MAX_BAYONET_LUGS, MAX_BAYONET_TURN, MIN_BAYONET_AXIAL_GAP, MIN_BAYONET_DEPTH, MIN_BAYONET_LUGS, MIN_BAYONET_TURN, MAX_CLICK_BUMP_HEIGHT, MAX_HINGE_PIN, MAX_HINGE_PIN_PLAY, MAX_LID_GAP, MAX_LID_THICKNESS, MAX_LID_THREAD_PITCH, MAX_LID_THREAD_OFFSET, MAX_LID_THREAD_TURNS, MAX_MAGNET_GAP, MIN_CLICK_BUMP_HEIGHT, MIN_HINGE_PIN, MIN_HINGE_PIN_PLAY, MIN_LID_THREAD_OFFSET, MIN_LID_THREAD_PITCH, MIN_LID_THREAD_TURNS, MIN_LID_WALL, MIN_MAGNET_DIAMETER, SCREW_MIN_WALL, bayonetLugSize, bayonetPlan, bayonetTurn, clickBumpPlaces, cornerKnucklePlan, endPlugPlan, hingeKnuckleRadius, hingePinGrip, hingePinHoles, lidClickBumpsFit, lidHandleFits, lidNeckFit, lidStandardThread, lidTakesExtras, lidTakesMagnets, lidThicknessForMagnets, lidThread, magnetPlaces, magnetPocketDepth, normalizeLidOptions, roundOutline, screwPlan, lidTetherFits, tetherPlan, FLIP_HINGE_LENGTH, FLIP_HINGE_THICKNESS, MAX_FLIP_TOP_OPENING, MIN_FLIP_TOP_OPENING, flipTopPlan, flipTopThickness, lidFlipTopFits, screwInPlan, LID_HINGE_TYPES, SLIDE_EDGE, SLIDE_LIP, SLIDE_MAX_GROOVE, SLIDE_MIN_HOLD, SLIDE_WALL_KEEP, slideBoxTurn, slidePlan, slideWall, MAX_SLIDE_FRAME, SLIDE_FRAME_KEEP, slideFrameNeeded, slideSlotRoom } from "@/lib/lidTool";
+import { t } from "@/lib/i18n";
 import { threadSize } from "@/lib/vase/vase-geometry.mjs";
 
 describe("lid options (#1009)", () => {
   it("starts from a push-in lid with a normal fit", () => {
     expect(normalizeLidOptions()).toEqual(LID_DEFAULTS);
-    expect(LID_DEFAULTS).toEqual({ type: "plug", thickness: 2, gap: 0.2, depth: 4, wall: 1.6, magnets: false, magnetDiameter: 6, magnetHeight: 2, magnetGap: 0.1, hinge: false, hingePin: 1.75, hingeGap: 0.3, hingePinPlay: 0.2, hingeKnuckles: 0, hingePrintPin: false, hingeSide: "back", hingeTeardrop: true, hingeStyle: "outside", hingeEndPlugs: false, clickBumps: false, clickBumpHeight: 0.4, handle: "none", threadPitch: 3, threadTurns: 2, threadStandard: "own", bayonetLugs: 3, bayonetDepth: 8, bayonetAxialGap: 0.3, bayonetDetent: 0.3, bayonetTurn: 0, tether: false, flipTop: false, flipTopOpening: 8, topEdge: "square", topEdgeSize: 1, slideSide: "front", slideFrame: 0 });
+    expect(LID_DEFAULTS).toEqual({ type: "plug", thickness: 2, gap: 0.2, depth: 4, wall: 1.6, magnets: false, magnetDiameter: 6, magnetHeight: 2, magnetGap: 0.1, cornerScrews: false, cornerScrewSize: "M3", cornerScrewFastener: "insert", cornerScrewHead: "countersunk", twoCorners: false, hinge: false, hingePin: 1.75, hingeGap: 0.3, hingePinPlay: 0.2, hingeKnuckles: 0, hingePrintPin: false, hingeSide: "back", hingeTeardrop: true, hingeStyle: "outside", hingeEndPlugs: false, hingeWallFill: false, hingeSnap: false, clickBumps: false, clickBumpHeight: 0.4, handle: "none", notches: 1, threadPitch: 3, threadTurns: 2, threadOffset: 0, threadStandard: "own", flushBase: false, openThrough: false, bayonetLugs: 3, bayonetDepth: 8, bayonetAxialGap: 0.3, bayonetDetent: 0.3, bayonetTurn: 0, tether: false, flipTop: false, flipTopOpening: 8, topEdge: "square", topEdgeSize: 1, slideSide: "front", slideFrame: 0, latches: 0, latchBack: false, latchSides: 0, latchWidth: 12, latchGrip: 0.3, latchInPlace: false, latchStyle: "clip", turnLength: 24, hookLength: 16, drawClamp: 0.2, snapUndercut: 1, boltDiameter: 6, boltPlay: 0.3, boltTravel: 4, sliderWidth: 22, sliderPlay: 0.3, latchLabel: "OPEN", stackTop: false, leaveOpenings: true, labelSide: "none", labels: [], centreOnPlate: true, split: "none", splitCounts: [] });
+    // Slide latches (Discussion #1587): their kind, width and play kept to what is offered, the label to 12 characters.
+    const slid = normalizeLidOptions({ latchStyle: "slider", sliderWidth: 99, sliderPlay: 0, latchLabel: "  OFFEN   JETZT BITTE  " });
+    expect(slid.latchStyle).toBe("slider");
+    expect(slid.sliderWidth).toBe(40);
+    expect(slid.sliderPlay).toBe(0.15);
+    expect(slid.latchLabel).toBe("OFFEN JETZT");
+    expect(normalizeLidOptions({ latchStyle: "bolt" }).latchStyle).toBe("bolt");
+    expect(normalizeLidOptions({ latchStyle: "hasp" }).latchStyle).toBe("clip");
+    // Snap hooks (Discussion #2047): their undercut kept to what is offered, the arm long enough for PLA.
+    expect(normalizeLidOptions({ latchStyle: "snap" }).latchStyle).toBe("snap");
+    expect(normalizeLidOptions({ snapUndercut: 9 }).snapUndercut).toBe(2.5);
+    expect(normalizeLidOptions({ snapUndercut: 0 }).snapUndercut).toBe(0.4);
+    expect(lidSnapHookArm(0.4)).toBe(8);
+    expect(lidSnapHookArm(1)).toBe(13);
+    expect(lidSnapHookArm(2.5)).toBeGreaterThan(lidSnapHookArm(1));
+    const bolted = normalizeLidOptions({ boltDiameter: 2, boltPlay: 1, boltTravel: 20 });
+    expect([bolted.boltDiameter, bolted.boltPlay, bolted.boltTravel]).toEqual([5, 0.5, 8]);
+  });
+
+  it("leaves openings right through the body open unless told not to (Discussion #1988)", () => {
+    expect(normalizeLidOptions().leaveOpenings).toBe(true);
+    expect(normalizeLidOptions({ leaveOpenings: false }).leaveOpenings).toBe(false);
+    expect(normalizeLidOptions({ leaveOpenings: "false" }).leaveOpenings).toBe(false);
+    expect(normalizeLidOptions({ leaveOpenings: "no" }).leaveOpenings).toBe(true);
+    expect(normalizeLidOptions({ leaveOpenings: true }, { ...LID_DEFAULTS, leaveOpenings: false }).leaveOpenings).toBe(true);
   });
 
   it("takes the kind in any case and keeps the default for an unknown one", () => {
@@ -139,13 +165,17 @@ describe("lid options (#1009)", () => {
 
   it("holds the pin tight in the body's holes and gives it its play only in the lid's (#1220)", () => {
     expect(HINGE_PIN_GRIP).toBe(0.05);
+    expect(HINGE_PIN_GRIP_SHARE).toBe(0.5);
+    // With the defaults 0.1 mm per side in the body: at 0.05 the filament went in hard (#1220, 1.151.0).
     const holes = hingePinHoles(normalizeLidOptions({ hingePin: 1.75 }));
     expect(holes.lidHole).toBeCloseTo(0.875 + 0.2, 9);
-    expect(holes.bodyHole).toBeCloseTo(0.875 + 0.05, 9);
-    // The play changes the lid's holes only.
+    expect(holes.bodyHole).toBeCloseTo(0.875 + 0.1, 9);
+    // The body's holes follow the play at half of it, so they stay tighter than the lid's.
     const wide = hingePinHoles(normalizeLidOptions({ hingePin: 3, hingePinPlay: 0.4 }));
     expect(wide.lidHole).toBeCloseTo(1.9, 9);
-    expect(wide.bodyHole).toBeCloseTo(1.55, 9);
+    expect(wide.bodyHole).toBeCloseTo(1.7, 9);
+    // Never less than HINGE_PIN_GRIP.
+    expect(hingePinGrip({ hingePinPlay: 0.08 })).toBeCloseTo(0.05, 9);
     // The least play is the grip: then both are as tight.
     const least = hingePinHoles(normalizeLidOptions({ hingePin: 1.75, hingePinPlay: 0 }));
     expect(least.lidHole).toBeCloseTo(least.bodyHole, 9);
@@ -170,14 +200,14 @@ describe("lid options (#1009)", () => {
     const printed = hingePinHoles(normalizeLidOptions({ hingePin: 3, hingePrintPin: true }));
     expect(printed.bodyHole).toBeCloseTo(1.5 + 0.15, 9);
     expect(printed.lidHole).toBeCloseTo(1.5 + 0.2, 9);
-    // Filament keeps its tight fit.
-    expect(hingePinHoles(normalizeLidOptions({ hingePin: 3 })).bodyHole).toBeCloseTo(1.5 + 0.05, 9);
+    // Filament keeps a tighter fit.
+    expect(hingePinHoles(normalizeLidOptions({ hingePin: 3 })).bodyHole).toBeCloseTo(1.5 + 0.1, 9);
     // Never looser than the lid's holes: with less play than that, both are as wide.
     const tight = hingePinHoles(normalizeLidOptions({ hingePin: 3, hingePinPlay: 0.1, hingePrintPin: true }));
     expect(tight.bodyHole).toBeCloseTo(tight.lidHole, 9);
     expect(hingePinGrip({ hingePinPlay: 0.1, hingePrintPin: true })).toBeCloseTo(0.1, 9);
     expect(hingePinGrip({ hingePinPlay: 0.3, hingePrintPin: true })).toBeCloseTo(0.15, 9);
-    expect(hingePinGrip({ hingePinPlay: 0.3, hingePrintPin: false })).toBe(HINGE_PIN_GRIP);
+    expect(hingePinGrip({ hingePinPlay: 0.3, hingePrintPin: false })).toBeCloseTo(0.15, 9);
   });
 
   it("brings sizes into range and ignores what is not a number", () => {
@@ -248,10 +278,61 @@ describe("lid magnets", () => {
     });
   });
 
+  it("keep only the two corners farthest the way asked, the side a lid opens at (Discussion #2329)", () => {
+    const rectangle: [number, number][] = [[-30, -20], [30, -20], [30, 20], [-30, 20]];
+    const front = magnetPlaces([rectangle], 4.3, 10, [0, -1]);
+    expect(front!.map(({ corner }) => corner)).toEqual([[-30, -20], [30, -20]]);
+    const left = magnetPlaces([rectangle], 4.3, 10, [-1, 0]);
+    expect(left!.map(({ corner }) => corner)).toEqual([[-30, -20], [-30, 20]]);
+    // Two fit apart where four would not: only the two kept need to.
+    const narrow: [number, number][] = [[-20, -6], [20, -6], [20, 6], [-20, 6]];
+    expect(magnetPlaces([narrow], 4.3, 10)).toBeNull();
+    expect(magnetPlaces([narrow], 4.3, 10, [0, -1])).toHaveLength(2);
+    expect(normalizeLidOptions({ twoCorners: true }).twoCorners).toBe(true);
+    expect(normalizeLidOptions({ twoCorners: "yes" }).twoCorners).toBe(false);
+  });
+
   it("do not fit where four would run into each other", () => {
     const small: [number, number][] = [[-6, -6], [6, -6], [6, 6], [-6, 6]];
     expect(magnetPlaces([small], 4.3, 7.4)).toBeNull();
     expect(magnetPlaces([], 4.3, 7.4)).toBeNull();
+  });
+});
+
+describe("lid corner screws (Discussion #1938)", () => {
+  it("are off unless asked for, and take their size, fastener and head in any case", () => {
+    expect(normalizeLidOptions({ cornerScrews: "yes" }).cornerScrews).toBe(false);
+    expect(normalizeLidOptions({ cornerScrews: true }).cornerScrews).toBe(true);
+    expect(normalizeLidOptions({ cornerScrews: "true" }).cornerScrews).toBe(true);
+    const options = normalizeLidOptions({ cornerScrewSize: " m4 ", cornerScrewFastener: "SelfTapping", cornerScrewHead: " Flat " });
+    expect([options.cornerScrewSize, options.cornerScrewFastener, options.cornerScrewHead]).toEqual(["M4", "selfTapping", "flat"]);
+    // A size there is no insert for, and words that mean nothing, leave what was there.
+    const kept = normalizeLidOptions({ cornerScrewSize: "M8", cornerScrewFastener: "glue", cornerScrewHead: "round" });
+    expect([kept.cornerScrewSize, kept.cornerScrewFastener, kept.cornerScrewHead]).toEqual(["M3", "insert", "countersunk"]);
+  });
+
+  it("make the hole an insert's sheet gives, a millimetre deeper than the insert, under a countersunk clearance hole", () => {
+    const plan = cornerScrewPlan({ cornerScrewSize: "M3", cornerScrewFastener: "insert", cornerScrewHead: "countersunk" });
+    expect(plan.hole).toBe(4);
+    expect(plan.depth).toBe(6.7);
+    expect(plan.wall).toBe(1.6);
+    expect(plan.shaft).toBe(3.4);
+    expect(plan.head).toBe(6.3);
+    expect(plan.sink).toBeCloseTo(1.45, 9);
+    expect(LID_CORNER_SCREW_SIZES.map((cornerScrewSize) => cornerScrewPlan({ cornerScrewSize, cornerScrewFastener: "insert", cornerScrewHead: "flat" }).hole)).toEqual([3.2, 3.6, 4, 5.6, 6.4]);
+  });
+
+  it("make a pilot hole of 0.8 times a screw that cuts into the plastic, 2.5 screws deep, and no cone for a flat head", () => {
+    const plan = cornerScrewPlan({ cornerScrewSize: "M4", cornerScrewFastener: "selfTapping", cornerScrewHead: "flat" });
+    expect(plan).toEqual({ hole: 3.2, depth: 10, wall: 2.4, shaft: 4.5, head: 9.4, sink: 0 });
+    expect(cornerScrewPlan({ cornerScrewSize: "M2.5", cornerScrewFastener: "selfTapping", cornerScrewHead: "flat" }).hole).toBe(2);
+  });
+
+  it("need a plate that holds a countersunk head with some straight hole below it, and any plate for a flat one", () => {
+    expect(lidThicknessForCornerScrews({ cornerScrewSize: "M3", cornerScrewFastener: "insert", cornerScrewHead: "countersunk" })).toBe(1.9);
+    expect(lidThicknessForCornerScrews({ cornerScrewSize: "M4", cornerScrewFastener: "insert", cornerScrewHead: "countersunk" })).toBe(2.9);
+    expect(lidThicknessForCornerScrews({ cornerScrewSize: "M2", cornerScrewFastener: "selfTapping", cornerScrewHead: "countersunk" })).toBe(1.4);
+    expect(lidThicknessForCornerScrews({ cornerScrewSize: "M5", cornerScrewFastener: "insert", cornerScrewHead: "flat" })).toBe(MIN_LID_THICKNESS);
   });
 });
 
@@ -331,7 +412,7 @@ function polygonRound(radius: number, sides = 192, cx = 0, cy = 0, hole = false)
 
 describe("a screw lid (Discussion #1393)", () => {
   it("is a fifth kind of lid, taken in any case, and the push-in lid stays the one to begin with", () => {
-    expect(LID_TYPES).toEqual(["plug", "cap", "both", "flat", "screw", "screwIn", "bayonet", "slide"]);
+    expect(LID_TYPES).toEqual(["plug", "cap", "both", "flat", "screw", "screwIn", "bayonet", "slide", "slideOver"]);
     expect(normalizeLidOptions({ type: " Screw " }).type).toBe("screw");
     expect(normalizeLidOptions().type).toBe("plug");
   });
@@ -343,6 +424,19 @@ describe("a screw lid (Discussion #1393)", () => {
     expect(normalizeLidOptions({ threadPitch: 20, threadTurns: 30 })).toMatchObject({ threadPitch: MAX_LID_THREAD_PITCH, threadTurns: MAX_LID_THREAD_TURNS });
     expect([MIN_LID_THREAD_PITCH, MAX_LID_THREAD_PITCH, MIN_LID_THREAD_TURNS, MAX_LID_THREAD_TURNS]).toEqual([2, 8, 1, 8]);
     expect(normalizeLidOptions({ threadPitch: "x", threadTurns: null })).toMatchObject({ threadPitch: 3, threadTurns: 2 });
+  });
+
+  it("starts the thread at the rim unless told otherwise, the offset 0 to 20 mm, and keeps the default for what is no number (Discussion #1594)", () => {
+    expect(LID_DEFAULTS.threadOffset).toBe(0);
+    expect([MIN_LID_THREAD_OFFSET, MAX_LID_THREAD_OFFSET]).toEqual([0, 20]);
+    expect(normalizeLidOptions({ threadOffset: 4.5 }).threadOffset).toBe(4.5);
+    expect(normalizeLidOptions({ threadOffset: "6" }).threadOffset).toBe(6);
+    expect(normalizeLidOptions({ threadOffset: -3 }).threadOffset).toBe(MIN_LID_THREAD_OFFSET);
+    expect(normalizeLidOptions({ threadOffset: 90 }).threadOffset).toBe(MAX_LID_THREAD_OFFSET);
+    expect(normalizeLidOptions({ threadOffset: "x" }).threadOffset).toBe(0);
+    expect(normalizeLidOptions({ threadOffset: null }).threadOffset).toBe(0);
+    expect(normalizeLidOptions({ threadOffset: Infinity }).threadOffset).toBe(0);
+    expect(normalizeLidOptions({ threadOffset: NaN }).threadOffset).toBe(0);
   });
 
   it("has the vase's screw lid's thread: 0.3 of the pitch deep and at most 1.5 mm, crest and root alike, the pitch times the turns long", () => {
@@ -438,6 +532,37 @@ describe("where a screw lid's thread goes (Discussion #1393)", () => {
     expect(screwPlan(offMiddle, options(), 50, 0, 49.7)).toEqual({ error: { code: "screwThinWall" } });
     const widerBelow = pot((z) => ({ outer: [polygonRound(30)], opening: [polygonRound(z < 46 ? 29.5 : 28, 192, 0, 0, true)] }));
     expect(screwPlan(widerBelow, options(), 50, 0, 49.7)).toEqual({ error: { code: "screwThinWall" } });
+  });
+
+  it("starts the thread the offset lower and makes the cap's rim reach down as far, the thread itself as long as before (Discussion #1594)", () => {
+    const plain = screwPlan(pot(), options(), 50, 0, 49.7);
+    const lowered = screwPlan(pot(), options({ threadOffset: 5 }), 50, 0, 49.7);
+    if ("error" in plain || "error" in lowered) throw new Error("no plan");
+    // Without an offset nothing changes: from 44 to just below the rim.
+    expect(plain.from).toBe(44);
+    expect(plain.to).toBeCloseTo(49.8, 9);
+    expect(plain.mouth).toBe(44);
+    // With 5 mm: from 39 to 44.8, so 5 mm of plain wall stands above the thread, the cap's rim reaches down to 39.
+    expect(lowered.from).toBe(39);
+    expect(lowered.to).toBeCloseTo(44.8, 9);
+    expect(lowered.mouth).toBe(39);
+    expect(lowered.to - lowered.from).toBeCloseTo(plain.to - plain.from, 9);
+    // The body and the cap are the same size as without it.
+    expect([lowered.radius, lowered.reach, lowered.capRadius, lowered.pitch, lowered.depth, lowered.turns]).toEqual([plain.radius, plain.reach, plain.capRadius, plain.pitch, plain.depth, plain.turns]);
+    // An offset of 0 is the old plan exactly.
+    expect(screwPlan(pot(), options({ threadOffset: 0 }), 50, 0, 49.7)).toEqual(plain);
+  });
+
+  it("counts the offset in the body's height and in the wall that must be round: refused where the thread plus the offset do not fit", () => {
+    // 6.4 mm for the thread, 5 mm more for the offset: a body 11.4 mm high is the least.
+    expect(screwPlan(pot(), options({ threadOffset: 5 }), 50, 38.7, 49.7)).toEqual({ error: { code: "screwTooLow", height: 11 } });
+    expect("error" in screwPlan(pot(), options({ threadOffset: 5 }), 50, 38.5, 49.7)).toBe(false);
+    // The thread fits that body without the offset.
+    expect("error" in screwPlan(pot(), options(), 50, 38.7, 49.7)).toBe(false);
+    // A wall that narrows 8 mm below the rim is no problem for the thread alone, but the cap's rim now reaches down to it.
+    const narrowsLow = pot((z) => ({ outer: [polygonRound(z < 42 ? 28 : 30)], opening: [polygonRound(z < 42 ? 26 : 28, 192, 0, 0, true)] }));
+    expect("error" in screwPlan(narrowsLow, options(), 50, 0, 49.7)).toBe(false);
+    expect(screwPlan(narrowsLow, options({ threadOffset: 5 }), 50, 0, 49.7)).toEqual({ error: { code: "screwNotRound" } });
   });
 
   it("refuses a body too low for the thread, and a gap too large for it", () => {
@@ -536,6 +661,12 @@ describe("where a standard's thread and cap go", () => {
     return { outline: level.outer, opening: level.opening };
   };
   const options = (patch: Record<string, unknown> = {}) => normalizeLidOptions({ type: "screw", threadStandard: "pco1881", ...patch });
+
+  it("keeps a standard's thread where the standard has it, whatever the offset (Discussion #1594)", () => {
+    const plain = screwPlan(pot(24.94), options(), 30, 0, 29.7);
+    const offset = screwPlan(pot(24.94), options({ threadOffset: 6 }), 30, 0, 29.7);
+    expect(offset).toEqual(plain);
+  });
 
   it("puts a PCO 1881 neck's thread where the standard has it on a body that is the neck, and makes the cap to the standard", () => {
     const plan = screwPlan(pot(24.94), options(), 30, 0, 29.7);
@@ -910,9 +1041,22 @@ describe("where a bayonet lid's lugs and slots go (Discussion #1424)", () => {
   });
 });
 
+describe("a lid that slides over a box (drucktipps3d.de forum)", () => {
+  it("is the last kind of lid, taken in any case, and slides as the slide-in lid does", () => {
+    expect(LID_TYPES.at(-1)).toBe("slideOver");
+    expect(normalizeLidOptions({ type: " slideover " }).type).toBe("slideOver");
+    expect(lidSlides({ type: "slideOver" })).toBe(true);
+    expect(lidSlides({ type: "slide" })).toBe(true);
+    expect(lidSlides({ type: "cap" })).toBe(false);
+    expect(lidTakesMagnets({ type: "slideOver" })).toBe(false);
+    expect(lidClickBumpsFit({ type: "slideOver", hinge: false, hingeStyle: "outside" })).toBe(true);
+    expect(lidHandleFits({ type: "slideOver", hinge: false, hingeStyle: "outside" })).toBe(true);
+  });
+});
+
 describe("a slide-in lid (Discussion #1443)", () => {
   it("is a seventh kind of lid, taken in any case, and the push-in lid stays the one to begin with", () => {
-    expect(LID_TYPES.at(-1)).toBe("slide");
+    expect(LID_TYPES.at(-2)).toBe("slide");
     expect(normalizeLidOptions({ type: " Slide " }).type).toBe("slide");
     expect(normalizeLidOptions().type).toBe("plug");
   });
@@ -1136,6 +1280,30 @@ describe("where a slide-in lid's grooves go (Discussion #1443)", () => {
   });
 });
 
+describe("a screw lid's flush base (Discussion #2148)", () => {
+  it("is off to begin with, read from true or false, and goes with a screw lid only", () => {
+    expect(LID_DEFAULTS.flushBase).toBe(false);
+    expect(normalizeLidOptions({ flushBase: true }).flushBase).toBe(true);
+    expect(normalizeLidOptions({ flushBase: "true" }).flushBase).toBe(true);
+    expect(normalizeLidOptions({ flushBase: "yes" }).flushBase).toBe(false);
+    expect(normalizeLidOptions({ flushBase: false }, { ...LID_DEFAULTS, flushBase: true }).flushBase).toBe(false);
+    expect(normalizeLidOptions({}, { ...LID_DEFAULTS, flushBase: true }).flushBase).toBe(true);
+    expect(LID_TYPES.filter((type) => lidFlushBaseFits({ type }))).toEqual(["screw"]);
+  });
+
+  it("is asked for from the panel only where the panel shows it: on a screw lid without a tether", () => {
+    const ask = (patch: Record<string, unknown>) => lidPanelAsk(normalizeLidOptions({ flushBase: true, ...patch })).flushBase;
+    expect(ask({ type: "screw" })).toBe(true);
+    expect(ask({ type: "screw", tether: true })).toBe(false);
+    for (const type of LID_TYPES.filter((kind) => kind !== "screw")) expect([type, ask({ type })]).toEqual([type, false]);
+  });
+
+  it("has a message for each way it is refused", () => {
+    expect(lidErrorMessage({ code: "flushBaseType" })).toBe(t("lid.error.flushBaseType"));
+    expect(lidErrorMessage({ code: "flushBaseTether" })).toBe(t("lid.error.flushBaseTether"));
+  });
+});
+
 describe("a tether for a screw or bayonet cap (asked in the Layerling User Group on Facebook)", () => {
   /** A pot 60 across with a 2 mm wall, 50 high, as the screw lid's tests slice it, or what `shape` gives at a height. */
   const pot = (shape?: (z: number) => { outer: [number, number][][]; opening: [number, number][][] }) => (z: number) => {
@@ -1295,6 +1463,14 @@ describe("a screw-in lid (Discussion #1432)", () => {
     expect(normalizeLidOptions().type).toBe("plug");
   });
 
+  it("can be open through, off to begin with, taken as true or \"true\", and only a screw-in lid can (Discussion #2519)", () => {
+    expect(LID_DEFAULTS.openThrough).toBe(false);
+    expect(normalizeLidOptions({ type: "screwIn" }).openThrough).toBe(false);
+    for (const value of [true, "true"]) expect(normalizeLidOptions({ type: "screwIn", openThrough: value }).openThrough).toBe(true);
+    for (const value of [false, "false", "yes", 1]) expect(normalizeLidOptions({ type: "screwIn", openThrough: value }).openThrough).toBe(false);
+    expect(LID_TYPES.filter((type) => lidOpenThroughFits({ type }))).toEqual(["screwIn"]);
+  });
+
   it("takes no magnets, hinge, click bumps or handle", () => {
     const screwIn = normalizeLidOptions({ type: "screwIn" });
     expect(lidTakesExtras(screwIn)).toBe(false);
@@ -1353,6 +1529,21 @@ describe("where a screw-in lid's thread and plug go (Discussion #1432)", () => {
     expect(2 * ring.holeRadius).toBeCloseTo(2 * (4 * Math.cos(Math.PI / 192) - 0.2 - 0.9 - 0.8), 9);
   });
 
+  it("open through (Discussion #2519), wants a plug that is a ring, naming the opening that takes one, and takes the lid's wall into it", () => {
+    const tube = (radius: number) => pot(() => ({ outer: [polygonRound(radius + 1)], opening: [polygonRound(radius, 192, 0, 0, true)] }));
+    // 8 mm across: the hole would be 3.6; it takes 4, the plug's wall of 1.6 twice, the gap twice and the depth twice: 9.4 across
+    // the flats, and a hair more across the corners.
+    expect(screwInPlan(tube(4), options({ openThrough: true }), 50, 0, 49.7)).toEqual({ error: { code: "openThroughSolid", diameter: 9.5 } });
+    expect(screwInPlan(tube(9.5 / 2), options({ openThrough: true }), 50, 0, 49.7)).not.toHaveProperty("error");
+    // A thinner wall in the plug leaves room for the hole, and the hint goes down with it.
+    const ring = screwInPlan(tube(4), options({ openThrough: true, wall: 0.8 }), 50, 0, 49.7);
+    if ("error" in ring) throw new Error(ring.error.code);
+    expect(ring.holeRadius).toBeGreaterThan(0);
+    expect(screwInPlan(tube(3.5), options({ openThrough: true, wall: 0.8 }), 50, 0, 49.7)).toEqual({ error: { code: "openThroughSolid", diameter: 7.9 } });
+    // A plug wide enough plans as it always did.
+    expect(screwInPlan(tube(5), options({ openThrough: true }), 50, 0, 49.7)).toEqual(screwInPlan(tube(5), options(), 50, 0, 49.7));
+  });
+
   it("refuses a body that is not round, an opening that is not round or not round the same middle, or one that narrows down the thread", () => {
     const box = pot(() => ({ outer: [[[-30, -30], [30, -30], [30, 30], [-30, 30]]], opening: [[[-28, -28], [-28, 28], [28, 28], [28, -28]]] }));
     expect(screwInPlan(box, options(), 50, 0, 49.7)).toEqual({ error: { code: "screwInNotRound" } });
@@ -1365,6 +1556,29 @@ describe("where a screw-in lid's thread and plug go (Discussion #1432)", () => {
     // A cone-shaped pocket: half a millimetre narrower at the bottom of the thread, 6 mm down.
     const narrowing = pot((z) => ({ outer: [polygonRound(30)], opening: [polygonRound(28 - (50 - z) / 12, 192, 0, 0, true)] }));
     expect(screwInPlan(narrowing, options(), 50, 0, 49.7)).toEqual({ error: { code: "screwInNotRound" } });
+  });
+
+  it("starts the thread inside the opening the offset lower and makes the plug reach down as far (Discussion #1594)", () => {
+    const plain = screwInPlan(pot(), options(), 50, 0, 49.7);
+    const lowered = screwInPlan(pot(), options({ threadOffset: 5 }), 50, 0, 49.7);
+    if ("error" in plain || "error" in lowered) throw new Error("no plan");
+    expect(plain.from).toBe(44);
+    expect(plain.to).toBeCloseTo(49.8, 9);
+    // The plug's end reaches 5 mm further down, the thread as long as before, 5 mm of plain opening above it.
+    expect(lowered.from).toBe(39);
+    expect(lowered.to).toBeCloseTo(44.8, 9);
+    expect(lowered.to - lowered.from).toBeCloseTo(plain.to - plain.from, 9);
+    expect([lowered.opening, lowered.reach, lowered.pitch, lowered.depth, lowered.plugRadius, lowered.holeRadius]).toEqual([plain.opening, plain.reach, plain.pitch, plain.depth, plain.plugRadius, plain.holeRadius]);
+    expect(screwInPlan(pot(), options({ threadOffset: 0 }), 50, 0, 49.7)).toEqual(plain);
+  });
+
+  it("counts the offset in the body's height and in the opening's depth: refused where the plug would not fit", () => {
+    expect(screwInPlan(pot(), options({ threadOffset: 5 }), 50, 38.7, 49.7)).toEqual({ error: { code: "screwTooLow", height: 11 } });
+    expect("error" in screwInPlan(pot(), options({ threadOffset: 5 }), 50, 38.5, 49.7)).toBe(false);
+    // An opening whose floor lies 41 mm up: the plug of the plain lid fits, the lowered one reaches the floor.
+    const floor = (thickness: number) => pot((z) => ({ outer: [polygonRound(30)], opening: z > thickness ? [polygonRound(28, 192, 0, 0, true)] : [] }));
+    expect("error" in screwInPlan(floor(41), options(), 50, 0, 49.7)).toBe(false);
+    expect(screwInPlan(floor(41), options({ threadOffset: 5 }), 50, 0, 49.7)).toEqual({ error: { code: "screwInShallow", height: 11 } });
   });
 
   it("refuses a wall under 0.8 mm, a body too low, an opening not deep enough or too small, and a gap too large for the thread", () => {
@@ -1382,12 +1596,29 @@ describe("where a screw-in lid's thread and plug go (Discussion #1432)", () => {
     // An opening 5.6 mm across: a plug 4 mm across at its thread's root needs 6.2 with a 3 mm pitch and a 0.2 mm gap,
     // 5.6 with a 2 mm pitch (0.6 mm deep), and 6.0 with a 0.4 mm gap.
     const small = pot(() => ({ outer: [polygonRound(4)], opening: [polygonRound(2.8, 192, 0, 0, true)] }));
-    expect(screwInPlan(small, options(), 50, 0, 49.7)).toEqual({ error: { code: "screwInSmallOpening", diameter: 6.2 } });
+    expect(screwInPlan(small, options(), 50, 0, 49.7)).toEqual({ error: { code: "screwInSmallOpening", diameter: 6.3 } });
     const wider = pot(() => ({ outer: [polygonRound(4)], opening: [polygonRound(2.81, 192, 0, 0, true)] }));
     expect("error" in screwInPlan(wider, options({ threadPitch: 2 }), 50, 0, 49.7)).toBe(false);
-    expect(screwInPlan(small, options({ gap: 0.4, threadPitch: 4 }), 50, 0, 49.7)).toEqual({ error: { code: "screwInSmallOpening", diameter: 7.2 } });
+    expect(screwInPlan(small, options({ gap: 0.4, threadPitch: 4 }), 50, 0, 49.7)).toEqual({ error: { code: "screwInSmallOpening", diameter: 7.3 } });
+    // A tiny opening off the middle has radii far apart: the width named stays within SCREW_ROUND of the plain one.
+    const off = pot(() => ({ outer: [polygonRound(30)], opening: [polygonRound(0.6, 192, 0.095, 0, true)] }));
+    const refused = screwInPlan(off, options(), 50, 0, 49.7);
+    expect(refused).toMatchObject({ error: { code: "screwInSmallOpening" } });
+    if ("error" in refused && "diameter" in refused.error) expect(refused.error.diameter).toBeLessThanOrEqual(6.6);
     // At most half the depth, as for a screw lid.
     expect("error" in screwInPlan(pot(), options({ gap: 0.45 }), 50, 0, 49.7)).toBe(false);
     expect(screwInPlan(pot(), options({ gap: 0.5 }), 50, 0, 49.7)).toEqual({ error: { code: "screwGapDeep", gap: 0.45 } });
+  });
+});
+
+describe("what the lid panel asks for on a cap", () => {
+  it("lets a flush or pivot setting left over from another lid type fall away: a cap's hinge is outside", () => {
+    const stale = { ...LID_DEFAULTS, type: "cap" as const, hinge: true, hingeStyle: "flush" as const, hingeEndPlugs: true, hingeWallFill: true, hingeSnap: true };
+    const asked = lidPanelAsk(stale);
+    expect(asked.hingeEndPlugs).toBe(false);
+    expect(asked.hingeWallFill).toBe(false);
+    expect(asked.hingeSnap).toBe(true);
+    expect(lidPanelAsk({ ...stale, type: "plug" }).hingeEndPlugs).toBe(true);
+    expect(lidPanelAsk({ ...stale, type: "plug" }).hingeSnap).toBe(false);
   });
 });

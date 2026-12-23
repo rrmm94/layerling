@@ -1,38 +1,57 @@
 /// <reference lib="webworker" />
 
+import { stretchedPrism } from "@/lib/cadStretchPrism";
+import { shellFloorSolid } from "@/lib/cadShellFloor";
+import { normalizeShellFloor } from "@/lib/shellFloor";
 import { cadHasSolidBody } from "@/lib/cadSolidBody";
-import { cadTreatmentLostFaces, TREATMENT_LOST_FACES_MESSAGE } from "@/lib/cadLostFaces";
+import { cadTreatmentLostFaces, cadTreatmentReach, TREATMENT_LOST_FACES_MESSAGE } from "@/lib/cadLostFaces";
 import { cadFaultyEdgeIds } from "@/lib/cadFaultyEdges";
+import { treatFromOtherChainEdge } from "@/lib/cadChainStart";
 import { cornerEdgeCandidates, edgesTouchingEnds } from "@/lib/cadCornerEdges";
-import { innerCornerEdges, treatAfterInnerCorners } from "@/lib/cadInnerCorners";
+import { innerCornerEdges, openMeshEdges, treatAfterInnerCorners } from "@/lib/cadInnerCorners";
+import { cadTreatmentCrossesFaces } from "@/lib/cadCrossedFaces";
 import { OcctKernel, type OcctModuleFactory, type ShapeHandle } from "occt-wasm";
 import { assertCadKernelRunnable } from "@/lib/wasmSupport";
-import { CANNOT_OFFSET_MESSAGE, offsetSolid, offsetSolidSideways, orientedFaceNormal, shellSolid } from "@/lib/cadShell";
+import { STACK_NEEDS_TOP_MESSAGE, shellStackFloor, shellStackSolid } from "@/lib/cadShellStack";
+import { normalizeShellStackFoot, shellStackRoom } from "@/lib/shellStackLimits";
+import { GRIDFINITY_FLOOR } from "@/lib/gridfinityGeometry";
+import { shellDividersSolid, shellGridSolid } from "@/lib/cadShellGrid";
+import { DIVIDERS_NEEDS_TOP_MESSAGE, GRID_NEEDS_TOP_MESSAGE, normalizeShellDividers, normalizeShellGrid, shellGridFloor } from "@/lib/shellGridLimits";
+import { SHELF_NEEDS_TOP_MESSAGE, shellShelvesSolid, shellSideShelvesSolid } from "@/lib/cadShellShelf";
+import { DEFAULT_SHELL_SHELF_HEIGHT, clampShellShelfHeight, shellShelfEntry, shellShelfLevels } from "@/lib/shellShelfLimits";
+import { shellOpenSides } from "@/lib/shellLimits";
+import { offsetTorusRadii, torusSolid } from "@/lib/cadTorus";
+import { boxFrameSolid } from "@/lib/cadBoxFrame";
+import { CANNOT_OFFSET_MESSAGE, offsetSolid, offsetSolidSideways, orientedFaceNormal, shellLoftByCavity, shellSolid, shellThreadByCore, threadShellCoreOf, type ThreadShellCore } from "@/lib/cadShell";
 import { chamfilletSolid } from "@/lib/cadChamfillet";
+import { chamferDistAngleFromSharedFaces } from "@/lib/cadChamferReference";
 import { isBundleScopeKey } from "@/lib/cadModifierGroups";
 import { cadLidSolid } from "@/lib/cadLid";
 import { concaveFilletSolid } from "@/lib/cadConcaveFillet";
 import { cadFaceList, cadFaceTessellation, DELETE_FACES_UNCHANGED_MESSAGE, deleteFacesSolid } from "@/lib/cadDeleteFaces";
+import { CAD_MODIFIER_STALE_SESSION_MESSAGE, isStaleCadModifierSession } from "@/lib/cadModifierTypes";
 import type { CadModifierComponentMesh, CadModifierDeflection, CadModifierDisplayEdge, CadModifierEdge, CadModifierExactReport, CadModifierFaces, CadModifierMeshPart, CadModifierPrimitivePart, CadModifierProfilePart, CadModifierWorkerRequest, CadModifierWorkerResponse } from "@/lib/cadModifierTypes";
 import { cadProfileSolidMismatch, profileExtrusionSolid } from "@/lib/cadProfileSolid";
 import { importedStepBody } from "@/lib/cadImportedStep";
 import { threadPartSolid } from "@/lib/threadSolid";
 import { springPartSolid } from "@/lib/springSolid";
 import { gridfinityPartSolid } from "@/lib/gridfinitySolid";
-import { checkedHoleCut, tidiedIfValid } from "@/lib/cadFuzzyCut";
+import { checkedHoleCut, fuzzyFuse, tidiedIfValid } from "@/lib/cadFuzzyCut";
 import { helicalGearPartSolid } from "@/lib/gearSolid";
 import { hirthPartSolid } from "@/lib/hirthSolid";
 import { ENCLOSURE_PART_NAMES, enclosurePartSolid } from "@/lib/enclosureSolid";
 import { meshTreatedBody } from "@/lib/cadMeshAccuracy";
+import { tessellateCappingFlatGaps } from "@/lib/cadRuledStrips";
 import { planarMeshFaces } from "@/lib/cadPlanarMesh";
-import { EXACT_MESH_FAILED_MESSAGE, exactMeshFreeformShare, exactSolidFromMesh, type ExactMeshReport } from "@/lib/cadMeshExact";
+import { EXACT_MESH_FAILED_MESSAGE, EXACT_MESH_TIME_MESSAGE, exactMeshFreeformShare, exactSolidFromMesh, type ExactMeshReport } from "@/lib/cadMeshExact";
 import { cadFlatFaceMeshStraysFromOutline } from "@/lib/cadFaceOutline";
 import { buildMessage } from "@/lib/buildStamp";
-import { CAD_MODIFIER_KERNEL_RESTART_MESSAGE, CAD_MODIFIER_RUNTIME_BASE, VARIABLE_FILLET_ONE_EDGE_MESSAGE, cadModifierCappedDeflection, cadModifierTessellationDeflection, cadModifierTopologyEdgeIsSelectable, applyCadTransform, isCadModifierKernelExhausted, isCadModifierWasmMemoryFault } from "@/lib/cadModifierRuntime";
+import { announceKernel, isWarmKernelMessage, kernelStatusMessage } from "@/lib/cadKernelGate";
+import { CAD_MODIFIER_KERNEL_RESTART_MESSAGE, CAD_MODIFIER_RUNTIME_BASE, VARIABLE_FILLET_ONE_EDGE_MESSAGE, cadModifierCappedDeflection, cadModifierTessellationDeflection, cadModifierTopologyEdgeIsSelectable, applyCadTransform, cadTransformRequiresGeneralTransform, isCadModifierKernelExhausted, isCadModifierWasmMemoryFault } from "@/lib/cadModifierRuntime";
 import { isKernelMemoryFault } from "@/lib/kernelFault";
 import { tightBendMessage, tightestOutsideBend } from "@/lib/cadTightBends";
+import { largestHoldingSteps, probeSurvivingKernelFaults } from "@/lib/cadLargestAmount";
 
-const HASH_UPPER_BOUND = 2_147_483_647;
 const CAD_EDGE_WIREFRAME_DEFLECTION = 0.035;
 const CAD_DISPLAY_EDGE_MIN_ANGLE = 0.75;
 const CURVED_SURFACE_TYPES = new Set(["cylinder", "cone", "sphere", "torus", "bspline", "bezier", "offset", "revolution", "extrusion"]);
@@ -45,6 +64,12 @@ let edgeOwners: number[] = [];
 let edgeInfos: CadModifierEdge[] = [];
 let faceHandles: ShapeHandle[] = [];
 let faceOwners: number[] = [];
+// A lone threaded rod or screw is hollowed through its plain core (#1687); set by prepare.
+let threadShellCore: ThreadShellCore | null = null;
+/** The one plain torus the session holds, placed without stretching: its offset is a torus too (#2187). */
+let offsetTorus: { primitive: Extract<CadModifierPrimitivePart, { kind: "torus" }>; scale: number } | null = null;
+// The last body prepared, so a crash of the kernel in the middle of a search can bring it back (Discussion #1970).
+let lastPrepare: Extract<CadModifierWorkerRequest, { type: "prepare" }> | null = null;
 
 type CollectedCadEdgeGeometry = Omit<CadModifierEdge, "display" | "selectable"> & {
   curveType: string;
@@ -68,13 +93,14 @@ function kernel() {
   // fetching the 22 MB wasm) can be retried on the next call instead of
   // poisoning edge treatment for the rest of the session - same fix as
   // brepKernel.ts's loadBrepWithOcct.
-  kernelPromise ??= import(/* webpackIgnore: true */ moduleUrl).then((imported: { default: OcctModuleFactory }) => OcctKernel.init({
+  // The page starts the clock for its requests only once this says the kernel is loaded (#1612).
+  kernelPromise ??= announceKernel(import(/* webpackIgnore: true */ moduleUrl).then((imported: { default: OcctModuleFactory }) => OcctKernel.init({
     createModule: imported.default,
     wasm: `${CAD_MODIFIER_RUNTIME_BASE}/occt-wasm.wasm`,
   })).catch((error) => {
     kernelPromise = null;
     throw error;
-  });
+  }), (message) => self.postMessage(message));
   return kernelPromise;
 }
 
@@ -84,6 +110,8 @@ function releaseSession(cad: OcctKernel) {
   } catch {
     // The arena may already be empty after an operation failure.
   }
+  threadShellCore = null;
+  offsetTorus = null;
   baseShape = null;
   baseSolids = [];
   edgeHandles = [];
@@ -98,7 +126,8 @@ function cadShapeIsValid(cad: OcctKernel, shape: ShapeHandle) {
   if (typeof validator !== "function") throw new Error("isValid is not a function");
   try {
     return Boolean(validator.call(cad, shape));
-  } catch {
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
     return false;
   }
 }
@@ -119,53 +148,39 @@ function storedBrep(cad: OcctKernel, shape: ShapeHandle) {
   }
 }
 
-function parseEdgeFaceMap(values: number[]) {
-  const map = new Map<number, number[]>();
-  for (let index = 0; index + 1 < values.length; ) {
-    const edgeHash = values[index++];
-    const count = values[index++];
-    const faces = values.slice(index, index + count);
-    index += count;
-    const current = map.get(edgeHash) ?? [];
-    faces.forEach((hash) => {
-      if (!current.includes(hash)) current.push(hash);
-    });
-    map.set(edgeHash, current);
-  }
-  return map;
-}
-
+/** The faces of a body by their place in `getSubShapes(shape, "face")`: unlike a hash, no two faces share one. */
 type FaceFacts = {
-  byHash: Map<number, ShapeHandle>;
-  surfaceType: (hash: number) => string;
+  handles: ShapeHandle[];
+  surfaceType: (face: number) => string;
   /** A flat face points the same way all over: its normal is found once (a mesh body is nothing but flat faces). */
   planeNormals: Map<number, { x: number; y: number; z: number }>;
 };
 
-function faceNormalAt(cad: OcctKernel, faces: FaceFacts, hash: number, face: ShapeHandle, point: { x: number; y: number; z: number }) {
-  const known = faces.planeNormals.get(hash);
+function faceNormalAt(cad: OcctKernel, faces: FaceFacts, id: number, face: ShapeHandle, point: { x: number; y: number; z: number }) {
+  const known = faces.planeNormals.get(id);
   if (known) return known;
   const normal = orientedFaceNormal(cad, face, point);
-  if (faces.surfaceType(hash) === "plane") faces.planeNormals.set(hash, normal);
+  if (faces.surfaceType(id) === "plane") faces.planeNormals.set(id, normal);
   return normal;
 }
 
-function edgeAngle(cad: OcctKernel, points: number[], faceHashes: number[], faces: FaceFacts) {
-  if (faceHashes.length !== 2 || points.length < 6) return { angle: 0, boundary: faceHashes.length < 2, manifold: false };
+function edgeAngle(cad: OcctKernel, points: number[], faceIds: number[], faces: FaceFacts) {
+  if (faceIds.length !== 2 || points.length < 6) return { angle: 0, boundary: faceIds.length < 2, manifold: false };
   const offset = Math.max(0, Math.floor(points.length / 6) * 3);
   const point = { x: points[offset], y: points[offset + 1], z: points[offset + 2] };
-  const faceA = faces.byHash.get(faceHashes[0]);
-  const faceB = faces.byHash.get(faceHashes[1]);
+  const faceA = faces.handles[faceIds[0]];
+  const faceB = faces.handles[faceIds[1]];
   if (faceA === undefined || faceB === undefined) return { angle: 0, boundary: false, manifold: false };
   try {
-    const a = faceNormalAt(cad, faces, faceHashes[0], faceA, point);
-    const b = faceNormalAt(cad, faces, faceHashes[1], faceB, point);
+    const a = faceNormalAt(cad, faces, faceIds[0], faceA, point);
+    const b = faceNormalAt(cad, faces, faceIds[1], faceB, point);
     const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z));
     // Both normals point out of the solid, so this is the turn across the edge:
     // 0 on a smooth seam, 90 on a box corner, near 180 on a knife edge.
     const angle = (Math.acos(dot) * 180) / Math.PI;
     return { angle, boundary: false, manifold: true };
-  } catch {
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
     return { angle: 0, boundary: false, manifold: false };
   }
 }
@@ -222,10 +237,12 @@ function reconstructPrimitiveSolid(cad: OcctKernel, primitive: CadModifierPrimit
     if (![width, depth, height].every((value) => Number.isFinite(value) && value > 0)) {
       throw new Error("The selected primitive has invalid dimensions");
     }
-    solid = cad.makeBoxFromCorners(
-      { x: -width / 2, y: 0, z: -depth / 2 },
-      { x: width / 2, y: height, z: depth / 2 },
-    );
+    solid = primitive.frame
+      ? boxFrameSolid(cad, width, depth, height, primitive.frame)
+      : cad.makeBoxFromCorners(
+        { x: -width / 2, y: 0, z: -depth / 2 },
+        { x: width / 2, y: height, z: depth / 2 },
+      );
   } else if (primitive.kind === "cylinder") {
     const radius = primitive.radius;
     const height = primitive.height;
@@ -239,10 +256,12 @@ function reconstructPrimitiveSolid(cad: OcctKernel, primitive: CadModifierPrimit
     const baseRadius = primitive.baseRadius;
     const topRadius = primitive.topRadius;
     const height = primitive.height;
-    if (![baseRadius, topRadius, height].every(Number.isFinite) || baseRadius <= 0 || topRadius < 0 || height <= 0) {
+    // Either end may be a point (a cone on its tip has a base radius of 0), not both.
+    if (![baseRadius, topRadius, height].every(Number.isFinite) || baseRadius < 0 || topRadius < 0 || !(baseRadius > 0 || topRadius > 0) || height <= 0) {
       throw new Error("The selected primitive has invalid dimensions");
     }
-    const raw = cad.makeCone(baseRadius, topRadius, height);
+    // The kernel refuses a cone of two equal radii: that one is a cylinder, standing the same way on the same base.
+    const raw = Math.abs(baseRadius - topRadius) <= 1e-5 ? cad.makeCylinder(baseRadius, height) : cad.makeCone(baseRadius, topRadius, height);
     solid = cad.transform(raw, ROTATE_Z_TO_Y);
     cad.release(raw);
   } else if (primitive.kind === "sphere") {
@@ -252,14 +271,7 @@ function reconstructPrimitiveSolid(cad: OcctKernel, primitive: CadModifierPrimit
     }
     solid = cad.makeSphere(radius);
   } else if (primitive.kind === "torus") {
-    const majorRadius = primitive.majorRadius;
-    const minorRadius = primitive.minorRadius;
-    if (![majorRadius, minorRadius].every(Number.isFinite) || majorRadius <= 0 || minorRadius <= 0) {
-      throw new Error("The selected primitive has invalid dimensions");
-    }
-    const raw = cad.makeTorus(majorRadius, minorRadius);
-    solid = cad.transform(raw, ROTATE_Z_TO_Y);
-    cad.release(raw);
+    solid = torusSolid(cad, primitive.majorRadius, primitive.minorRadius, primitive.sectionAngle, primitive.cavityRadius, primitive.ringAngle);
   } else {
     throw new Error(`Unsupported CAD primitive: ${(primitive as { kind: string }).kind}`);
   }
@@ -308,7 +320,8 @@ function restoredExactSolid(cad: OcctKernel, stored: ShapeHandle, transform: num
   // Eine Verschiebung oder Drehung ist eine starre Bewegung; die gehoert in
   // transform. generalTransform baut analytische Flaechen in Splines um - das
   // ist teuer, ungenauer, und der Kernel nimmt es uebel.
-  let exact = applyCadTransform(cad, stored, transform);
+  // A prism stretched along its height is built again, so its top stays a plane (Discussion #2591).
+  let exact = stretchedPrism(cad, stored, transform) ?? applyCadTransform(cad, stored, transform);
   const restoredSolids = cad.getSubShapes(exact, "solid");
   if (cadShapeIsValid(cad, exact) && (cad.isSolid(exact) || restoredSolids.length > 0)) {
     return restoredSolids.length === 1 ? restoredSolids[0] : exact;
@@ -323,10 +336,26 @@ function restoredExactSolid(cad: OcctKernel, stored: ShapeHandle, transform: num
   throw new Error("The stored CAD feature could not be restored as a valid solid");
 }
 
+/** The torus of a session that holds one plain torus and nothing else, with the even scale its placement carries. */
+function plainTorusOf(parts: CadModifierMeshPart[]) {
+  if (parts.length !== 1) return null;
+  const primitive = parts[0].primitive;
+  if (primitive?.kind !== "torus" || parts[0].profile) return null;
+  // Part of a tube or a hollow tube is no plain torus: its offset is left to the kernel's own offset.
+  if (primitive.sectionAngle !== undefined || primitive.ringAngle !== undefined || primitive.cavityRadius !== undefined) return null;
+  const transform = primitive.transform;
+  if (transform && (transform.length !== 12 || cadTransformRequiresGeneralTransform(transform))) return null;
+  const scale = transform ? Math.hypot(transform[0], transform[4], transform[8]) : 1;
+  return scale > 1e-9 ? { primitive, scale } : null;
+}
+
 function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
   if (part.primitive) {
     return reconstructPrimitiveSolid(cad, part.primitive);
   }
+  // An exact try that fails leaves its edges, wires and faces behind for the whole session (a thread about 500
+  // handles, a helical gear about 590): handles made since here belong to this part's tries only.
+  const mark = cad.checkpoint();
   if (part.profile) {
     try {
       const solid = reconstructProfileSolid(cad, part.profile);
@@ -336,6 +365,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
       // Without its mesh (too dense to send) there is nothing to fall back on;
       // with it, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This shape could not be rebuilt as an exact CAD body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -353,6 +384,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This thread could not be built as an exact body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -370,6 +403,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This spring could not be built as an exact body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -387,6 +422,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This gear could not be built as an exact body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -404,6 +441,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This Hirth joint could not be built as an exact body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -421,6 +460,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This ${ENCLOSURE_PART_NAMES[part.enclosure.kind]} could not be built as an exact body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -438,6 +479,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This Gridfinity part could not be built as an exact body, and its mesh is too dense for edge treatment. ${reason}`.trim());
@@ -454,6 +497,8 @@ function reconstructSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     } catch (error) {
       // As for a profile: with its mesh along, the part goes the way it always went.
       if (isFatalKernelFault(error)) throw error;
+      // What the failed try made is let go before the next way is taken: nothing of it is kept.
+      releaseSince(cad, mark);
       if (!part.positions || !part.indices) {
         const reason = error instanceof Error ? error.message : String(error ?? "");
         throw new Error(`This imported STEP body could not be restored for edge treatment, and its mesh is too dense to use instead. ${reason}`.trim());
@@ -477,13 +522,16 @@ const PLANAR_FACE_TRIANGLE_LIMIT = 6000;
  */
 function reconstructMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
   // Make exact may find what the edge tool, with its smaller limits, left as a mesh: it does not take the kept one.
-  const key = meshSolidKey(part);
+  // Holes cut as facets (the second try of a body whose exact cut meshed with gaps) are neither taken from nor kept in it.
+  const key = facetedHolesTry && part.hole ? null : meshSolidKey(part);
   const kept = key === null ? undefined : meshSolids.get(key);
   if (key !== null && kept !== undefined && (!exactRequested || kept.report)) {
     try {
       const restored = cad.fromBREP(kept.brep);
       if (cad.isSolid(restored) && cadShapeIsValid(cad, restored)) {
         if (kept.report) exactReports.push(kept.report);
+        if (kept.report && part.hole && part.positions) exactHoleMeshBuilt = true;
+        if (kept.report ? facetedReport(kept.report) : facetedMeshSolid(cad, part, restored)) facetedMeshSolids += 1;
         return restored;
       }
     } catch (error) {
@@ -494,10 +542,12 @@ function reconstructMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
   const rebuilt = rebuiltMeshSolid(cad, part);
   const solid = rebuilt.solid;
   if (rebuilt.report) exactReports.push(rebuilt.report);
+  if (rebuilt.report && part.hole && part.positions) exactHoleMeshBuilt = true;
+  if (rebuilt.report ? facetedReport(rebuilt.report) : facetedMeshSolid(cad, part, solid)) facetedMeshSolids += 1;
   if (key !== null) {
     try {
       meshSolids.set(key, { brep: storedBrep(cad, solid), report: rebuilt.report });
-      while (meshSolids.size > MESH_SOLID_KEPT) meshSolids.delete(meshSolids.keys().next().value as string);
+      while (meshSolids.size > MESH_SOLID_KEPT || (meshSolids.size > 1 && meshSolidChars() > MESH_SOLID_KEPT_CHARS)) meshSolids.delete(meshSolids.keys().next().value as string);
     } catch (error) {
       if (isFatalKernelFault(error)) throw error;
     }
@@ -512,11 +562,21 @@ function reconstructMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
  */
 const MESH_SOLID_KEPT = 4;
 const meshSolids = new Map<string, { brep: string; report?: CadModifierExactReport }>();
+/** All kept BREP text together, in characters (two bytes each): four sewn meshes of a large import held hundreds of MB. */
+const MESH_SOLID_KEPT_CHARS = 32_000_000;
+
+function meshSolidChars() {
+  let chars = 0;
+  for (const kept of meshSolids.values()) chars += kept.brep.length;
+  return chars;
+}
 
 /** What identifies a mesh part: its own triangles, however they got there. Null when the part carries no mesh. */
 function meshSolidKey(part: CadModifierMeshPart) {
   if (!part.positions || !part.indices) return null;
-  const bits = new Uint32Array(new Float32Array(part.positions).buffer);
+  const bits = part.positions instanceof Float32Array
+    ? new Uint32Array(part.positions.buffer, part.positions.byteOffset, part.positions.length)
+    : new Uint32Array(new Float32Array(part.positions).buffer);
   let first = 0x811c9dc5;
   let second = 0x9747b28c;
   for (let index = 0; index < bits.length; index += 1) {
@@ -540,6 +600,43 @@ const EXACT_REQUEST_BUDGET_MS = 90000;
 /** While a prepare runs: whether it is Make exact, and what its mesh parts were rebuilt from. */
 let exactRequested = false;
 let exactReports: CadModifierExactReport[] = [];
+/**
+ * Second try of a body whose cut by exact holes meshes with gaps: the holes of mesh parts stay facets, as before exact
+ * rebuilds existed (#2646: the cones of ten countersinks came out of the cut with ellipse rims and a handful of triangles).
+ */
+let facetedHolesTry = false;
+/** Whether the last reconstruction cut with a hole it rebuilt exactly from a mesh: only then facets are another way. */
+let exactHoleMeshBuilt = false;
+/** Facets are a face each: a body cut that way is taken up to this many faces (ten countersinks came to 896). */
+const FACETED_HOLES_MAX_FACES = 3000;
+/**
+ * Mesh parts of this prepare rebuilt from their triangles without an exact report that kept a face per triangle
+ * (facetedMeshSolid): their faces are facets, not the body's faces. An exact part (profile, thread, STEP...) that fell
+ * back to its mesh, or a group whose exact union failed, can land here; picking "a face" on it would take a facet
+ * (Antigravity round 32).
+ */
+let facetedMeshSolids = 0;
+
+/**
+ * Whether a mesh part rebuilt without an exact report kept (nearly) a face per triangle. Coplanar triangles are joined
+ * into whole flat faces on the way (planarMeshFaces, unifySameDomain), so a flat-sided mesh body (a box, a bracket)
+ * has real faces to pick; a curved or free-form one keeps its triangles as faces. Measured on the result, so it holds
+ * for whichever way built it and for a solid restored from the cache.
+ */
+function facetedMeshSolid(cad: OcctKernel, part: CadModifierMeshPart, solid: ShapeHandle) {
+  const triangles = part.indices ? part.indices.length / 3 : 0;
+  if (triangles < FACETED_MIN_TRIANGLES) return false;
+  return faceCount(cad, solid) * 2 > triangles;
+}
+/**
+ * The same judgement from an exact rebuild's own counts, without asking the kernel again: one round hole found in a
+ * freeform mesh made the rebuild "exact" while the rest stayed one face per triangle (Antigravity round 33).
+ */
+function facetedReport(report: CadModifierExactReport) {
+  return report.triangles >= FACETED_MIN_TRIANGLES && report.faces * 2 > report.triangles;
+}
+/** Below this, a mesh is a simple body whose faces are worth picking as they are. */
+const FACETED_MIN_TRIANGLES = 48;
 
 /** The reports of a prepare's mesh parts added up, or undefined when none was rebuilt exactly. */
 function sumExactReports(reports: CadModifierExactReport[]): CadModifierExactReport | undefined {
@@ -574,11 +671,13 @@ function exactReportOf(report: ExactMeshReport): CadModifierExactReport {
  * flat faces are built whole below) or it does not come out as a valid solid.
  */
 function exactMeshSolid(cad: OcctKernel, part: CadModifierMeshPart): { solid: ShapeHandle; report: CadModifierExactReport } | null {
+  if (facetedHolesTry && part.hole && !exactRequested) return null;
   const limit = exactRequested ? EXACT_REQUEST_TRIANGLE_LIMIT : EXACT_MESH_TRIANGLE_LIMIT;
   if (!part.positions || !part.indices || part.indices.length / 3 > limit) return null;
   try {
     // Make exact says so when a mesh is mostly free-form, rather than build its triangles over again as faces.
-    const exact = exactSolidFromMesh(cad, part.positions, part.indices, { budgetMs: exactRequested ? EXACT_REQUEST_BUDGET_MS : EXACT_MESH_BUDGET_MS, refuseFreeform: exactRequested });
+    // Its own limit goes along: exactSolidFromMesh's default is lower, and gave up on a fine sphere this let through.
+    const exact = exactSolidFromMesh(cad, part.positions, part.indices, { budgetMs: exactRequested ? EXACT_REQUEST_BUDGET_MS : EXACT_MESH_BUDGET_MS, refuseFreeform: exactRequested, maxTriangles: limit });
     if (!exact) return null;
     const round = exact.report.cylinder + exact.report.cone + exact.report.sphere + exact.report.torus;
     // Without anything round, the edge tool keeps its own way below; Make exact takes the flat result too.
@@ -586,7 +685,7 @@ function exactMeshSolid(cad: OcctKernel, part: CadModifierMeshPart): { solid: Sh
     releaseHandles(cad, [exact.solid]);
   } catch (error) {
     if (isFatalKernelFault(error)) throw error;
-    if (exactRequested && error instanceof Error && exactMeshFreeformShare(error.message) !== null) throw error;
+    if (exactRequested && error instanceof Error && (exactMeshFreeformShare(error.message) !== null || error.message.includes(EXACT_MESH_TIME_MESSAGE))) throw error;
   }
   return null;
 }
@@ -611,28 +710,39 @@ function flatRebuiltMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
   if (part.positions && part.indices && part.indices.length / 3 <= PLANAR_FACE_TRIANGLE_LIMIT) {
     try {
       const flat = planarMeshFaces(cad, part.positions, part.indices);
-      // The face counts are handles too: counted and let go, the session keeps only the solid it goes on with.
-      const plainFaces = flat && plain !== null ? faceCount(cad, plain) : 0;
-      if (flat && (plain === null || plainFaces > flat.faceCount)) {
+      if (flat) {
         try {
-          for (const tolerance of [1e-6, 1e-5, 1e-4]) {
-            let candidate = cad.sewAndSolidify(flat.faces, tolerance);
-            candidate = cad.fixShape(candidate);
-            if (cad.isSolid(candidate)) candidate = cad.healSolid(candidate, tolerance);
-            candidate = cad.fixFaceOrientations(candidate);
-            candidate = cad.removeDegenerateEdges(candidate);
-            candidate = cad.unifySameDomain(candidate);
-            if (cad.isSolid(candidate) && cadShapeIsValid(cad, candidate) && (plain === null || faceCount(cad, candidate) < plainFaces)) {
-              if (plain !== null) releaseHandles(cad, [plain]);
-              return candidate;
+          // The face counts are handles too: counted and let go, the session keeps only the solid it goes on with.
+          const plainFaces = plain !== null ? faceCount(cad, plain) : 0;
+          if (plain === null || plainFaces > flat.faceCount) {
+            for (const tolerance of [1e-6, 1e-5, 1e-4]) {
+              let candidate: ShapeHandle | null = cad.sewAndSolidify(flat.faces, tolerance);
+              try {
+                // Each step gives a new handle: the one before is let go, or up to fifteen bodies stay for the session.
+                const step = (next: ShapeHandle) => {
+                  if (next !== candidate && candidate !== null) releaseHandles(cad, [candidate]);
+                  candidate = next;
+                };
+                step(cad.fixShape(candidate));
+                if (cad.isSolid(candidate)) step(cad.healSolid(candidate, tolerance));
+                step(cad.fixFaceOrientations(candidate));
+                step(cad.removeDegenerateEdges(candidate));
+                step(cad.unifySameDomain(candidate));
+                if (cad.isSolid(candidate) && cadShapeIsValid(cad, candidate) && (plain === null || faceCount(cad, candidate) < plainFaces)) {
+                  const made: ShapeHandle = candidate;
+                  candidate = null;
+                  if (plain !== null) releaseHandles(cad, [plain]);
+                  return made;
+                }
+              } finally {
+                // Refused, or a step that threw (the plain solid stays then): this tolerance's body goes.
+                if (candidate !== null) releaseHandles(cad, [candidate]);
+              }
             }
-            releaseHandles(cad, [candidate]);
           }
         } finally {
           releaseHandles(cad, flat.faces);
         }
-      } else if (flat) {
-        releaseHandles(cad, flat.faces);
       }
     } catch (error) {
       if (isFatalKernelFault(error)) throw error;
@@ -675,7 +785,9 @@ function plainMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
     }
 
     const faces = cad.getSubShapes(imported, "face");
-    made.push(...faces);
+    // One at a time: a dense mesh's faces past the argument limit threw before any was kept, and none was freed
+    // (Antigravity round 33).
+    for (const face of faces) made.push(face);
     if (faces.length === 0) throw new Error("The selected object has no closed faces");
     for (const tolerance of [1e-5, 1e-4, 1e-3, 1e-2]) {
       try {
@@ -688,7 +800,7 @@ function plainMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
         if (cad.isSolid(candidate) && cadShapeIsValid(cad, candidate)) return (result = candidate);
         // A mesh of several loose pieces (a group of holes, two bodies grouped side by side) sews to one
         // shell per piece, which is no single solid; each piece becomes a solid and they are joined (#394).
-        const joined = joinedShellSolids(cad, candidate);
+        const joined = joinedShellSolids(cad, candidate, kept);
         if (joined) return (result = joined);
       } catch (error) {
         if (isFatalKernelFault(error)) throw error;
@@ -705,22 +817,25 @@ function plainMeshSolid(cad: OcctKernel, part: CadModifierMeshPart) {
  * The solids of a sewn mesh that came out as several closed shells, fused into one body. Null when
  * there is only one shell or one of them is not closed - then the mesh really is open.
  */
-function joinedShellSolids(cad: OcctKernel, sewn: ShapeHandle) {
-  const shells = cad.isShell(sewn) ? [sewn] : cad.getSubShapes(sewn, "shell");
+function joinedShellSolids(cad: OcctKernel, sewn: ShapeHandle, keep: (handle: ShapeHandle) => ShapeHandle) {
+  // Every handle made on the way is handed to `keep`, so the caller frees all but the result, also when this gives up
+  // (Antigravity round 33: shells, solids and the fuse steps stayed in the worker's arena).
+  const shells = cad.isShell(sewn) ? [sewn] : cad.getSubShapes(sewn, "shell").map(keep);
   if (shells.length < 2) return null;
   const solids: ShapeHandle[] = [];
   for (const shell of shells) {
-    let solid = cad.makeSolid(shell);
-    if (!(cad.getVolume(solid) > 0)) solid = cad.makeSolid(cad.reverseShape(shell));
+    let solid = keep(cad.makeSolid(shell));
+    if (!(cad.getVolume(solid) > 0)) solid = keep(cad.makeSolid(keep(cad.reverseShape(shell))));
     if (!(cad.getVolume(solid) > 0) || !cadShapeIsValid(cad, solid)) return null;
     solids.push(solid);
   }
   let joined = solids[0];
   for (let index = 1; index < solids.length; index += 1) {
-    joined = cad.fuse(joined, solids[index]);
+    joined = keep(cad.fuse(joined, solids[index]));
   }
-  joined = cad.unifySameDomain(cad.simplify(joined));
-  return cad.getSubShapes(joined, "solid").length > 0 && cadShapeIsValid(cad, joined) ? joined : null;
+  joined = keep(cad.unifySameDomain(keep(cad.simplify(joined))));
+  const pieces = cad.getSubShapes(joined, "solid").map(keep);
+  return pieces.length > 0 && cadShapeIsValid(cad, joined) ? joined : null;
 }
 
 /**
@@ -767,11 +882,12 @@ function combinedScope(cad: OcctKernel, parts: CadModifierMeshPart[], depth: num
   const fused = (shapes: ShapeHandle[]) => {
     let joined = shapes[0];
     for (let index = 1; index < shapes.length; index += 1) {
-      const union = cad.fuse(joined, shapes[index]);
+      // Parts within a thousandth of a millimetre of each other count as touching, as a hole cuts (#1954).
+      const union = fuzzyFuse(cad, joined, shapes[index], cadShapeIsValid);
       // Merging the faces of a valid union can break it, as it can after a cut (#938): an enclosure joined with a
       // screen holder made exact from a mesh came out of simplify with a broken shell, every step after it stayed
       // broken, and the group could not be chamfered at all (#1425).
-      joined = guardedFuse ? tidiedIfValid(cad, union, cadShapeIsValid) : cad.unifySameDomain(cad.simplify(union));
+      joined = guardedFuse ? tidiedIfValid(cad, union, cadShapeIsValid) : tidiedKeepingMeshClosed(cad, union);
     }
     return joined;
   };
@@ -784,7 +900,46 @@ function combinedScope(cad: OcctKernel, parts: CadModifierMeshPart[], depth: num
   return result;
 }
 
+/**
+ * Merging the faces of one surface (simplify, unifySameDomain) can leave a body the kernel meshes with gaps: the halves of
+ * each countersink's cone of a grouped plate joined into one cone came out with a handful of triangles, so the mesh stood
+ * open along the circles it meets the plane in, and no fillet of the body got past the editor's check for gaps (Issue
+ * #2646: 139 open edges, every size refused). The body before the merge is taken when the merge is what opened its mesh.
+ */
+function withoutOpenedMesh(cad: OcctKernel, merged: ShapeHandle, unmerged: ShapeHandle) {
+  const copies: ShapeHandle[] = [];
+  const openIn = (body: ShapeHandle) => {
+    const copy = cad.copy(body);
+    copies.push(copy);
+    return openMeshEdges(cad, copy);
+  };
+  try {
+    const faces = cad.subShapeCount(merged, "face");
+    // Nothing was merged: nothing to take back. Large bodies are not meshed twice for it.
+    const before = cad.subShapeCount(unmerged, "face");
+    if (faces > 400 || before > 400 || faces === before) return merged;
+    const open = openIn(merged);
+    if (open <= 4) return merged;
+    // Taken back only when it is a valid body with a closed mesh (a few stray open edges are the kernel's, #2195).
+    return cadShapeIsValid(cad, unmerged) && openIn(unmerged) <= 4 ? unmerged : merged;
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
+    return merged;
+  } finally {
+    releaseHandles(cad, copies);
+  }
+}
+
+/** The faces of a body merged (simplify, unifySameDomain), the body as it was if the merge opened its mesh (#2646). */
+function tidiedKeepingMeshClosed(cad: OcctKernel, body: ShapeHandle) {
+  return withoutOpenedMesh(cad, cad.unifySameDomain(cad.simplify(body)), body);
+}
+
 function reconstructParts(cad: OcctKernel, parts: CadModifierMeshPart[], guardedFuse = false): ShapeHandle {
+  // Each try counts its own parts: a retry after releaseSession rebuilds them all again (Antigravity round 33).
+  exactReports = [];
+  facetedMeshSolids = 0;
+  exactHoleMeshBuilt = false;
   // A hole on its own, or a group of holes only, is the body to treat itself (#1055): it stays a
   // hole in the scene, and here it is built like a solid.
   const holesOnly = parts.length > 0 && parts.every((part) => part.hole);
@@ -794,16 +949,15 @@ function reconstructParts(cad: OcctKernel, parts: CadModifierMeshPart[], guarded
   // The repair runs on a copy: ShapeFix also rewrites the sub-shapes it
   // shares with its input, so a body it breaks would be broken for the
   // fallback below as well.
-  result = cad.fixShape(cad.copy(combined));
-  result = cad.simplify(result);
-  result = cad.unifySameDomain(result);
+  const repaired = cad.fixShape(cad.copy(combined));
+  result = tidiedKeepingMeshClosed(cad, repaired);
   if (!cadShapeIsValid(cad, result) && cadShapeIsValid(cad, combined)) {
     // The repair can break a body that was valid to begin with: a filleted
     // text (several glyph solids with curved fillets) comes back from its
     // stored BREP valid, and fixShape turns it invalid, so a second edge
     // treatment on it failed. Keep the body as it was.
     try {
-      const untouched = cad.unifySameDomain(cad.simplify(combined));
+      const untouched = tidiedKeepingMeshClosed(cad, combined);
       result = cadShapeIsValid(cad, untouched) ? untouched : combined;
     } catch (error) {
       if (isKernelMemoryFault(error)) throw error;
@@ -829,6 +983,51 @@ function reconstructParts(cad: OcctKernel, parts: CadModifierMeshPart[], guarded
  * failed attempt's handles are all that is in the arena and can go.
  */
 function reconstructPartsWithFallback(cad: OcctKernel, parts: CadModifierMeshPart[]) {
+  const first = reconstructPartsWithExactFallback(cad, parts);
+  // Only a hole rebuilt exactly from a mesh can be cut as facets instead.
+  if (!exactHoleMeshBuilt || exactRequested || cad.subShapeCount(first, "face") > 400) return first;
+  const openIn = (body: ShapeHandle) => {
+    const copy = cad.copy(body);
+    try {
+      return openMeshEdges(cad, copy);
+    } finally {
+      releaseHandles(cad, [copy]);
+    }
+  };
+  let firstBrep: string;
+  try {
+    // A few stray open edges are the kernel's (#2195); more say the cut left faces that do not mesh to meet (#2646).
+    if (openIn(first) <= 4) return first;
+    firstBrep = storedBrep(cad, first);
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
+    return first;
+  }
+  const keptReports = exactReports;
+  const keptFaceted = facetedMeshSolids;
+  // The second try may clear the whole session (a group that needs its second way), so neither body is kept alive across
+  // it: the first as its BREP, the one taken as its BREP again, and the session is cleared before the result is put back.
+  // The first pass's handles go before the second try, so the kernel never holds both passes at once (Antigravity round 38).
+  releaseSession(cad);
+  facetedHolesTry = true;
+  let taken: string | null = null;
+  try {
+    const second = reconstructPartsWithExactFallback(cad, parts);
+    if (cadShapeIsValid(cad, second) && cad.subShapeCount(second, "face") <= FACETED_HOLES_MAX_FACES && openIn(second) <= 4) taken = storedBrep(cad, second);
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
+  } finally {
+    facetedHolesTry = false;
+  }
+  if (taken === null) {
+    exactReports = keptReports;
+    facetedMeshSolids = keptFaceted;
+  }
+  releaseSession(cad);
+  return cad.fromBREP(taken ?? firstBrep);
+}
+
+function reconstructPartsWithExactFallback(cad: OcctKernel, parts: CadModifierMeshPart[]) {
   exactProfileBodiesUsed = 0;
   try {
     return reconstructParts(cad, parts);
@@ -855,7 +1054,10 @@ function isDisplayCadEdge(edge: CollectedCadEdgeGeometry) {
 function treatmentDetailFaceAreaLimit(faceAreas: number[]) {
   const finiteAreas = faceAreas.filter((area) => Number.isFinite(area) && area > 1e-8);
   if (finiteAreas.length === 0) return 0;
-  return Math.max(1e-8, Math.max(...finiteAreas) * 0.3);
+  // A loop, not a spread: a body of more than ~125,000 faces overflowed the call stack (Antigravity round 33).
+  let largest = 0;
+  for (const area of finiteAreas) if (area > largest) largest = area;
+  return Math.max(1e-8, largest * 0.3);
 }
 
 function touchesTreatmentDetailFace(edge: CollectedCadEdgeGeometry, areaLimit: number) {
@@ -870,10 +1072,27 @@ function releaseHandles(cad: OcctKernel, handles: ShapeHandle[]) {
   handles.forEach((handle) => {
     try {
       cad.release(handle);
-    } catch {
-      // A failed topology operation can invalidate temporary handles.
+    } catch (error) {
+      if (isFatalKernelFault(error)) throw error;
     }
   });
+}
+
+/*
+ * Everything made since `mark` (a `cad.checkpoint()`) let go in one step: the edges, wires, faces and bodies a
+ * treatment makes on the way and loses track of, above all where it is refused half-way. A transition hollowed through
+ * its own inside left 27 to 182 handles behind with every preview, until the tool was closed. The kernel numbers its
+ * handles upwards and gives no number twice before `releaseAll`, which only a prepare or the end of the tool calls: the
+ * prepared body, its solids, edges and faces, all made before the mark, are not touched, and a handle already let go
+ * is passed over.
+ */
+function releaseSince(cad: OcctKernel, mark: number) {
+  try {
+    cad.releaseSince(mark);
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
+    // A kernel that crashed in the middle answers nothing more; it is taken down by whoever hears of the crash.
+  }
 }
 
 function collectEdges(cad: OcctKernel, shape: ShapeHandle, sharpAngle: number, suppressTreatmentDetailEdges = false, retainEdgeHandles = false) {
@@ -881,11 +1100,12 @@ function collectEdges(cad: OcctKernel, shape: ShapeHandle, sharpAngle: number, s
   const faces = cad.getSubShapes(shape, "face");
   let keepEdgeHandles = false;
   try {
-    const faceByHash = new Map(faces.map((face) => [cad.hashCode(face, HASH_UPPER_BOUND), face]));
+    // Edges and faces are told apart by their place in the two lists above, which the kernel answers by since
+    // occt-wasm 5.20: two of them can share a hash, a place they cannot.
     // The areas only matter when small treatment faces are left out; each one is a surface integral.
-    const faceAreaByHash = new Map<number, number>();
+    const areas: number[] = [];
     if (suppressTreatmentDetailEdges) {
-      faceByHash.forEach((face, hash) => {
+      faces.forEach((face) => {
         let area = 0;
         try {
           area = Math.abs(cad.getSurfaceArea(face));
@@ -893,46 +1113,48 @@ function collectEdges(cad: OcctKernel, shape: ShapeHandle, sharpAngle: number, s
           if (isKernelMemoryFault(error)) throw error;
           area = 0;
         }
-        faceAreaByHash.set(hash, area);
+        areas.push(area);
       });
     }
-    const treatmentAreaLimit = suppressTreatmentDetailEdges ? treatmentDetailFaceAreaLimit([...faceAreaByHash.values()]) : 0;
-    const surfaceTypeByHash = new Map<number, string>();
+    const treatmentAreaLimit = suppressTreatmentDetailEdges ? treatmentDetailFaceAreaLimit(areas) : 0;
+    const typeOfFace: Array<string | undefined> = [];
     const faceFacts: FaceFacts = {
-      byHash: faceByHash,
+      handles: faces,
       planeNormals: new Map(),
-      surfaceType: (hash) => {
-        let type = surfaceTypeByHash.get(hash);
+      surfaceType: (id) => {
+        let type = typeOfFace[id];
         if (type === undefined) {
-          const face = faceByHash.get(hash);
+          const face = faces[id];
           try {
             type = face === undefined ? "unknown" : cad.surfaceType(face);
           } catch (error) {
             if (isKernelMemoryFault(error)) throw error;
             type = "unknown";
           }
-          surfaceTypeByHash.set(hash, type);
+          typeOfFace[id] = type;
         }
         return type;
       },
     };
-    const adjacentFaces = parseEdgeFaceMap(cad.edgeToFaceMap(shape, HASH_UPPER_BOUND));
+    // The faces round each edge, in one call for the whole body.
+    const adjacentFaces = cad.ancestorsIndexed(shape, "edge", "face");
     const wire = cad.wireframe(shape, CAD_EDGE_WIREFRAME_DEFLECTION);
-    const pointsByHash = new Map<number, number[]>();
-    for (let index = 0; index + 2 < wire.edgeGroups.length; index += 3) {
-      const start = wire.edgeGroups[index];
-      const count = wire.edgeGroups[index + 1];
-      const hash = wire.edgeGroups[index + 2];
-      if (!pointsByHash.has(hash)) pointsByHash.set(hash, Array.from(wire.points.slice(start, start + count)));
+    // The first line drawn for each edge; an edge with nothing to draw has none.
+    const pointsOfEdge: Array<number[] | undefined> = [];
+    for (let group = 0; group < wire.edgeGroupsIndexed.length; group += 1) {
+      const edge = wire.edgeGroupsIndexed[group];
+      if (pointsOfEdge[edge] !== undefined) continue;
+      const start = wire.edgeGroups[group * 3];
+      const count = wire.edgeGroups[group * 3 + 1];
+      pointsOfEdge[edge] = Array.from(wire.points.slice(start, start + count));
     }
 
     const collectedEdges = handles.map((handle, id) => {
-      const hash = cad.hashCode(handle, HASH_UPPER_BOUND);
-      const faceHashes = adjacentFaces.get(hash) ?? [];
-      const points = pointsByHash.get(hash) ?? [];
-      const classification = edgeAngle(cad, points, faceHashes, faceFacts);
-      const faceAreas = faceHashes.map((faceHash) => faceAreaByHash.get(faceHash) ?? 0);
-      const surfaceTypes = faceHashes.filter((faceHash) => faceByHash.has(faceHash)).map(faceFacts.surfaceType);
+      const faceIds = Array.from(adjacentFaces.values.subarray(adjacentFaces.offsets[id], adjacentFaces.offsets[id + 1]));
+      const points = pointsOfEdge[id] ?? [];
+      const classification = edgeAngle(cad, points, faceIds, faceFacts);
+      const faceAreas = faceIds.map((face) => areas[face] ?? 0);
+      const surfaceTypes = faceIds.map(faceFacts.surfaceType);
       let curveType = "line";
       try {
         curveType = cad.curveType(handle);
@@ -940,7 +1162,7 @@ function collectEdges(cad: OcctKernel, shape: ShapeHandle, sharpAngle: number, s
         if (isKernelMemoryFault(error)) throw error;
         curveType = "unknown";
       }
-      return { id, points, ...classification, curveType, surfaceTypes, faceAreas };
+      return { id, points, ...classification, faceIds, curveType, surfaceTypes, faceAreas };
     }).filter((edge) => edge.points.length >= 6);
     const edges: CollectedCadEdge[] = collectedEdges.map((edge) => {
       const display = treatmentAreaLimit > 0 ? isModifierDisplayCadEdge(edge, treatmentAreaLimit) : isDisplayCadEdge(edge);
@@ -1004,6 +1226,10 @@ function verwirfKernel(cad: OcctKernel | null) {
   edgeInfos = [];
   faceHandles = [];
   faceOwners = [];
+  threadShellCore = null;
+  offsetTorus = null;
+  // The body's meshes go with the kernel: only a size search that restarts it keeps them, and puts them back.
+  lastPrepare = null;
 }
 
 // Testing each edge alone costs one kernel call per edge, on a heavy body a
@@ -1030,7 +1256,34 @@ function treatEdges(cad: OcctKernel, solid: ShapeHandle, edges: ShapeHandle[], r
   if (request.kind === "chamfillet") return chamfilletSolid(cad, solid, edges, request.amount, request.chamferAngle);
   return Math.abs(request.chamferAngle - 45) < 0.001
     ? cad.chamfer(solid, edges, request.amount)
-    : cad.chamferDistAngle(solid, edges, request.amount, request.chamferAngle);
+    : chamferDistAngleFromSharedFaces(cad, solid, edges, request.amount, request.chamferAngle);
+}
+
+/*
+ * A fillet or chamfer exactly as large as the face beside it would take that face away whole: a 2 mm fillet on the top
+ * edge of a 2 mm high cylinder, or 1 mm on both its edges. The kernel refuses that very size, yet takes 0.0001 mm less,
+ * a sliver far below anything a printer makes. So a refused size is tried once at that, then 0.005 mm less, for a body
+ * a few thousandths too low from scaling or an import; still under the two decimals the fields show, so what they
+ * say stays true. Further than that the size is really too large and the refusal stands (Jürgen Keller, 10.11.2026).
+ */
+const NEAR_LIMIT_SHRINKS = [0.0001, 0.005] as const;
+
+function treatEdgesNearLimit(cad: OcctKernel, solid: ShapeHandle, edges: ShapeHandle[], request: Extract<CadModifierWorkerRequest, { type: "preview" }>) {
+  if (request.kind !== "fillet" && request.kind !== "chamfer" && request.kind !== "chamfillet") return null;
+  if (request.kind === "fillet" && request.concave) return null;
+  for (const shrink of NEAR_LIMIT_SHRINKS) {
+    const amount = request.amount - shrink;
+    const endAmount = request.endAmount === undefined ? undefined : request.endAmount - shrink;
+    if (amount <= shrink || (endAmount !== undefined && endAmount <= shrink)) return null;
+    try {
+      const component = treatEdges(cad, solid, edges, { ...request, amount, endAmount });
+      if (cadHasSolidBody(cad, component)) return component;
+      releaseHandles(cad, [component]);
+    } catch (error) {
+      if (isFatalKernelFault(error)) throw error;
+    }
+  }
+  return null;
 }
 
 function failsAlone(cad: OcctKernel, solid: ShapeHandle, edge: ShapeHandle, request: Extract<CadModifierWorkerRequest, { type: "preview" }>) {
@@ -1067,6 +1320,14 @@ function culpritEdgeIds(cad: OcctKernel, solid: ShapeHandle, entries: { id: numb
     if (tried.get(entry.id) ?? failsAlone(cad, solid, entry.edge, request)) failing.push(entry.id);
   }
   return failing.length ? failing : all;
+}
+
+const CHAIN_START_BUDGET_MS = 3000;
+
+// A refused chamfer or fillet begun from another edge of the same smooth chain (#1980, lib/cadChainStart.ts).
+function treatFromOtherStart(cad: OcctKernel, solid: ShapeHandle, entries: { id: number; edge: ShapeHandle }[], request: Extract<CadModifierWorkerRequest, { type: "preview" }>) {
+  if (request.kind !== "chamfer" && request.kind !== "chamfillet" && (request.kind !== "fillet" || request.endAmount !== undefined || request.concave)) return null;
+  return treatFromOtherChainEdge(cad, edgeInfos, edgeHandles, entries, request.amount, (edges) => treatEdges(cad, solid, edges, request), (body) => cadHasSolidBody(cad, body), isFatalKernelFault, performance.now() + CHAIN_START_BUDGET_MS);
 }
 
 const CORNER_EDGE_BUDGET_MS = 3000;
@@ -1110,76 +1371,179 @@ function treatPastInnerCorners(cad: OcctKernel, solid: ShapeHandle, entries: { i
   const touchingIds = edgesTouchingEnds(edgeInfos, entries.map((entry) => entry.id));
   // An edge shorter than the size, a sliver where one disc barely shows between two others, leaves the kernel nothing
   // to hold on to: forced past it, it made faces that crossed or crashed outright. Then the refusal stands.
-  if ([...entries.map((entry) => entry.id), ...touchingIds].some((id) => polylineLength(edgeInfos[id]?.points ?? []) < request.amount)) return null;
+  const edgeById = new Map(edgeInfos.map((edge) => [edge.id, edge]));
+  if ([...entries.map((entry) => entry.id), ...touchingIds].some((id) => polylineLength(edgeById.get(id)?.points ?? []) < request.amount)) return null;
   const touching = touchingIds.map((id) => edgeHandles[id]).filter((edge): edge is ShapeHandle => edge !== undefined);
-  const corners = innerCornerEdges(cad, solid, touching, request.amount);
+  // The look for the corners counts towards the time as well: on a body of many faces it alone took 14 s (Issue #1812).
+  const corners = innerCornerEdges(cad, solid, touching, request.amount, deadline);
   if (corners.length === 0) return null;
   const result = treatAfterInnerCorners(cad, solid, entries.map((entry) => entry.edge), corners, request.amount, (body, edges, amount) => treatEdges(cad, body, edges, { ...request, amount }), deadline, isFatalKernelFault);
   return result ? { ...result, count: corners.length } : null;
 }
 
-// Which solid of the body each edge or face belongs to, found by hash and isSame.
-function componentOwners(cad: OcctKernel, handles: ShapeHandle[], type: "edge" | "face", unmappedMessage: string) {
-  // One solid owns everything there is.
-  if (baseSolids.length === 1) return new Array<number>(handles.length).fill(0);
-  const ownerHandles = baseSolids.map((solid) => cad.getSubShapes(solid, type));
+function isPlainTreatment(request: { kind: string; concave?: boolean }) {
+  return request.kind === "chamfer" || (request.kind === "fillet" && !request.concave);
+}
+
+type EdgePreviewRequest = Extract<CadModifierWorkerRequest, { type: "preview" }>;
+
+/*
+ * Whether the picked edges take the chamfer or fillet at this size, by the same checks a preview makes, without its
+ * second tries (corner edges, inner corners) and without meshing: those cost seconds on a refused size, and the search
+ * below makes a dozen of these. A size that passes here passes the preview as well.
+ */
+function treatmentHolds(cad: OcctKernel, request: EdgePreviewRequest, nearLimit = false) {
+  const components: ShapeHandle[] = [];
+  let result: ShapeHandle | null = null;
+  // Nothing made here outlives the answer.
+  const mark = cad.checkpoint();
   try {
-    const ownerCandidates = new Map<number, Array<{ owner: number; handle: ShapeHandle }>>();
-    ownerHandles.forEach((componentHandles, owner) => {
-      componentHandles.forEach((handle) => {
-        const hash = cad.hashCode(handle, HASH_UPPER_BOUND);
-        const candidates = ownerCandidates.get(hash) ?? [];
-        candidates.push({ owner, handle });
-        ownerCandidates.set(hash, candidates);
-      });
-    });
-    return handles.map((handle) => {
-      const hash = cad.hashCode(handle, HASH_UPPER_BOUND);
-      const candidates = ownerCandidates.get(hash) ?? [];
-      const exact = candidates.find((candidate) => cad.isSame(handle, candidate.handle));
-      if (!exact) throw new Error(unmappedMessage);
-      return exact.owner;
-    });
+    for (let owner = 0; owner < baseSolids.length; owner += 1) {
+      const solid = baseSolids[owner];
+      const entries = request.edgeIds
+        .filter((id) => edgeOwners[id] === owner && edgeHandles[id] !== undefined)
+        .map((id) => ({ id, edge: edgeHandles[id] }));
+      let edges = entries.map((entry) => entry.edge);
+      if (edges.length === 0) {
+        components.push(cad.copy(solid));
+        continue;
+      }
+      let component: ShapeHandle | null;
+      try {
+        component = nearLimit ? treatEdgesNearLimit(cad, solid, edges, request) : treatEdges(cad, solid, edges, request);
+      } catch (error) {
+        if (isFatalKernelFault(error)) throw error;
+        const otherStart = treatFromOtherStart(cad, solid, entries, request);
+        component = otherStart?.component ?? null;
+        edges = otherStart?.edges ?? edges;
+      }
+      if (!component) return false;
+      components.push(component);
+      if (!cadHasSolidBody(cad, component)) return false;
+      const plainTreatment = isPlainTreatment(request);
+      if (plainTreatment && cadTreatmentCrossesFaces(cad, solid, component, isFatalKernelFault)) return false;
+      if (plainTreatment && cadTreatmentLostFaces(cad, solid, edges, component, cadTreatmentReach(request.amount, request.endAmount, request.kind === "chamfer" ? request.chamferAngle : undefined)) > 0) return false;
+    }
+    result = components.length === 1 ? components[0] : cad.makeCompound(components);
+    if (!cadShapeIsValid(cad, result)) return false;
+    if ((request.kind === "fillet" || request.kind === "chamfer") && cadFlatFaceMeshStraysFromOutline(cad, result)) return false;
+    return true;
+  } catch (error) {
+    if (isFatalKernelFault(error)) throw error;
+    return false;
   } finally {
-    ownerHandles.forEach((componentHandles) => releaseHandles(cad, componentHandles));
+    releaseHandles(cad, components);
+    if (result !== null && components.length > 1) cad.release(result);
+    releaseSince(cad, mark);
   }
 }
 
-async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad: OcctKernel | null }) {
-  const cad = await kernel();
-  halter.cad = cad;
-  const activeCad = cad;
-  if (request.type === "dispose") {
-    releaseSession(activeCad);
-    post({ type: "disposed", requestId: request.requestId });
-    return;
+// The search stops here and gives the largest size found so far; the page waits well beyond it.
+const LARGEST_SEARCH_BUDGET_MS = 15_000;
+
+/*
+ * The largest size up to the refused one that the picked edges still take (Discussion #1635), in hundredths of a
+ * millimetre (thousandths below 0.2 mm). First halved down until a size goes through, then halved between that and the
+ * one that failed. Only a size that went through is ever given back: a larger one does not always fail where a smaller
+ * did, so the search finds a size that fits, the largest as far as halving can tell. Null when not even a sliver goes
+ * through: then the size is not what stands in the way.
+ */
+async function largestWorkingAmount(request: Extract<CadModifierWorkerRequest, { type: "largest" }>, halter: { cad: OcctKernel | null }) {
+  const unit = request.amount >= 0.2 ? 0.01 : 0.001;
+  const ratio = request.kind === "fillet" && request.endAmount !== undefined && request.amount > 0 ? request.endAmount / request.amount : null;
+  const sized = (steps: number): EdgePreviewRequest => {
+    const amount = Math.round(steps * unit * 1000) / 1000;
+    return {
+      type: "preview",
+      requestId: request.requestId,
+      kind: request.kind,
+      edgeIds: request.edgeIds,
+      amount,
+      quality: "draft",
+      chamferAngle: request.chamferAngle,
+      ...(ratio !== null ? { endAmount: amount * ratio } : {}),
+      ...(request.concave ? { concave: true } : {}),
+    };
+  };
+  const deadline = performance.now() + LARGEST_SEARCH_BUDGET_MS;
+  const top = Math.floor(request.amount / unit + 1e-9);
+  // On some bodies one size crashes the kernel and the next is refused cleanly (#1970): a crash counts as refused,
+  // with a fresh kernel and the same body prepared again, so the search goes on instead of leaving the tool dead.
+  const prepared = lastPrepare;
+  const edgeCount = edgeHandles.length;
+  const surviving = probeSurvivingKernelFaults(
+    (steps: number, nearLimit: boolean) => treatmentHolds(halter.cad!, sized(steps), nearLimit),
+    isFatalKernelFault,
+    async () => {
+      verwirfKernel(halter.cad);
+      halter.cad = null;
+      if (!prepared) throw new Error("Nothing to prepare again");
+      const fresh = await kernel();
+      halter.cad = fresh;
+      try {
+        prepareSession(fresh, prepared);
+        if (edgeHandles.length !== edgeCount) throw new Error("The body came back with other edges");
+        lastPrepare = prepared;
+      } catch (error) {
+        releaseSession(fresh);
+        throw error;
+      }
+    },
+  );
+  const low = await largestHoldingSteps(top, surviving.probe, () => !surviving.gaveUp && performance.now() < deadline);
+  if (low === null) return null;
+  const found = sized(low);
+  return { amount: found.amount, ...(found.endAmount !== undefined ? { endAmount: found.endAmount } : {}) };
+}
+
+// Which solid of the body each edge or face belongs to: the kernel names the solids round each one by their place
+// in the body (occt-wasm 5.20), the order `baseSolids` is in.
+function componentOwners(cad: OcctKernel, shape: ShapeHandle, handles: ShapeHandle[], type: "edge" | "face", unmappedMessage: string) {
+  // One solid owns everything there is.
+  if (baseSolids.length === 1) return new Array<number>(handles.length).fill(0);
+  const solids = cad.ancestorsIndexed(shape, type, "solid");
+  return handles.map((_, id) => {
+    // Something two solids share goes to the first of them, as it always has.
+    if (id + 1 >= solids.offsets.length || solids.offsets[id + 1] <= solids.offsets[id]) throw new Error(unmappedMessage);
+    return solids.values[solids.offsets[id]];
+  });
+}
+
+function prepareSession(activeCad: OcctKernel, request: Extract<CadModifierWorkerRequest, { type: "prepare" }>) {
+  releaseSession(activeCad);
+  exactRequested = request.exact === true;
+  exactReports = [];
+  facetedMeshSolids = 0;
+  try {
+    baseShape = reconstructPartsWithFallback(activeCad, request.parts);
+  } finally {
+    exactRequested = false;
   }
-  if (request.type === "prepare") {
-    releaseSession(activeCad);
-    exactRequested = request.exact === true;
-    exactReports = [];
-    try {
-      baseShape = reconstructPartsWithFallback(activeCad, request.parts);
-    } finally {
-      exactRequested = false;
-    }
-    const exactReport = sumExactReports(exactReports);
-    const collected = collectEdges(activeCad, baseShape, request.sharpAngle, Boolean(request.suppressTreatmentDetailEdges), true);
-    edgeHandles = collected.handles;
-    baseSolids = activeCad.isSolid(baseShape) ? [baseShape] : activeCad.getSubShapes(baseShape, "solid");
-    if (baseSolids.length === 0) throw new Error("The selected group contains no closed solid components");
-    edgeOwners = componentOwners(activeCad, edgeHandles, "edge", "A CAD edge could not be mapped to its solid component; restart the edge tool");
-    edgeInfos = collected.edges.map((edge) => ({ ...edge, owner: edgeOwners[edge.id] ?? 0 }));
-    let faces: CadModifierFaces | undefined;
+  const exactReport = sumExactReports(exactReports);
+  threadShellCore = threadShellCoreOf(request.parts);
+  offsetTorus = plainTorusOf(request.parts);
+  const collected = collectEdges(activeCad, baseShape, request.sharpAngle, Boolean(request.suppressTreatmentDetailEdges), true);
+  edgeHandles = collected.handles;
+  baseSolids = activeCad.isSolid(baseShape) ? [baseShape] : activeCad.getSubShapes(baseShape, "solid");
+  if (baseSolids.length === 0) throw new Error("The selected group contains no closed solid components");
+  edgeOwners = componentOwners(activeCad, baseShape, edgeHandles, "edge", "A CAD edge could not be mapped to its solid component; restart the edge tool");
+  edgeInfos = collected.edges.map((edge) => ({ ...edge, owner: edgeOwners[edge.id] ?? 0 }));
+  let faces: CadModifierFaces | undefined;
+  if (request.faces || request.faceMesh) {
     if (request.faces) {
       faceHandles = activeCad.getSubShapes(baseShape, "face");
-      faceOwners = componentOwners(activeCad, faceHandles, "face", "A CAD face could not be mapped to its solid component; restart the tool");
-      faces = {
-        list: cadFaceList(activeCad, baseShape).map((face) => ({ ...face, owner: faceOwners[face.id] ?? 0 })),
-        ...(request.faceMesh ? { mesh: cadFaceTessellation(activeCad, baseShape, tessellationOptions(cadModifierTessellationDeflection("standard", 1))) } : {}),
-      };
+      faceOwners = componentOwners(activeCad, baseShape, faceHandles, "face", "A CAD face could not be mapped to its solid component; restart the tool");
     }
-    post({
+    // The edge tool's "pick a face" (no face list asked for) gets no picking mesh when the body is facets: a click
+    // would take one triangle's edges. Delete face (which asks for the list) keeps its mesh as before.
+    const facetsOnly = request.faceMesh && !request.faces && facetedMeshSolids > 0;
+    faces = {
+      list: request.faces ? cadFaceList(activeCad, baseShape).map((face) => ({ ...face, owner: faceOwners[face.id] ?? 0 })) : [],
+      ...(facetsOnly ? { meshUnavailable: "faceted" as const } : request.faceMesh ? { mesh: cadFaceTessellation(activeCad, baseShape, tessellationOptions(cadModifierTessellationDeflection("standard", 1))) } : {}),
+    };
+  }
+  return {
+    message: {
       type: "ready",
       requestId: request.requestId,
       edges: edgeInfos,
@@ -1187,11 +1551,56 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
       sourceType: activeCad.getShapeType(baseShape),
       ...(faces ? { faces } : {}),
       ...(exactReport ? { exactReport } : {}),
-    }, faces?.mesh ? [faces.mesh.positions.buffer, faces.mesh.indices.buffer, faces.mesh.triangleFaces.buffer] : []);
+    } satisfies CadModifierWorkerResponse,
+    transfer: faces?.mesh ? [faces.mesh.positions.buffer, faces.mesh.indices.buffer, faces.mesh.triangleFaces.buffer] : [],
+  };
+}
+
+async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad: OcctKernel | null }) {
+  // Closing a tool before the kernel loaded (or after a reset) must not trigger a 22 MB WASM load just to clear nothing.
+  if (request.type === "dispose" && !kernelPromise) {
+    lastPrepare = null;
+    threadShellCore = null;
+    offsetTorus = null;
+    baseShape = null;
+    baseSolids = [];
+    edgeHandles = [];
+    edgeOwners = [];
+    edgeInfos = [];
+    faceHandles = [];
+    faceOwners = [];
+    post({ type: "disposed", requestId: request.requestId });
+    return;
+  }
+  const cad = await kernel();
+  halter.cad = cad;
+  const activeCad = cad;
+  if (request.type === "dispose") {
+    lastPrepare = null;
+    releaseSession(activeCad);
+    post({ type: "disposed", requestId: request.requestId });
+    return;
+  }
+  if (request.type === "prepare") {
+    lastPrepare = null;
+    const { message, transfer } = prepareSession(activeCad, request);
+    lastPrepare = request;
+    post(message, transfer);
+    return;
+  }
+  // Another prepare came in between this request's own and it (two tools at once): the body held now is not its body.
+  if (isStaleCadModifierSession(request.sessionId, lastPrepare?.requestId)) {
+    post({ type: "error", requestId: request.requestId, message: CAD_MODIFIER_STALE_SESSION_MESSAGE, staleSession: true });
     return;
   }
   if (baseShape === null) throw new Error("Prepare an object before previewing the modifier");
-  const selected = request.edgeIds.map((id) => ({ id, edge: edgeHandles[id], owner: edgeOwners[id] })).filter((entry): entry is { id: number; edge: ShapeHandle; owner: number } => entry.edge !== undefined);
+  if (request.type === "largest") {
+    if (request.edgeIds.every((id) => edgeHandles[id] === undefined)) throw new Error("Select at least one highlighted edge");
+    const found = await largestWorkingAmount(request, halter);
+    post({ type: "largest", requestId: request.requestId, amount: found?.amount ?? null, ...(found?.endAmount !== undefined ? { endAmount: found.endAmount } : {}) });
+    return;
+  }
+  const selected =request.edgeIds.map((id) => ({ id, edge: edgeHandles[id], owner: edgeOwners[id] })).filter((entry): entry is { id: number; edge: ShapeHandle; owner: number } => entry.edge !== undefined);
   const selectedFaces = request.kind === "deleteFace"
     ? (request.faceIds ?? []).map((id) => ({ id, face: faceHandles[id], owner: faceOwners[id] })).filter((entry): entry is { id: number; face: ShapeHandle; owner: number } => entry.face !== undefined)
     : [];
@@ -1204,6 +1613,8 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
   // Sharp inner corners rounded or chamfered first so the picked edges went through, and the size they got.
   const innerCorners = { count: 0, amount: Infinity };
   let result: ShapeHandle | null = null;
+  // The preview leaves the kernel as a mesh, BREP text and edge points: no handle made from here on is kept.
+  const mark = activeCad.checkpoint();
   try {
     // The lid (#1154) is a new body made from the whole one, not a change to each of its solids.
     if (request.kind === "lid") {
@@ -1218,8 +1629,91 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
       let component: ShapeHandle;
       // The edges a plain chamfer or fillet went over, for the check on faces it had no business with (#1503).
       let treatedEdges: ShapeHandle[] | null = null;
+      let secondTry = false;
       if (request.kind === "shell") {
-        component = shellSolid(activeCad, solid, request.amount, request.shellOpenings ?? "none", request.shellEdges);
+        // A threaded rod or screw is hollowed through its core, a loft through its own cavity; the floor of its own
+        // hollows them the same way (Antigravity round 34: the plain shell over a thread ran past the time limit).
+        const core = threadShellCore;
+        const loftCavity = request.shellLoftCavity;
+        const ownHollow: ((thickness: number) => ShapeHandle | null) | undefined = baseSolids.length !== 1
+          ? undefined
+          : core
+            ? (thickness) => shellThreadByCore(activeCad, solid, core, thickness, request.shellOpenings ?? "none", request.shellEdges)
+            : loftCavity ? (thickness) => shellLoftByCavity(activeCad, solid, loftCavity, thickness, request.shellOpenings ?? "none") : undefined;
+        component = ownHollow?.(request.amount) ?? shellSolid(activeCad, solid, request.amount, request.shellOpenings ?? "none", request.shellEdges);
+        // A floor of its own (#2466) goes in before everything that stands on the floor. A stacking foot or a Gridfinity
+        // floor sets the floor itself.
+        const floor = request.shellStack || normalizeShellGrid(request.shellGrid) ? null : normalizeShellFloor(request.shellFloor, request.amount, request.shellOpenings ?? "none");
+        if (floor !== null) {
+          const floored = shellFloorSolid(activeCad, solid, component, request.amount, floor, request.shellOpenings ?? "none", request.shellEdges, ownHollow);
+          if (floored !== component) activeCad.release(component);
+          component = floored;
+        }
+        const floorThickness = floor ?? request.amount;
+        // The shelf ledge (#1663). Its top, so the dividers end level with it and a shelf plate lies on both. It goes in
+        // after a stacking foot or a Gridfinity floor, measured from the floor they raise (Antigravity round 38): before
+        // them it lay a wall above the bottom, inside the raised floor, and narrowed the cavity the foot is cut from.
+        let shelfTop: number | null = null;
+        // Stacking first (the foot and the floor raised over it), then a Gridfinity floor on that floor, then dividers: only
+        // for a body hollowed with its top open.
+        const stack = request.shellStack && request.shellStack > 0 ? request.shellStack : 0;
+        const grid = normalizeShellGrid(request.shellGrid);
+        const dividers = normalizeShellDividers(request.shellDividers);
+        if (stack || grid || dividers) {
+          const open = shellOpenSides(request.shellOpenings);
+          if (open.length !== 1 || open[0] !== "top") throw new Error(grid ? GRID_NEEDS_TOP_MESSAGE : dividers ? DIVIDERS_NEEDS_TOP_MESSAGE : STACK_NEEDS_TOP_MESSAGE);
+        }
+        const bottom = activeCad.getBoundingBox(component).ymin;
+        let floorTop: number | null = null;
+        if (stack) {
+          // A Gridfinity floor stands on a solid foot: hollow is left out with it.
+          const foot = normalizeShellStackFoot(request.shellStackFoot);
+          const footStyle = foot && grid ? { ...foot, hollow: false } : foot;
+          const stacked = shellStackSolid(activeCad, component, stack, request.amount, solid, footStyle);
+          if (stacked !== component) activeCad.release(component);
+          component = stacked;
+          // A hollow foot's floor lies on the plate, a wall thick.
+          floorTop = footStyle?.hollow ? bottom + request.amount : bottom + shellStackFloor(stack, request.amount);
+        }
+        if (grid) {
+          // On a stacking floor the sockets start where that floor ends.
+          const lift = floorTop === null ? 0 : floorTop - bottom - GRIDFINITY_FLOOR;
+          const floored = shellGridSolid(activeCad, solid, component, grid, lift);
+          floorTop = bottom + lift + shellGridFloor(grid);
+          if (floored !== component) activeCad.release(component);
+          component = floored;
+        }
+        if (request.shellShelf && request.shellShelf > 0) {
+          const raisedFloorTop = stack || grid ? floorTop : null;
+          const shelfFloor = raisedFloorTop === null ? floorThickness : raisedFloorTop - activeCad.getBoundingBox(component).ymin;
+          shelfTop = activeCad.getBoundingBox(component).ymin + shelfFloor + clampShellShelfHeight(request.shellShelfHeight ?? DEFAULT_SHELL_SHELF_HEIGHT);
+          const open = shellOpenSides(request.shellOpenings);
+          // Open at the top the plates come in from above; open at the front or a side instead they slide in level (#2188).
+          const entry = shellShelfEntry(open);
+          if (!entry) throw new Error(SHELF_NEEDS_TOP_MESSAGE);
+          const levels = shellShelfLevels(request.shellShelf, request.shellShelfHeight ?? DEFAULT_SHELL_SHELF_HEIGHT, request.shellShelfCount, request.shellShelfSpacing, entry);
+          const shelved = entry === "top"
+            ? shellShelvesSolid(activeCad, component, levels, request.amount, request.shellShelfSlope === true, shelfFloor)
+            : shellSideShelvesSolid(activeCad, component, levels, request.amount, request.shellShelfSlope === true, open, shelfFloor);
+          if (shelved !== component) activeCad.release(component);
+          component = shelved;
+        }
+        // With a Gridfinity floor no dividers (its bins fill the cells): a design saved with both keeps its floor.
+        if (dividers && !grid) {
+          // In a stackable box the dividers end under the foot of the box above.
+          const divided = shellDividersSolid(activeCad, solid, component, dividers, floorTop, shelfTop, stack ? shellStackRoom(stack) : 0);
+          // Scoops alone, none of them in a compartment, leave the body as it came: it is handed back itself, not a
+          // new one, and letting it go here took the result away (and let it go a second time at the end).
+          if (divided !== component) activeCad.release(component);
+          component = divided;
+        }
+      } else if (request.kind === "offset" && offsetTorus && !request.offsetSideways && baseSolids.length === 1) {
+        // The kernel's offset of a torus fails once the tube grows wider than the ring (#2187); the offset of a torus
+        // is the torus with the tube grown by the distance, the same with round or sharp corners.
+        const { primitive, scale } = offsetTorus;
+        const radii = offsetTorusRadii(primitive.majorRadius, primitive.minorRadius, request.amount, request.offsetShrink === true, scale);
+        if (!radii) throw new Error(CANNOT_OFFSET_MESSAGE);
+        component = reconstructPrimitiveSolid(activeCad, { ...primitive, ...radii });
       } else if (request.kind === "offset") {
         component = (request.offsetSideways ? offsetSolidSideways : offsetSolid)(activeCad, solid, request.amount, request.offsetShrink === true, request.shellEdges);
       } else if (request.kind === "deleteFace") {
@@ -1230,12 +1724,26 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
       } else {
         try {
           component = treatEdges(activeCad, solid, componentEdges, request);
+          if (isPlainTreatment(request) && cadTreatmentCrossesFaces(activeCad, solid, component, isFatalKernelFault)) {
+            // "Valid", but with faces running through each other: the other ways below are tried as for a refusal.
+            releaseHandles(activeCad, [component]);
+            throw new Error("The chosen size creates invalid or overlapping edge geometry");
+          }
           treatedEdges = componentEdges;
         } catch (error) {
           if (isFatalKernelFault(error)) throw error;
-          const retried = treatWithCornerEdges(activeCad, solid, componentEntries, request);
-          const pastCorners = retried ? null : treatPastInnerCorners(activeCad, solid, componentEntries, request);
-          if (!retried && !pastCorners) {
+          const otherStart = treatFromOtherStart(activeCad, solid, componentEntries, request);
+          const nearLimit = otherStart ? null : treatEdgesNearLimit(activeCad, solid, componentEdges, request);
+          const retried = otherStart || nearLimit ? null : treatWithCornerEdges(activeCad, solid, componentEntries, request);
+          const pastCorners = otherStart || nearLimit || retried ? null : treatPastInnerCorners(activeCad, solid, componentEntries, request);
+          secondTry = true;
+          if (otherStart) {
+            component = otherStart.component;
+            treatedEdges = otherStart.edges;
+          } else if (nearLimit) {
+            component = nearLimit;
+            treatedEdges = componentEdges;
+          } else if (!retried && !pastCorners) {
             const rawMessage = error instanceof Error ? error.message : String(error ?? "");
             // A curve bending round the outside tighter than the radius is said with its number and marked (#1473).
             const bend = request.kind === "fillet" && !request.concave
@@ -1243,8 +1751,7 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
               : null;
             if (bend) throw new EdgeTreatmentError(tightBendMessage(bend.radius), bend.edgeIds, bend.radius);
             throw new EdgeTreatmentError(rawMessage, culpritEdgeIds(activeCad, solid, componentEntries, request, error));
-          }
-          if (retried) {
+          } else if (retried) {
             component = retried.component;
             cornerEdgeIds.push(...retried.edgeIds);
             treatedEdges = [...componentEdges, ...retried.edgeIds.map((id) => edgeHandles[id])];
@@ -1265,10 +1772,15 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
       }
       // On faceted holes from a mesh boolean the kernel can hand back a "valid" solid with a whole hole filled in
       // (#1503): a face far from every treated edge is gone. Refused like any other size the kernel cannot do.
-      const plainTreatment = request.kind === "chamfer" || (request.kind === "fillet" && !request.concave);
-      if (plainTreatment && treatedEdges && cadTreatmentLostFaces(activeCad, solid, treatedEdges, component) > 0) {
+      const plainTreatment = isPlainTreatment(request);
+      if (plainTreatment && treatedEdges && cadTreatmentLostFaces(activeCad, solid, treatedEdges, component, cadTreatmentReach(request.amount, request.endAmount, request.kind === "chamfer" ? request.chamferAngle : undefined)) > 0) {
         releaseHandles(activeCad, [component]);
         throw new Error(TREATMENT_LOST_FACES_MESSAGE);
+      }
+      // The other ways round a refusal can cross faces as well (the inner corners look for themselves).
+      if (secondTry && plainTreatment && cadTreatmentCrossesFaces(activeCad, solid, component, isFatalKernelFault)) {
+        releaseHandles(activeCad, [component]);
+        throw new Error("The chosen size creates invalid or overlapping edge geometry");
       }
       componentResults.push(component);
     }
@@ -1290,21 +1802,23 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
     result = meshed.result;
     const deflection = meshed.deflection;
     const options = tessellationOptions(deflection);
-    const mesh = copyCadMesh(meshed.mesh);
+    // The side of an extruded curve in straight strips (#1696); the kernel keeps the triangulation it just made.
+    // A flat face the kernel left without triangles is capped from its rim (#1711).
+    const mesh = copyCadMesh(tessellateCappingFlatGaps(activeCad, result, options));
     const displayEdges = collectEdges(activeCad, result, 0).displayEdges;
     const brep = storedBrep(activeCad, result);
-    // One component is the body itself: its mesh, BREP and edges are the ones just made, copied
-    // rather than worked out a second time (the buffers above go to the page, so these need their own).
+    // One component is the body itself: its mesh, BREP and edges are the ones just made, named a second time
+    // rather than worked out or copied again. The page gets the same three arrays under both names; it only reads them.
     const components: CadModifierComponentMesh[] = componentResults.length === 1 ? [{
       owner: 0,
-      positions: mesh.positions.slice(),
-      normals: mesh.normals.slice(),
-      indices: mesh.indices.slice(),
+      positions: mesh.positions,
+      normals: mesh.normals,
+      indices: mesh.indices,
       triangleCount: mesh.triangleCount,
       brep,
       displayEdges,
     }] : componentResults.map((component, owner) => {
-      const componentMesh = copyCadMesh(activeCad.tessellate(component, options));
+      const componentMesh = copyCadMesh(tessellateCappingFlatGaps(activeCad, component, options));
       return {
         owner,
         positions: componentMesh.positions,
@@ -1317,20 +1831,53 @@ async function bearbeiteAnfrage(request: CadModifierWorkerRequest, halter: { cad
     });
     post(
       { type: "preview", requestId: request.requestId, positions: mesh.positions, normals: mesh.normals, indices: mesh.indices, triangleCount: mesh.triangleCount, brep, displayEdges, components, deflection, ...(cornerEdgeIds.length ? { cornerEdgeIds } : {}), ...(innerCorners.count ? { innerCorners: { count: innerCorners.count, amount: innerCorners.amount } } : {}) },
-      [
+      // Each buffer once: a buffer listed twice cannot be handed over.
+      [...new Set([
         mesh.positions.buffer,
         mesh.normals.buffer,
         mesh.indices.buffer,
         ...components.flatMap((component) => [component.positions.buffer, component.normals.buffer, component.indices.buffer]),
-      ],
+      ])],
     );
   } finally {
-    componentResults.forEach((component) => activeCad.release(component));
-    if (result !== null && componentResults.length > 1) activeCad.release(result);
+    // One let go already (a mesh treatment frees its copies before it fails) must not hide the error, nor keep the rest.
+    for (const component of componentResults) {
+      try {
+        activeCad.release(component);
+      } catch (error) {
+        if (isFatalKernelFault(error)) throw error;
+      }
+    }
+    try {
+      if (result !== null && componentResults.length > 1) activeCad.release(result);
+    } catch (error) {
+      if (isFatalKernelFault(error)) throw error;
+    }
+    releaseSince(activeCad, mark);
   }
 }
 
-self.onmessage = async (event: MessageEvent<CadModifierWorkerRequest>) => {
+// One request after the other: while one waits (for a fresh kernel after a crash in the size search) the next would
+// prepare another body under it, and the waiting one would then put its old body back over that.
+let requestChain: Promise<void> = Promise.resolve();
+
+self.onmessage = (event: MessageEvent<CadModifierWorkerRequest>) => {
+  requestChain = requestChain.then(() => handleMessage(event)).catch(() => undefined);
+  // Handed back, so a caller that awaits the message (the perf and e2e tests) waits for its answer.
+  return requestChain;
+};
+
+async function handleMessage(event: MessageEvent<CadModifierWorkerRequest>) {
+  // Loaded ahead, so the first tool does not wait for the 21 MB download (#1612).
+  if (isWarmKernelMessage(event.data)) {
+    try {
+      await kernel();
+    } catch {
+      // Without WebAssembly SIMD kernel() throws before it starts loading; the page must still hear it.
+      self.postMessage(kernelStatusMessage("failed"));
+    }
+    return;
+  }
   const request = event.data;
   const halter: { cad: OcctKernel | null } = { cad: null };
   let error: unknown = null;
@@ -1361,8 +1908,9 @@ self.onmessage = async (event: MessageEvent<CadModifierWorkerRequest>) => {
   const rawMessage = error instanceof Error ? error.message : String(error ?? "");
   const errorName = error instanceof Error ? error.name : "";
   if (isCadModifierWasmMemoryFault(rawMessage, errorName) || isImportStlWasmFault(rawMessage) || isMissingValidatorFault(rawMessage)) {
+    // Taken down, not only let go: the old kernel holds its own WebAssembly memory until it is disposed of.
     if (halter.cad) releaseSession(halter.cad);
-    kernelPromise = null;
+    verwirfKernel(halter.cad);
     const message = isImportStlWasmFault(rawMessage)
       ? "The selected mesh could not be converted into a closed CAD solid. The CAD kernel reset; try Separate Parts, ungrouping, or simplifying the object before adding edge features."
       : isMissingValidatorFault(rawMessage)
@@ -1376,7 +1924,7 @@ self.onmessage = async (event: MessageEvent<CadModifierWorkerRequest>) => {
     });
     return;
   }
-  const kernelRefused = request.type === "preview" && (rawMessage.includes("WebAssembly.Exception") || rawMessage.includes("fillet:") || rawMessage.includes("chamfer:") || rawMessage.includes("chamferDistAngle:"));
+  const kernelRefused = request.type === "preview" && (rawMessage.includes("WebAssembly.Exception") || rawMessage.includes("fillet:") || rawMessage.includes("filletVariable:") || rawMessage.includes("chamfer:") || rawMessage.includes("chamferDistAngle:"));
   const message = kernelRefused
     ? request.kind === "deleteFace"
       ? DELETE_FACES_UNCHANGED_MESSAGE
@@ -1391,8 +1939,9 @@ self.onmessage = async (event: MessageEvent<CadModifierWorkerRequest>) => {
     post({ type: "error", requestId: request.requestId, message: rawMessage, failedEdgeIds: error.failedEdgeIds, tightestBend: error.tightestBend });
     return;
   }
-  const failedEdgeIds = kernelRefused && error instanceof EdgeTreatmentError ? error.failedEdgeIds : undefined;
+  // A scoop keeps the kernel's own words, which the panel translates, and marks the edges that refuse alone as well.
+  const failedEdgeIds = (kernelRefused || rawMessage.includes("filletConcave:")) && error instanceof EdgeTreatmentError ? error.failedEdgeIds : undefined;
   post({ type: "error", requestId: request.requestId, message, ...(failedEdgeIds ? { failedEdgeIds } : {}) });
-};
+}
 
 export {};

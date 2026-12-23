@@ -1,0 +1,336 @@
+"use client";
+
+import { GuideHelpLink } from "@/components/GuideHelpLink";
+import { MovableToolPanel } from "@/components/workplane/MovableToolPanel";
+import { Check, X } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { markEscapeHandled } from "@/lib/escapeHandled";
+import { numberLocale, t } from "@/lib/i18n";
+import {
+  CUSTOM_MAGNET_SIZE,
+  MAGNET_POCKET_SIZES,
+  magnetPocketMeasures,
+  magnetPocketSummary,
+  magnetSizeFromId,
+  magnetSizeId,
+  magnetSizeName,
+  normalizeMagnetPocketSpec,
+  type MagnetPocketSpec,
+} from "@/lib/magnetPocket";
+import type { ThreadInsertResult } from "@/lib/threadInsert";
+import type { ThreadInsertFace } from "@/lib/threadInsertGeometry";
+import { displayToMillimeters, lengthDisplayUnit, millimetersToDisplay, parseMeasurementInput } from "@/lib/measurementUnits";
+import { useLanguage } from "@/lib/useLanguage";
+import { SpotCornerFields } from "@/components/workplane/SpotCornerFields";
+import type { SpotCorner } from "@/lib/threadInsertGeometry";
+import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
+
+type Coordinates = { x: number; y: number };
+const DEFAULT_COORDINATE_UNITS: Pick<WorkplaneWorkspaceSettings, "units" | "scale"> = { units: "Metric (Default)", scale: "1:1 (millimeters)" };
+
+/** The part that meets the picked spot, for the same pocket facing it (magnetPocketGeometry.ts). */
+export type MagnetPartnerState =
+  | { state: "none" }
+  | { state: "looking" }
+  | { state: "missing" }
+  | { state: "unreadable"; name: string }
+  | { state: "found"; shapeId: string; name: string; face: ThreadInsertFace; fingerprint: string };
+
+/**
+ * "Magnet pocket": the magnet's size, the spot picked on the part, whether the part has the wall and the depth for the
+ * pocket, and whether the part that meets it there gets the same pocket facing it. The ring on the part is green where
+ * the pocket may be made, red where not, as the thread insert's.
+ */
+export function MagnetPocketPanel({
+  targetName,
+  spec,
+  both,
+  partner,
+  partnerResult,
+  result,
+  ready,
+  busy,
+  made,
+  coordinates,
+  workspace = DEFAULT_COORDINATE_UNITS,
+  corner,
+  allCorners,
+  cornersProblem,
+  centerAvailable,
+  onSpec,
+  onBoth,
+  onCoordinates,
+  onCorner,
+  onAllCorners,
+  onCenter,
+  onRepick,
+  onApply,
+  onCancel,
+}: {
+  targetName: string;
+  spec: MagnetPocketSpec;
+  /** The same pocket in the part that meets the spot. */
+  both: boolean;
+  partner: MagnetPartnerState;
+  /** What the partner offers at its spot; null without one. */
+  partnerResult: ThreadInsertResult | null;
+  /** What the part offers at the picked spot; null before a spot is picked. */
+  result: ThreadInsertResult | null;
+  ready: boolean;
+  busy: boolean;
+  /** How many pockets were made since the tool opened: it stays open for the next spot. */
+  made: number;
+  coordinates: Coordinates | null;
+  /** Workspace unit and scale used to format and parse the X/Y position fields. */
+  workspace?: Pick<WorkplaneWorkspaceSettings, "units" | "scale">;
+  /** The corner of the face the spot is measured from, and one spot in each of the four corners. */
+  corner: SpotCorner;
+  allCorners: boolean;
+  cornersProblem: "blocked" | "close" | null;
+  centerAvailable: boolean;
+  onSpec: (spec: MagnetPocketSpec) => void;
+  onBoth: (both: boolean) => void;
+  onCoordinates: (x: number, y: number) => void;
+  onCorner: (corner: SpotCorner) => void;
+  onAllCorners: (on: boolean) => void;
+  onCenter: () => void;
+  onRepick: () => void;
+  onApply: () => void;
+  onCancel: () => void;
+}) {
+  useLanguage();
+  const title = t("magnetPocket.title");
+  const millimetres = (value: number) => (Math.round(value * 100) / 100).toLocaleString(numberLocale());
+  const unit = lengthDisplayUnit(workspace);
+  const formatCoordinate = (mm: number) => {
+    const display = millimetersToDisplay(mm, workspace);
+    const decimals = unit.millimetersPerUnit > 1 ? 3 : 2;
+    const factor = 10 ** decimals;
+    return (Math.round(display * factor) / factor).toLocaleString(numberLocale(), { maximumFractionDigits: decimals });
+  };
+  const focusedRef = useRef<"x" | "y" | "diameter" | "height" | "gap" | null>(null);
+  const entryValueRef = useRef<number | null>(null);
+  const [xText, setXText] = useState("");
+  const [yText, setYText] = useState("");
+  const [diameterText, setDiameterText] = useState(millimetres(spec.diameter));
+  const [heightText, setHeightText] = useState(millimetres(spec.height));
+  const [gapText, setGapText] = useState(millimetres(spec.gap));
+  useEffect(() => {
+    if (busy) {
+      focusedRef.current = null;
+      entryValueRef.current = null;
+    } else if ((!ready || !coordinates) && (focusedRef.current === "x" || focusedRef.current === "y")) {
+      focusedRef.current = null;
+      entryValueRef.current = null;
+    }
+  }, [busy, ready, coordinates]);
+  useEffect(() => { if (focusedRef.current !== "x") setXText(coordinates ? formatCoordinate(coordinates.x) : ""); }, [coordinates?.x, ready, unit.label, unit.millimetersPerUnit]);
+  useEffect(() => { if (focusedRef.current !== "y") setYText(coordinates ? formatCoordinate(coordinates.y) : ""); }, [coordinates?.y, ready, unit.label, unit.millimetersPerUnit]);
+  useEffect(() => { if (focusedRef.current !== "diameter") setDiameterText(millimetres(spec.diameter)); }, [spec.diameter]);
+  useEffect(() => { if (focusedRef.current !== "height") setHeightText(millimetres(spec.height)); }, [spec.height]);
+  useEffect(() => { if (focusedRef.current !== "gap") setGapText(millimetres(spec.gap)); }, [spec.gap]);
+  const focusField = (field: "x" | "y" | "diameter" | "height" | "gap") => {
+    focusedRef.current = field;
+    if (field === "x") entryValueRef.current = coordinates ? coordinates.x : null;
+    else if (field === "y") entryValueRef.current = coordinates ? coordinates.y : null;
+    else entryValueRef.current = spec[field];
+  };
+  const blurField = (field: "x" | "y" | "diameter" | "height" | "gap") => {
+    if (focusedRef.current !== field) return;
+    focusedRef.current = null;
+    entryValueRef.current = null;
+    if (field === "x") setXText(coordinates ? formatCoordinate(coordinates.x) : "");
+    else if (field === "y") setYText(coordinates ? formatCoordinate(coordinates.y) : "");
+    else if (field === "diameter") setDiameterText(millimetres(spec.diameter));
+    else if (field === "height") setHeightText(millimetres(spec.height));
+    else setGapText(millimetres(spec.gap));
+  };
+  const onFieldKeyDown = (field: "x" | "y" | "diameter" | "height" | "gap", event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      markEscapeHandled(event.nativeEvent);
+      const saved = entryValueRef.current;
+      focusedRef.current = null;
+      entryValueRef.current = null;
+      if (field === "x" || field === "y") {
+        const value = saved ?? (coordinates ? coordinates[field] : null);
+        if (field === "x") setXText(value !== null ? formatCoordinate(value) : "");
+        else setYText(value !== null ? formatCoordinate(value) : "");
+        if (coordinates && saved !== null && coordinates[field] !== saved) {
+          onCoordinates(field === "x" ? saved : coordinates.x, field === "y" ? saved : coordinates.y);
+        }
+      } else {
+        const value = saved ?? spec[field];
+        if (field === "diameter") setDiameterText(millimetres(value));
+        else if (field === "height") setHeightText(millimetres(value));
+        else setGapText(millimetres(value));
+        if (saved !== null && spec[field] !== saved) {
+          onSpec({ ...spec, [field]: saved });
+        }
+      }
+      event.currentTarget.blur();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.currentTarget.blur();
+    }
+  };
+  const changeCoordinate = (axis: "x" | "y", text: string) => {
+    if (axis === "x") setXText(text);
+    else setYText(text);
+    if (!coordinates || busy || text.trim() === "") return;
+    const parsed = parseMeasurementInput(text);
+    if (Number.isFinite(parsed)) {
+      const mm = displayToMillimeters(parsed, workspace);
+      onCoordinates(axis === "x" ? mm : coordinates.x, axis === "y" ? mm : coordinates.y);
+    }
+  };
+  /** A typed measure is taken when it is a number, held within its limits. */
+  const changeMeasure = (field: "diameter" | "height" | "gap", text: string, setText: (text: string) => void) => {
+    setText(text);
+    const value = Number(text.replace(",", "."));
+    if (text.trim() !== "" && Number.isFinite(value)) onSpec(normalizeMagnetPocketSpec({ ...spec, [field]: value }));
+  };
+
+  const status = !ready
+    ? made > 0 ? t("magnetPocket.step.next", { count: made }) : t("magnetPocket.step.pick")
+    : !result || result.invalid
+      ? t("threadInsert.invalidMeasure")
+      : result.allowed
+        ? t("threadInsert.allowed", { wall: millimetres(result.wall), depth: millimetres(result.materialDepth) })
+        : null;
+  const problems = ready && result && !result.invalid && !result.allowed ? (
+    <>
+      {result.wallShort ? (
+        <span role="alert">
+          {t("magnetPocket.wallShort", { wall: millimetres(Math.max(0, result.wall)), required: millimetres(result.requiredWall), minimum: millimetres(Math.round(result.minimumOuterDiameter * 10 + 1) / 10) })}
+        </span>
+      ) : null}
+      {result.depthShort ? (
+        <span role="alert">{t("magnetPocket.depthShort", { depth: millimetres(result.materialDepth), required: millimetres(result.requiredDepth) })}</span>
+      ) : null}
+    </>
+  ) : null;
+  const partnerLine = !both || !ready || (allCorners && Boolean(coordinates))
+    ? null
+    : partner.state === "looking"
+      ? t("magnetPocket.partner.looking")
+      : partner.state === "missing" || partner.state === "none"
+        ? t("magnetPocket.partner.missing")
+        : partner.state === "unreadable"
+          ? t("magnetPocket.partner.unreadable", { name: partner.name })
+          : partnerResult?.allowed
+            ? t("magnetPocket.partner.found", { name: partner.name })
+            : t("magnetPocket.partner.blocked", { name: partner.name });
+  const allowed = Boolean(ready && result?.allowed && !(allCorners && cornersProblem));
+  const sizeId = magnetSizeId(spec);
+
+  return (
+    <MovableToolPanel className="edge-modifier-panel thread-insert-panel magnet-pocket-panel" ariaLabel={title}>
+      {(handleProps) => (<>
+      <div className="edge-modifier-header movable" title={t("panel.moveHint")} {...handleProps}>
+        <div>
+          <strong>{title}</strong>
+          <span>{t("magnetPocket.subtitle")}</span>
+        </div>
+        <div className="panel-header-actions">
+          <GuideHelpLink section="magnetPocket" />
+          <button type="button" aria-label={t("magnetPocket.cancel")} onClick={onCancel}><X size={20} /></button>
+        </div>
+      </div>
+
+      <div className="edge-modifier-target">
+        <strong>{targetName}</strong>
+        {status ? <span role="status">{status}</span> : null}
+        {problems}
+      </div>
+
+      <label className="edge-modifier-field">
+        <span>{t("magnetPocket.size")}</span>
+        <select
+          value={sizeId}
+          disabled={busy}
+          onChange={(event) => {
+            const size = magnetSizeFromId(event.target.value);
+            if (size) onSpec({ ...spec, diameter: size.diameter, height: size.height });
+          }}
+        >
+          {MAGNET_POCKET_SIZES.map((size) => (
+            <option key={`${size.diameter}x${size.height}`} value={`${size.diameter}x${size.height}`}>{t("magnetPocket.sizeOption", { size: magnetSizeName(size) })}</option>
+          ))}
+          <option value={CUSTOM_MAGNET_SIZE}>{t("magnetPocket.custom")}</option>
+        </select>
+      </label>
+      <div className="edge-modifier-field">
+        <div className="shell-opening-options">
+          <label>
+            <span>{t("magnetPocket.diameter")}</span>
+            <input type="text" inputMode="decimal" aria-label={t("magnetPocket.diameter")} value={diameterText} disabled={busy} onFocus={() => focusField("diameter")} onBlur={() => blurField("diameter")} onKeyDown={(event) => onFieldKeyDown("diameter", event)} onChange={(event) => changeMeasure("diameter", event.target.value, setDiameterText)} />
+          </label>
+          <label>
+            <span>{t("magnetPocket.height")}</span>
+            <input type="text" inputMode="decimal" aria-label={t("magnetPocket.height")} value={heightText} disabled={busy} onFocus={() => focusField("height")} onBlur={() => blurField("height")} onKeyDown={(event) => onFieldKeyDown("height", event)} onChange={(event) => changeMeasure("height", event.target.value, setHeightText)} />
+          </label>
+        </div>
+      </div>
+      <label className="edge-modifier-field">
+        <span>{t("magnetPocket.gap")}</span>
+        <input type="text" inputMode="decimal" value={gapText} disabled={busy} onFocus={() => focusField("gap")} onBlur={() => blurField("gap")} onKeyDown={(event) => onFieldKeyDown("gap", event)} onChange={(event) => changeMeasure("gap", event.target.value, setGapText)} />
+      </label>
+      <label className="edge-modifier-check" title={t("magnetPocket.wellHint")}>
+        <input type="checkbox" checked={spec.well} disabled={busy} onChange={(event) => onSpec({ ...spec, well: event.currentTarget.checked })} />
+        <span>{t("magnetPocket.well")}</span>
+      </label>
+      <div className="edge-modifier-target">
+        <span>{magnetPocketSummary(magnetPocketMeasures(spec))}</span>
+      </div>
+      <label className="edge-modifier-check" title={t("magnetPocket.bothHint")}>
+        <input type="checkbox" checked={both} disabled={busy} onChange={(event) => onBoth(event.currentTarget.checked)} />
+        <span>{t("magnetPocket.both")}</span>
+      </label>
+      {partnerLine ? <div className="edge-modifier-target"><span role="status">{partnerLine}</span></div> : null}
+
+      {ready ? (
+        <>
+          {coordinates ? (
+            <div className="edge-modifier-field">
+              <span>{t("threadInsert.position")}</span>
+              <div className="shell-opening-options">
+                <label>
+                  <span>X ({unit.label})</span>
+                  <input type="text" inputMode="decimal" aria-label={t("threadInsert.positionX")} value={xText} disabled={busy} onFocus={() => focusField("x")} onBlur={() => blurField("x")} onKeyDown={(event) => onFieldKeyDown("x", event)} onChange={(event) => changeCoordinate("x", event.target.value)} />
+                </label>
+                <label>
+                  <span>Y ({unit.label})</span>
+                  <input type="text" inputMode="decimal" aria-label={t("threadInsert.positionY")} value={yText} disabled={busy} onFocus={() => focusField("y")} onBlur={() => blurField("y")} onKeyDown={(event) => onFieldKeyDown("y", event)} onChange={(event) => changeCoordinate("y", event.target.value)} />
+                </label>
+              </div>
+              <span>{t("threadInsert.positionHint")}</span>
+            </div>
+          ) : null}
+          {coordinates ? <SpotCornerFields corner={corner} allCorners={allCorners} problem={cornersProblem} busy={busy} onCorner={onCorner} onAllCorners={onAllCorners} /> : null}
+          <div className="edge-modifier-field shell-openings">
+            <div className="shell-opening-options">
+              <button type="button" disabled={!centerAvailable || busy} onClick={onCenter}>{t("threadInsert.center")}</button>
+            </div>
+            <span>{centerAvailable ? t("threadInsert.centerHint") : t("threadInsert.centerNone")}</span>
+          </div>
+          <div className="edge-modifier-field"><span>{t("magnetPocket.dragHint")}</span></div>
+        </>
+      ) : null}
+      <div className="edge-modifier-field"><span>{t("magnetPocket.polarityHint")}</span></div>
+
+      <div className="edge-modifier-footer">
+        <button type="button" className="secondary" onClick={ready ? onRepick : onCancel}>
+          {ready ? t("threadInsert.repick") : made > 0 ? t("threadInsert.done") : t("common.cancel")}
+        </button>
+        <button type="button" className="primary" disabled={!allowed || busy} onClick={onApply}>
+          <Check size={17} />
+          {t("magnetPocket.apply")}
+        </button>
+      </div>
+      </>)}
+    </MovableToolPanel>
+  );
+}

@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   createSpringGeometry,
+  MAX_SPRING_QUALITY,
+  MAX_SPRING_TURNS,
+  MAX_SPRING_VERTICES,
   normalizeSpringTurns,
   normalizeSpringWire,
+  springBuildPlan,
+  springRingSegments,
   springSettings,
   springTurnLimits,
+  springWireLimits,
 } from "@/lib/springGeometry";
 
 type Position = {
@@ -131,5 +137,68 @@ describe("spring geometry", () => {
     expect(normalizeSpringWire(50, 20, 30)).toBe(8);
     expect(normalizeSpringWire(0.01, 20, 30)).toBe(0.3);
     expect(springSettings({}, 20, 30)).toEqual({ wire: 3, turns: 6, quality: 36, hand: "right" });
+  });
+
+  it("thins the wire of a spring too small for the thinnest one (Antigravity round 15)", () => {
+    // Down to 0.6 mm across the 0.3 mm wire filled the middle, and a spring lower than 0.6 mm was less high than its wire.
+    for (let d = 0.2; d <= 1.2; d += 0.05) {
+      for (let h = 0.2; h <= 1.2; h += 0.05) {
+        const plan = springBuildPlan({ width: d, depth: d, height: h });
+        expect(plan.coilRadius, `${d} x ${h}`).toBeGreaterThan(plan.wireRadius);
+        expect(plan.settings.wire, `${d} x ${h}`).toBeLessThan(h);
+        // One turn clears itself: the wire's end stands a wire's thickness or more above its start.
+        expect(plan.span / plan.settings.turns, `${d} x ${h}`).toBeGreaterThanOrEqual(plan.settings.wire);
+      }
+    }
+    const tiny = createSpringGeometry({ width: 0.4, depth: 0.4, height: 0.5 });
+    const position = tiny.getAttribute("position") as unknown as Position;
+    expect([...edgeUseCounts(position).values()].every((uses) => uses === 2)).toBe(true);
+    tiny.computeBoundingBox();
+    expect(tiny.boundingBox!.max.y - tiny.boundingBox!.min.y).toBeLessThanOrEqual(0.5 + 1e-6);
+    expect(springWireLimits(0.5, 5)).toEqual({ min: 0.24, max: 0.24 });
+    // From 0.625 mm on the limits are what they were.
+    expect(springWireLimits(0.625, 5)).toEqual({ min: 0.3, max: 0.3 });
+    expect(springWireLimits(0.7, 0.7)).toEqual({ min: 0.3, max: 0.3 });
+    expect(springWireLimits(20, 30)).toEqual({ min: 0.3, max: 8 });
+  });
+
+  it("caps stations per turn within the vertex budget without reducing turns", () => {
+    const worstOptions = {
+      width: 20,
+      depth: 20,
+      height: 200,
+      springTurns: MAX_SPRING_TURNS,
+      springWire: 1,
+      springQuality: MAX_SPRING_QUALITY,
+    };
+    const plan = springBuildPlan(worstOptions);
+    expect(plan.settings.turns).toBe(MAX_SPRING_TURNS);
+    expect(plan.settings.quality).toBe(MAX_SPRING_QUALITY);
+
+    const worst = createSpringGeometry(worstOptions);
+    const position = worst.getAttribute("position") as unknown as Position;
+    const triangles = position.count / 3;
+    const ringSegments = springRingSegments(plan.settings.quality);
+    expect(triangles).toBeLessThanOrEqual(2 * MAX_SPRING_VERTICES + 2 * ringSegments);
+    expect(triangles).toBe(103_728);
+    expect(signedVolume(position)).toBeGreaterThan(0);
+
+    const box = worst.boundingBox!;
+    expect(box.max.x - box.min.x).toBeCloseTo(20, 2);
+    expect(box.max.z - box.min.z).toBeCloseTo(20, 2);
+    expect(box.min.y).toBeCloseTo(0, 2);
+    expect(box.max.y).toBeCloseTo(200, 2);
+
+    // Fewer turns at max quality stay uncapped.
+    const sixTurns = createSpringGeometry({
+      width: 20,
+      depth: 20,
+      height: 40,
+      springTurns: 6,
+      springWire: 1,
+      springQuality: MAX_SPRING_QUALITY,
+    });
+    const sixPos = sixTurns.getAttribute("position") as unknown as Position;
+    expect(sixPos.count / 3).toBe(2 * (6 * MAX_SPRING_QUALITY * ringSegments) + 2 * ringSegments);
   });
 });

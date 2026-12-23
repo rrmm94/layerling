@@ -15,26 +15,205 @@ In alto, passa da {{ui:editor.modeGeometry}} a {{ui:editor.modeSketch}}. Nel gru
 
 L’editor mostra un foglio con una griglia: è la superficie su cui disegnare.
 
+Lo schizzo poggia sul piano di lavoro. Per disegnare su una faccia di un corpo, per esempio per un contorno che deve iniziare più in alto, appoggia prima il piano di lavoro su quella faccia con [[W]] (vedi [Vista e piano di lavoro](chapter:view-and-workplane)), poi inizia lo schizzo.
+
 ## Disegnare
 
-In modalità Schizzo, la barra multifunzione è divisa in sezioni:
+In modalità Schizzo, la barra multifunzione è divisa in sezioni. Qui sotto ogni strumento ha la propria scheda: cosa fai, un passaggio per riga, e dopo la freccia cosa succede. Il tasto a destra su una scheda seleziona lo strumento.
 
-- **Disegno:** {{ui:sketch.line}} crea segmenti rettilinei. Fai clic sui punti uno dopo l’altro; tenendo premuto [[Shift]], la nuova linea si aggancia a incrementi di 15°, comprese le direzioni orizzontale e verticale. La lunghezza e l’angolo della nuova linea sono mostrati vicino al puntatore. Puoi anche digitare la lunghezza desiderata: vedi [Disegnare linee con valori numerici](#disegnare-linee-con-valori-numerici). {{ui:sketch.arc}} disegna un vero arco circolare attraverso tre punti: fai clic prima sulle due estremità, poi sul punto attraverso cui deve passare l’arco. Fino al terzo clic, un’anteprima segue il puntatore e un messaggio indica il raggio. Se fai clic su un punto esistente, l’estremità vi si unisce e puoi chiudere il contorno con un arco. [[Esc]] elimina i punti già inseriti e torna a {{ui:sketch.select}}. Dopo la creazione, l’arco è geometria normale composta da punti e curve: puoi spostarlo, tagliarlo o cancellarlo come qualsiasi altra linea. {{ui:sketch.bezier}} si modella con le maniglie: fai clic su un punto e trascina nella direzione in cui la linea deve proseguire, come con lo strumento Penna di Illustrator o Inkscape. Più trascini, più la curva si piega. Anche il tratto verso il punto successivo si incurva mentre trascini, così vedi subito il risultato. Se trascinare mentre posizioni un punto ti risulta scomodo, per esempio se arrivi da Tinkercad e vuoi semplicemente fare clic sui punti, scegli {{ui:sketch.smooth}}. {{ui:sketch.smooth}} crea un percorso morbido attraverso i punti su cui fai clic. Per chiudere il contorno, alla fine fai clic di nuovo sul primo punto. Per terminare la serie di segmenti senza chiudere il contorno, fai clic destro senza spostare il puntatore oppure fai doppio clic sull’ultimo punto.
-- **{{ui:sketch.freehand}}:** disegna con la penna, un dito o il mouse, come sulla carta. Quando lo sollevi, la linea diventa punti normali: un angolo dove ha svoltato bruscamente, punti morbidi in mezzo, solo quanti ne servono alla forma, così ognuno si può trascinare dopo. Ingrandisci per i dettagli fini: più guardi da vicino, più la linea segue fedelmente la tua mano. Una linea che finisce dove è iniziata si chiude in un contorno che può diventare un corpo; una aperta resta una linea, per {{ui:sketch.stroke}} o come percorso di sweep. Si può iniziare anche su linee e su un'immagine modello, così un'immagine si ricalca a mano. Un tratto che inizia o finisce su un'estremità aperta prosegue quella linea, così una forma si può disegnare in più tratti.
-- **Forme:** {{ui:sketch.addShape}} propone contorni già pronti: {{ui:sketch.rectangle}}, {{ui:sketch.circle}}, {{ui:sketch.ellipse}}, {{ui:sketch.halfCircle}}, {{ui:sketch.pieSlice}}, {{ui:sketch.boltCircle}} (un disco con fori), {{ui:sketch.triangle}}, {{ui:sketch.hexagon}}, {{ui:sketch.polygon}} e {{ui:sketch.star}}. Fai clic su una forma per inserirla all’origine dello schizzo oppure trascinala dal menu nella posizione desiderata. In fondo al menu, {{ui:sketch.polygonSides}} imposta il numero di lati del poligono e di punte della stella; {{ui:sketch.starInner}} determina quanto le rientranze della stella si avvicinano al centro (dal 10 al 90% del raggio esterno). Entrambi i valori si applicano alla forma successiva che aggiungi. Come tutte le forme dello schizzo, in seguito sono composte da normali punti d’angolo, che puoi spostare, arrotondare o smussare singolarmente. Il rettangolo parte con la larghezza e la profondità impostate per il parallelepipedo in {{ui:workspace.shapeDefaults}} nelle impostazioni, il cerchio e l'ellisse con la larghezza del cilindro; senza un valore proprio, e per le altre forme, misurano 20 mm.
-- **Sovrapposizioni:** se sovrapponi due contorni chiusi, restano due corpi separati che si uniranno nell’editor 3D; la sovrapposizione non crea un foro. Un foro si ottiene solo quando un contorno è interamente contenuto in un altro. Spostare i contorni non unisce le linee nei punti in cui si incrociano, quindi puoi separarli di nuovo. Se invece disegni una linea che attraversa altre linee, layerling inserisce un punto a ogni intersezione.
-- **Selezione:** {{ui:sketch.select}} sposta punti e linee. Facendo clic all’interno di un contorno chiuso selezioni tutto il contorno, così puoi trascinarlo o ridimensionarlo subito; all’interno di un foro selezioni il foro. Il riquadro della selezione ha otto maniglie: quelle agli angoli modificano insieme larghezza e altezza, mantenendo le proporzioni mentre tieni premuto [[Shift]]. Quelle sui lati modificano una sola dimensione. {{ui:sketch.keepProportions}} nella barra che appare mantiene le proporzioni senza [[Shift]]: angoli e lati ridimensionano allora allo stesso modo in entrambe le direzioni e, digitando una larghezza o un’altezza, cambia anche l’altra misura. layerling ricorda questa impostazione. {{ui:sketch.lockOutline}} accanto blocca il contorno selezionato, come un corpo bloccato nell’editor 3D (anche [[Ctrl]]+[[L]] esegue lo stesso comando): non puoi più spostarlo, ridimensionarlo, ruotarlo o modificarlo; le linee diventano più chiare e i punti grigi, e le maniglie del riquadro diventano grigie e non rispondono più. Finché è selezionato, un clic sul lucchetto nel suo angolo lo sblocca. Puoi comunque iniziare una linea dai suoi angoli. {{ui:sketch.unlockOutline}} o un altro [[Ctrl]]+[[L]] sbloccano il contorno. Le frecce curve oltre gli angoli del riquadro ruotano l’intera selezione attorno al proprio centro: il valore sopra il puntatore mostra l’angolo; tenendo premuto [[Shift]], la rotazione procede a scatti di 15°. Mentre ruoti compare un anello: con il puntatore all'interno la rotazione scatta a incrementi di 22,5°, all'esterno procede a gradi interi, indipendentemente dalla griglia. [[R]] ruota un intero contorno chiuso di 45° a ogni pressione. Fai clic sull’indicatore della larghezza o dell’altezza per digitare una nuova misura, anche come somma (“60+12.5”) o percentuale (“150%”). I campi X e Y nella barra sopra lo schizzo mostrano dove si trova il centro della selezione, in mm dall'origine dello schizzo; digita un valore e si sposta esattamente lì, per esempio un foro a 12 mm dal centro. Y cresce verso l'alto, come nell'editor 3D. Tenendo premuto [[Shift]], un clic su un punto o una linea lo aggiunge alla selezione o lo rimuove, così puoi selezionarne diversi e spostarli insieme. Trascina un riquadro nello spazio vuoto per selezionare tutto ciò che contiene. Puoi trascinare anche una linea: si sposta usando le sue due estremità oppure, se fa parte di una selezione, si sposta l’intera selezione. I tasti freccia spostano la selezione di un passo della griglia; con [[Shift]] lo spostamento è più ampio. Tenendo premuto [[Shift]] mentre trascini, il movimento resta vincolato a un asse. {{ui:sketch.refine}} aggiunge un punto facendo clic su un segmento e ne rimuove uno facendo clic sul punto. Sono inoltre disponibili {{ui:sketch.erase}} (fai clic su un punto o una linea per cancellarlo; trascina un riquadro su più elementi per cancellare tutto ciò che contiene; se ci sono elementi selezionati, il pulsante cancella la selezione) e l’inserimento di un’immagine di riferimento con {{ui:sketch.addImage}}. Quando elimini un punto, layerling unisce i due punti vicini, mantenendo chiuso il contorno. Per chiudere una fessura, per esempio dopo aver cancellato un lato di un esagono, trascina un’estremità aperta sull’altra: si agganciano e diventano un unico punto, chiudendo di nuovo il contorno. Nel punto in cui una linea taglia un cerchio, i tratti che proseguono diritti vengono uniti: arco con arco, linea con linea, e il cerchio resta rotondo. Per cancellare solo un tratto di cerchio, per esempio per creare un angolo arrotondato, fai clic esattamente sull’arco tra due punti con la gomma; il resto rimane.
-- **Appunti:** {{ui:editor.tool.copy}}, {{ui:editor.tool.paste}}, {{ui:editor.tool.duplicate}} e {{ui:editor.tool.delete}} agiscono sui punti, sulle linee e sulle immagini selezionate, come nell’editor 3D; [[Ctrl]]+[[X]] taglia. Gli elementi incollati o duplicati vengono posizionati accanto all’originale, con uno spazio di 10 mm, nel primo punto libero in cui non toccano linee esistenti: non si uniranno mai agli elementi già presenti. Restano selezionati, così puoi trascinarli subito nella posizione corretta.
-- **Cronologia:** {{ui:sketch.undo}} e {{ui:sketch.redo}}.
-- **{{ui:sketch.viewControls}}:** {{ui:editor.tool.note}} (o [[N]]) inserisce una nota nello schizzo, come nell’editor 3D: il clic successivo la posiziona, ovunque, anche su una linea. Trascina il fermaglio per spostarla; un clic sul fermaglio comprime la scheda. Le note di uno schizzo appartengono al suo corpo: nella vista 3D stanno sopra un corpo creato con {{ui:sketch.extrude}} o {{ui:sketch.sweep}} e sul profilo disegnato di uno creato con {{ui:sketch.revolve}}, e si spostano con lui. Riaprendo lo schizzo compaiono tutte le note del corpo, comprese quelle inserite in 3D. {{ui:sketch.undo}} annulla una nota come una linea e {{ui:sketch.cancel}} scarta ciò che è cambiato nelle note. Maggiori dettagli nel capitolo Misurazioni e annotazioni.
-- **Vista:** sposta la vista con il tasto centrale del mouse oppure con [[Shift]] o [[Ctrl]] insieme al tasto destro, come nell’editor 3D. [[Home]] mostra l’intero schizzo; [[F]] ingrandisce la selezione oppure, se non c’è una selezione, tutto lo schizzo; [[+]] e [[−]] ingrandiscono e rimpiccioliscono la vista, come nell’editor 3D. Se non c’è una selezione, un doppio clic su un punto vuoto sposta la vista in modo che quel punto vada al centro, come nell’editor 3D; {{ui:workspace.doubleClickCentersView}} nelle impostazioni lo disattiva. {{ui:camera.tapeTools}} nella barra degli strumenti dello schizzo misura la distanza tra due punti. Anche lo schizzo mostra le misure appena fai clic su un elemento: la lunghezza di una linea oppure, per un punto, la lunghezza delle linee che vi si incontrano. Il pulsante {{ui:sketch.showMeasurements}} nella barra degli strumenti dello schizzo nasconde o mostra queste misure se sono d’intralcio, per esempio mentre modelli le curve; il metro a nastro continua a funzionare. Su una linea retta puoi fare clic sull’etichetta della misura e digitare la lunghezza in millimetri; [[Enter]] la applica e [[Esc]] annulla. La linea mantiene la propria direzione, il punto iniziale resta fermo e si spostano le linee all’altra estremità. Se selezioni un punto finale, si sposta quello. [[Alt]]+[[Enter]] allunga la linea in entrambe le direzioni attorno al suo centro. Sulle curve, l’etichetta mostra solo la lunghezza.
+### Strumenti di disegno
 
-Un corpo può essere creato solo da un contorno **chiuso**.
+::: icon=line {{ui:sketch.line}} | [[1]]
+Fai clic sui punti uno dopo l’altro.
+Tieni premuto [[Shift]] per agganciare la nuova linea a incrementi di 15°, comprese le direzioni orizzontale e verticale.
+=> La lunghezza e l’angolo della nuova linea compaiono vicino al puntatore.
+Per digitare quanto deve essere lunga, vedi [Disegnare linee con valori numerici](#disegnare-linee-con-valori-numerici).
+> Ogni punto su cui fai clic finisce sulla griglia di aggancio impostata in {{ui:inspector.snapGrid}}. Tenendo premuto [[Shift]] ha la precedenza il passo di 15°: la lunghezza procede comunque a passi di griglia, ma l’estremità può cadere tra le linee della griglia.
+:::
+
+::: icon=arc {{ui:sketch.arc}} | [[2]]
+Fai clic sulle due estremità dell’arco.
+Fai clic su un terzo punto attraverso cui deve passare l’arco.
+=> Fino al terzo clic un’anteprima segue il puntatore e il messaggio indica il raggio.
+=> Un’estremità cliccata su un punto esistente si unisce a esso, così un arco può chiudere un contorno.
+[[Esc]] elimina i punti inseriti finora e torna a {{ui:sketch.select}}.
+> Una volta disegnato, l’arco è geometria normale composta da punti e curve: puoi spostarlo, tagliarlo o cancellarlo come qualsiasi altra linea.
+:::
+
+::: icon=bezier {{ui:sketch.bezier}} | [[3]]
+Fai clic su un punto e trascina nella direzione in cui la linea deve proseguire, come con lo strumento Penna di Illustrator o Inkscape.
+=> Più trascini, più la curva si piega.
+=> Anche il tratto verso il nuovo punto si incurva mentre trascini, così vedi subito il risultato.
+=> Quando rilasci, si incurva anche la linea tratteggiata verso il puntatore: mostra il tratto successivo così come lo disegnerebbe un clic.
+> Arrivi da Tinkercad e vuoi solo fare clic sui punti? Scegli {{ui:sketch.smooth}}.
+> Il primo tratto si curva all’inizio solo se trascini anche sul primo punto. Con un semplice clic la linea ne esce dritta; per curvarla dopo, seleziona il punto con {{ui:sketch.select}} e trascina la sua maniglia.
+> Un punto su cui fai solo clic non tira nulla: tra due punti cliccati la linea resta dritta, come in Tinkercad. Le sue maniglie compaiono comunque, così puoi curvarla in seguito.
+> Con {{ui:sketch.bezierSplit}} ([[8]]) attivo nel gruppo Disegna, i nuovi punti Bézier trascinati nascono subito con maniglie separate: mentre trascini escono comunque simmetriche, poi ogni lato si regola da solo e layerling ricorda l’interruttore.
+:::
+
+::: icon=smooth {{ui:sketch.smooth}} | [[4]]
+Fai clic sui punti uno dopo l’altro.
+=> Traccia un percorso fluido attraverso i punti su cui fai clic.
+> Ai due estremi di una linea aperta la curva va dritta verso il punto successivo, quindi il primo e l’ultimo tratto si curvano meno degli altri. Per curvarne uno di più, seleziona il suo punto finale con {{ui:sketch.select}} e trascina la sua maniglia. In un contorno chiuso tutti i punti si curvano allo stesso modo.
+:::
+
+::: Chiudere o terminare una linea
+Per chiudere il contorno, alla fine fai clic di nuovo sul primo punto.
+Per terminare la serie di linee senza chiudere il contorno, fai clic destro senza spostare il puntatore oppure fai doppio clic sull’ultimo punto.
+Se a metà della serie passi a {{ui:sketch.line}}, {{ui:sketch.bezier}} o {{ui:sketch.smooth}}, la linea prosegue dall’ultimo punto.
+=> Un corpo nasce solo da un contorno **chiuso**.
+:::
+
+::: icon=freehand {{ui:sketch.freehand}} | [[5]]
+Disegna con la penna, un dito o il mouse, come sulla carta.
+=> Quando lo sollevi, la linea diventa punti normali: un angolo dove ha svoltato bruscamente, punti morbidi in mezzo, solo quanti ne servono alla forma, così ognuno si può trascinare dopo.
+Ingrandisci per i dettagli fini: più guardi da vicino, più la linea segue fedelmente la tua mano.
+=> Una linea che finisce dove è iniziata si chiude in un contorno che può diventare un corpo; una aperta resta una linea, per {{ui:sketch.stroke}} o come percorso lungo cui estrudere.
+Inizia su linee o su un’immagine modello per ricalcare un’immagine a mano.
+Inizia o termina un tratto su un’estremità aperta per proseguire quella linea, così una forma si può disegnare in più tratti.
+> Il tratto non segue la griglia di aggancio, così segue la tua mano. Un punto che trascini dopo invece vi si aggancia, a meno che {{ui:inspector.snapGrid}} non sia disattivato.
+:::
+
+> Finché non stai disegnando una linea, [[1]]–[[5]] selezionano uno strumento di disegno e [[6]]–[[8]] attivano e disattivano {{ui:sketch.construction}}, {{ui:sketch.fromMiddle}} e {{ui:sketch.bezierSplit}}; mentre ne tracci una, le cifre ne digitano la lunghezza (vedi sotto). Con {{ui:sketch.select}} e linee o punti selezionati, [[1]]–[[3]] li modificano invece: [[1]] rende dritte le linee e a spigolo i punti, [[2]] trasforma le linee in curve e [[3]] rende morbidi i punti. Senza selezione scelgono lo strumento come prima.
+
+> Mentre tracci una linea, una curva o un arco, i tasti freccia spostano il punto successivo di un passo di griglia ([[Shift]] per un passo più grande, [[Alt]] per un passo fine), mostrando la linea di anteprima con lunghezza e angolo come di consueto; [[Enter]] posiziona il punto lì e muovendo di nuovo il mouse il controllo torna al puntatore.
+
+### Forme
+
+::: {{ui:sketch.addShape}}
+Scegli un contorno già pronto: {{ui:sketch.rectangle}}, {{ui:sketch.circle}}, {{ui:sketch.ellipse}}, {{ui:sketch.halfCircle}}, {{ui:sketch.pieSlice}}, {{ui:sketch.boltCircle}} (un disco con fori), {{ui:sketch.triangle}}, {{ui:sketch.hexagon}}, un {{ui:sketch.polygon}} o una {{ui:sketch.star}}.
+Fai clic su una forma per portarla con il puntatore e clicca dove posarla (con {{ui:workspace.cruise}} disattivato viene inserita all’origine dello schizzo; [[Esc]] annulla), oppure trascinala dal menu nella posizione desiderata. La nuova forma resta subito selezionata.
+In fondo al menu, {{ui:sketch.polygonSides}} imposta il numero di lati del poligono e di punte della stella, e {{ui:sketch.starInner}} quanto le rientranze della stella si avvicinano al centro (dal 10 al 90 percento del raggio esterno).
+=> Entrambi i valori si applicano alla forma successiva che aggiungi.
+=> Come tutte le forme dello schizzo, in seguito sono normali punti d’angolo, che puoi spostare, arrotondare o smussare uno per uno.
+> Il rettangolo parte con la larghezza e la profondità impostate per il parallelepipedo in {{ui:workspace.shapeDefaults}} nelle impostazioni, il cerchio e l’ellisse con la larghezza del cilindro; senza un valore proprio, e per le altre forme, partono da 20 mm.
+:::
+
+::: {{ui:sketch.importSvg}}
+Porta un file SVG direttamente nello schizzo come linee e curve di Bézier dal gruppo {{ui:sketch.group.draw}} — funzionano sia i contorni chiusi sia i tratti aperti, nella dimensione indicata dal file. Se il file indica la dimensione della pagina in millimetri, centimetri, pollici o punti (`width="14.9906mm"`), come fanno le esportazioni di CorelDRAW, Illustrator o Inkscape, ottieni proprio quella dimensione, per quanto fine sia la griglia di coordinate del file; un file senza tale dimensione viene letto con un'unità pari a un millimetro.
+Scegli {{ui:sketch.importSvgConstruction}} per importare tutte le linee come linee di costruzione in un solo passaggio, pronte come percorso di sweep.
+=> Le linee importate restano selezionate così puoi spostarle, scalarle o posizionarle subito, e [[Ctrl]]+[[Z]] annulla l’intera importazione in un solo passaggio.
+:::
+
+::: Contorni sovrapposti
+Sovrapponi due contorni chiusi.
+=> Restano due corpi che si uniranno nell’editor 3D; la sovrapposizione non crea un foro.
+=> Spostare i contorni non unisce le linee nei punti in cui si incrociano, quindi puoi separarli di nuovo.
+Se invece disegni una linea che attraversa altre linee, layerling inserisce un punto a ogni intersezione.
+> Un foro si ottiene solo da un contorno interamente contenuto in un altro.
+:::
+
+### Selezionare e modificare
+
+::: icon=select {{ui:sketch.select}}
+Fai clic su un punto o una linea e trascinalo per spostarlo.
+Fai clic all’interno di un contorno chiuso per selezionare tutto il contorno; all’interno di un foro selezioni il foro.
+=> Puoi trascinarlo o ridimensionarlo subito.
+Tieni premuto [[Shift]] e fai clic per aggiungere o rimuovere dalla selezione un punto, una linea o un contorno chiuso, così puoi spostarne diversi insieme.
+Trascina un riquadro nello spazio vuoto per selezionare tutto ciò che contiene; tieni premuto [[Shift]] mentre trascini per aggiungere alla selezione.
+Trascina una linea per spostarla dalle sue due estremità, oppure tutta la selezione se ne fa parte.
+I tasti freccia spostano la selezione di un passo della griglia, con [[Shift]] di un passo più ampio.
+Tieni premuto [[Shift]] mentre trascini per vincolare il movimento a un solo asse.
+:::
+
+::: Il riquadro attorno alla selezione
+Trascina una maniglia d’angolo per modificare insieme larghezza e altezza; tieni premuto [[Shift]] per mantenere le proporzioni e [[Alt]] per ridimensionare rispetto al centro (combinabile con [[Shift]]).
+Trascina una maniglia laterale per modificare una sola direzione (con [[Alt]], simmetricamente rispetto al centro).
+Fai clic sull’indicatore della larghezza o dell’altezza per digitare una nuova misura, anche come somma (“60+12.5”) o in percentuale (“150%”).
+Trascina le frecce curve oltre gli angoli per ruotare l’intera selezione attorno al proprio centro.
+=> Il valore sopra il puntatore mostra l’angolo; tenendo premuto [[Shift]] procede a scatti di 15°.
+=> Mentre ruoti compare un anello: con il puntatore all’interno la rotazione scatta a incrementi di 22,5°, all’esterno procede a gradi interi, indipendentemente dalla griglia.
+[[R]] ruota un intero contorno chiuso di 45° a ogni pressione.
+:::
+
+::: La barra sopra lo schizzo
+{{ui:sketch.keepProportions}} mantiene le proporzioni senza [[Shift]]: angoli e lati ridimensionano allora allo stesso modo in entrambe le direzioni e, digitando una larghezza o un’altezza, cambia anche l’altra misura.
+=> layerling ricorda l’interruttore.
+I campi X e Y mostrano dove si trova il centro della selezione, in mm dall’origine dello schizzo. Digita un valore per spostarla esattamente lì, per esempio un foro a 12 mm dal centro. Y cresce verso l’alto, come nell’editor 3D.
+Con due o più contorni selezionati, la barra li allinea: a sinistra, al centro o a destra, e in alto, al centro o in basso, rispetto al riquadro che li racchiude tutti.
+=> Ogni contorno si sposta per intero e mantiene la propria forma; centrati in entrambe le direzioni, due cerchi diventano un anello.
+:::
+
+::: Bloccare un contorno | [[Ctrl]]+[[L]]
+Fai clic su {{ui:sketch.lockOutline}} nella barra per bloccare il contorno selezionato, come un corpo bloccato nell’editor 3D.
+=> Non può più essere spostato, ridimensionato, ruotato o modificato. Le sue linee diventano più chiare, i suoi punti grigi e le maniglie del riquadro diventano grigie e non rispondono più.
+=> Le linee possono comunque iniziare dai suoi angoli.
+=> Quando allinei più contorni, quello bloccato resta dov’è e gli altri si allineano a esso.
+Per sbloccarlo, fai clic sul lucchetto nel suo angolo mentre è selezionato, oppure fai clic su {{ui:sketch.unlockOutline}}.
+:::
+
+::: icon=refine {{ui:sketch.refine}}
+Fai clic su un tratto per aggiungere un punto.
+Con {{ui:sketch.select}}, anche un doppio clic su una linea aggiunge lì un punto.
+Fai clic su un punto per rimuoverlo.
+=> layerling unisce i due punti vicini, mantenendo chiuso il contorno.
+:::
+
+::: icon=erase {{ui:sketch.erase}}
+Fai clic su un punto o una linea per rimuoverlo.
+Trascina un riquadro su più elementi per rimuovere tutto ciò che contiene.
+Con qualcosa selezionato, il pulsante cancella la selezione.
+Per eliminare solo un tratto di cerchio, per esempio per un angolo arrotondato, fai clic esattamente su quel tratto d’arco tra due punti.
+=> Il resto rimane.
+:::
+
+::: Chiudere una fessura
+Trascina un’estremità aperta sull’altra, per esempio dopo aver cancellato un lato di un esagono.
+=> Vi si aggancia e le due diventano un unico punto, così il contorno è di nuovo chiuso.
+=> A un’intersezione, per esempio dove una linea taglia un cerchio, vengono uniti i tratti che proseguono diritti: arco con arco, linea con linea, e il cerchio resta rotondo.
+:::
+
+::: icon=image {{ui:sketch.addImage}}
+Inserisci un’immagine modello sotto lo schizzo per ricalcarla, vedi [Usare un’immagine come modello](#usare-un-immagine-come-modello).
+:::
+
+### Appunti e cronologia
+
+::: Copia, incolla, duplica, elimina
+{{ui:editor.tool.copy}}, {{ui:editor.tool.paste}}, {{ui:editor.tool.duplicate}} e {{ui:editor.tool.delete}} agiscono sui punti, sulle linee e sulle immagini selezionate, come nell’editor 3D; [[Ctrl]]+[[X]] taglia.
+=> Gli elementi incollati o duplicati finiscono accanto all’originale con uno spazio di 10 mm, in un punto libero dove non toccano alcuna linea esistente, così non vengono mai uniti a ciò che è già presente.
+=> Restano selezionati, così puoi trascinarli subito al loro posto.
+{{ui:sketch.undo}} e {{ui:sketch.redo}} fanno un passo indietro e di nuovo avanti.
+:::
+
+### Note
+
+::: {{ui:editor.tool.note}} | [[N]]
+Fai clic su {{ui:editor.tool.note}} sotto {{ui:sketch.viewControls}}, poi fai clic dove inserire la nota: ovunque, anche su una linea.
+Trascina il fermaglio per spostarla; un clic sul fermaglio comprime la scheda.
+=> Le note di uno schizzo appartengono al suo corpo: nella vista 3D stanno sopra un corpo estruso o estruso lungo un percorso e sul profilo disegnato di uno ruotato, e si spostano con lui.
+=> Riaprendo lo schizzo compaiono tutte le note del corpo, comprese quelle inserite in 3D.
+{{ui:sketch.undo}} annulla una nota come una linea e {{ui:sketch.cancel}} scarta ciò che è cambiato nelle note.
+> Maggiori dettagli nel capitolo [Misurazioni e annotazioni](chapter:measuring-and-notes).
+:::
+
+### Vista e misure
+
+::: Spostare la vista
+Sposta la vista con il tasto centrale del mouse oppure con [[Shift]] o [[Ctrl]] insieme al tasto destro, come nell’editor 3D.
+Senza tasto centrale, per esempio sul touchpad di un portatile, {{ui:camera.showScrollbars}} in {{ui:camera.controls}} dà allo schizzo le stesse due barre di scorrimento dell’editor 3D: una in basso e una lungo il bordo destro.
+Senza nulla selezionato, anche [[Ctrl]] e i tasti freccia la fanno scorrere: un decimo della vista a ogni pressione, metà anche con [[Shift]]; lo schizzo si sposta nella direzione indicata.
+[[Home]] adatta l’intero schizzo alla vista, [[F]] ingrandisce la selezione (senza selezione, tutto lo schizzo) e [[+]] e [[−]] ingrandiscono e rimpiccioliscono, come nell’editor 3D.
+Senza nulla selezionato, fai doppio clic su un punto vuoto per portarlo al centro della vista.
+> {{ui:workspace.doubleClickCentersView}} nelle impostazioni disattiva il doppio clic.
+:::
+
+::: Misure
+Fai clic su una linea o su un punto.
+=> Lo schizzo mostra la lunghezza della linea oppure, per un punto, le lunghezze delle linee che vi si incontrano.
+{{ui:sketch.showMeasurements}} nella barra della vista a sinistra nasconde e mostra queste misure quando sono d’intralcio, per esempio mentre modelli le curve. Con il puntatore fermo su un punto, una piccola etichetta accanto mostra X e Y del punto, in mm dall’origine dello schizzo, e segue il punto mentre lo trascini; il pulsante nasconde anche questa etichetta.
+{{ui:camera.tapeTools}} nella barra della vista a sinistra misura la distanza tra due punti; continua a funzionare anche con le misure nascoste.
+:::
 
 ![Un contorno a forma di L. Nel punto d’angolo selezionato in alto a sinistra sono indicate in millimetri le lunghezze delle due linee e, in gradi, l’angolo tra loro.](shot:sketch-outline)
 
-I tasti da [[1]] a [[4]] selezionano gli strumenti di disegno nell’ordine in cui compaiono nella barra: {{ui:sketch.line}}, {{ui:sketch.bezier}}, {{ui:sketch.smooth}} e {{ui:sketch.refine}}. Funzionano finché non stai disegnando una linea; durante il disegno, le cifre indicano la lunghezza (vedi sotto).
-[[5]] seleziona {{ui:sketch.freehand}}.
+::: Digitare una lunghezza
+Fai clic sull’etichetta della misura di una linea retta e digita la lunghezza in millimetri.
+[[Enter]] la applica, [[Esc]] annulla.
+=> La linea mantiene la propria direzione, il punto iniziale resta fermo e le linee all’altra estremità la seguono. Se è selezionato un punto finale, si sposta quello.
+[[Alt]]+[[Enter]] allunga invece la linea da entrambi i lati attorno al suo centro.
+=> Sulle curve, l’etichetta mostra solo la lunghezza.
+:::
 
 ## Disegnare linee con valori numerici
 
@@ -44,9 +223,13 @@ L’angolo si misura in senso antiorario a partire da destra: 0° verso destra, 
 
 ## Curvare un lato rettilineo
 
-Seleziona una linea retta e fai clic su {{ui:sketch.curveLine}} nella barra che appare: il lato si incurva verso l’esterno, come in Tinkercad, e mostra due maniglie. Trascinale per modellare la curva; più sono lontane, più la curva è pronunciata. Sotto il puntatore una maniglia diventa arancione e accoglie anche un clic appena accanto, così un'immagine di riferimento sotto non si sposta per sbaglio. {{ui:sketch.straightenLine}} rende di nuovo rettilineo il lato. Puoi arrotondare un punto selezionandolo e scegliendo {{ui:sketch.smooth}}: il punto riceve le proprie maniglie e le linee adiacenti diventano curve. Con tre o più punti selezionati, {{ui:sketch.curveThroughPoints}} nella barra traccia un’unica curva uniforme dal primo all’ultimo, passando per ogni punto intermedio, come la disegna lo strumento {{ui:sketch.smooth}}; le linee oltre le due estremità restano come sono. In altri programmi si chiama “Fit curve” o “Fit point spline”. La differenza: {{ui:sketch.curveLine}} incurva ogni lato selezionato per conto suo e mantiene gli angoli tra i lati, per un arco su un lato; {{ui:sketch.curveThroughPoints}} fa passare un’unica curva per i punti senza lasciare angoli, per levigare un bordo frastagliato ricalcato. Fai clic su una maniglia per selezionarla; poi i tasti freccia la spostano di un passo della griglia, oppure di un passo più ampio con [[Shift]], permettendoti di impostare la curva con precisione.
+Seleziona una linea retta e fai clic su {{ui:sketch.curveLine}} nella barra che appare: il lato si incurva verso l’esterno, come in Tinkercad, e mostra due maniglie. Trascinale per modellare la curva; più sono lontane, più la curva è pronunciata. Sotto il puntatore una maniglia diventa arancione e accoglie anche un clic appena accanto, così un'immagine di riferimento sotto non si sposta per sbaglio. {{ui:sketch.straightenLine}} rende di nuovo rettilineo il lato. Puoi arrotondare un punto selezionandolo e scegliendo {{ui:sketch.smooth}}: il punto riceve le proprie maniglie e le linee adiacenti diventano curve. Con tre o più punti selezionati, {{ui:sketch.curveThroughPoints}} nella barra traccia un’unica curva uniforme dal primo all’ultimo, passando per ogni punto intermedio, come la disegna lo strumento {{ui:sketch.smooth}}; le linee oltre le due estremità restano come sono. In altri programmi si chiama “Fit curve” o “Fit point spline”. La differenza: {{ui:sketch.curveLine}} incurva ogni lato selezionato per conto suo e mantiene gli angoli tra i lati, per un arco su un lato; {{ui:sketch.curveThroughPoints}} fa passare un’unica curva per i punti senza lasciare angoli, per levigare un bordo frastagliato ricalcato. Fai clic su una maniglia per selezionarla; poi i tasti freccia la spostano di un passo della griglia, oppure di un passo più ampio con [[Shift]], permettendoti di impostare la curva con precisione. {{ui:sketch.flipCurve}} porta la curvatura di un lato curvo dall'altra parte della retta tra i suoi estremi, quando si gonfia dal lato sbagliato. {{ui:sketch.splitHandles}} nella barra separa le maniglie di un punto curvo selezionato o di più punti e linee selezionati insieme in un solo passaggio di annullamento senza cambiare la forma; gli angoli netti senza maniglie e i punti bloccati restano invariati.
+
+Un punto mostra il suo tipo con la forma: un **cerchio** è un punto morbido, un **quadrato** è un punto le cui maniglie si muovono separatamente (maniglie divise), un **rombo** è un angolo senza maniglie.
 
 I valori si possono anche digitare. Un punto selezionato mostra {{ui:sketch.selectionX}} e {{ui:sketch.selectionY}} nella barra: dove si trova, in mm dall'origine dello schizzo, con Y che cresce verso l'alto. Fai clic su una maniglia e la barra mostra invece {{ui:sketch.handleX}} e {{ui:sketch.handleY}}: dove si trova la maniglia rispetto al suo punto. Su un punto morbido la maniglia opposta ruota insieme. Dai alla maniglia corrispondente sull'altro lato la stessa Y e la X con il segno opposto, e la curva viene esattamente speculare; {{ui:sketch.mirror}} specchia un'intera metà in una volta.
+
+Per allineare due linee rette, seleziona quella che deve ruotare, clicca {{ui:sketch.makeParallel}} o {{ui:sketch.makePerpendicular}} nella barra e poi l'altra linea. La linea selezionata ruota attorno a una delle sue estremità finché non è parallela o perpendicolare all'altra, con qualsiasi angolo, e mantiene la sua lunghezza; l'altra linea resta dov'è. Su un lato dritto di un contorno chiuso ruota l'intera forma attorno a quell'estremità, mantenendone intatto il profilo. Se le due linee si incontrano in un angolo, ruota attorno a quell'angolo. È un passo unico: non resta nulla collegato, quindi dopo si può spostare liberamente l'una o l'altra.
 
 ![Il lato inferiore del contorno a L è stato curvato e le due maniglie sono visibili alle estremità.](shot:sketch-curve)
 
@@ -58,11 +241,11 @@ Un punto bloccato resta dov'è e un valore digitato ne tiene conto: una lunghezz
 
 Spostando un punto cambiano tre angoli: quello nel punto stesso e quelli nei due angoli vicini, alle estremità opposte delle linee che vi arrivano. Per questo layerling mostra anche questi due angoli, che puoi selezionare e modificare. Puoi così impostare, per esempio, l’angolo in basso a sinistra su 75,5° mentre è selezionato il punto in alto a sinistra che si sposterà. Anche qui puoi eseguire calcoli, per esempio “90-14.5”.
 
-Un angolo non viene mostrato se in quel punto si incontra una curva o se si uniscono più di due linee. Il pulsante {{ui:sketch.showMeasurements}} nella barra degli strumenti dello schizzo nasconde gli angoli insieme alle lunghezze.
+Un angolo non viene mostrato se in quel punto si incontra una curva o se si uniscono più di due linee. Il pulsante {{ui:sketch.showMeasurements}} nella barra della vista a sinistra nasconde gli angoli insieme alle lunghezze.
 
 ## Arrotondare o smussare gli angoli
 
-Fai clic su un punto d’angolo e scegli {{ui:sketch.filletCorner}} oppure {{ui:sketch.chamferCorner}}. Compare un piccolo campo per impostare {{ui:sketch.filletRadius}} o {{ui:sketch.chamferDistance}}. Inserisci la misura e confermala con il segno di spunta. Lo strumento funziona sugli angoli formati da due linee rette.
+Fai clic su un punto d’angolo e scegli {{ui:sketch.filletCorner}} oppure {{ui:sketch.chamferCorner}}. Compare un piccolo campo per impostare {{ui:sketch.filletRadius}} o {{ui:sketch.chamferDistance}}. Inserisci la misura e confermala con il segno di spunta. Lo strumento funziona sugli angoli formati da due linee rette. Il campo parte dall'ultima misura usata, distinta per raccordo e smusso, così l'angolo successivo riceve la stessa con un clic e [[Enter]].
 
 Puoi modificare più angoli insieme: selezionali tenendo premuto [[Shift]] e facendo clic su ciascuno, oppure racchiudili in un riquadro, quindi scegli {{ui:sketch.filletCorner}} o {{ui:sketch.chamferCorner}} dalla barra che appare. Tutti ricevono lo stesso raggio o la stessa distanza. Se due angoli selezionati condividono un lato, ciascuno può occupare al massimo il 45% di quel lato: un rettangolo arrotondato su tutti i lati risulterà quindi uniforme. I punti che non sono angoli tra due linee rette vengono esclusi e un messaggio indica quanti. Un riquadro attorno a un’intera forma, o un clic al suo interno, seleziona insieme angoli e linee; la barra propone allora {{ui:sketch.curveLine}} e {{ui:sketch.straightenLine}} per tutte le linee selezionate, accanto agli strumenti per gli angoli.
 
@@ -76,25 +259,29 @@ Seleziona punti e linee, facendo clic, tenendo premuto [[Shift]] mentre fai clic
 
 Una linea di costruzione ti aiuta a posizionare i punti senza entrare a far parte del corpo. È tratteggiata e non viene mai considerata parte del contorno: puoi prolungarla quanto vuoi oltre la forma senza che il corpo si allarghi.
 
-- Attiva {{ui:sketch.construction}} nel gruppo {{ui:sketch.group.draw}}. Da quel momento, le nuove linee, comprese quelle inserite con valori numerici, diventano linee di costruzione. Premi di nuovo il pulsante per tornare alle linee normali.
-- Per trasformare una linea già disegnata in una linea di costruzione, selezionala e scegli {{ui:sketch.makeConstruction}}. {{ui:sketch.makeSolid}} la riconverte in una linea normale.
+- Attiva {{ui:sketch.construction}} ([[6]]) nel gruppo {{ui:sketch.group.draw}}. Da quel momento, le nuove linee, comprese quelle inserite con valori numerici, diventano linee di costruzione. Premi di nuovo il pulsante per tornare alle linee normali.
+- Per trasformare una linea già disegnata in una linea di costruzione, selezionala e scegli {{ui:sketch.makeConstruction}}. {{ui:sketch.makeSolid}} la riconverte in una linea normale. Funziona anche per più linee selezionate o un'intera forma selezionata (trascina un riquadro o premi [[Ctrl]]+[[A]]): un clic converte tutte le linee selezionate in un solo passaggio.
 - I nuovi punti si agganciano ai punti in cui la linea di costruzione incrocia un’altra linea, indicati da un cerchio blu, e alle sue estremità. Così puoi posizionare un angolo a metà di una linea, a distanza fissa da uno spigolo o su un’intersezione, senza fare calcoli.
-- I nuovi punti si agganciano anche al punto medio di ogni linea retta dello schizzo, al centro di ogni cerchio e angolo arrotondato e ai punti medi dei lati di un corpo visualizzato sotto lo schizzo (#624). Un punto che stai trascinando ignora il punto medio delle proprie linee.
-- Una selezione che trascini si aggancia con il suo centro (#1236): il centro di un cerchio o di un rettangolo si posa sulle estremità, sugli angoli e sui punti medi delle altre linee, sui centri dei cerchi, dove si incrociano le linee di costruzione e sugli angoli di un corpo sottostante; un anello blu mostra dove. Anche una forma trascinata da {{ui:sketch.addShape}} si posa con il suo centro su questi punti. Tieni premuto [[Alt]] per restare solo sulla griglia.
-- {{ui:sketch.fromMiddle}} nel gruppo {{ui:sketch.group.draw}} disegna una linea a partire dal suo punto medio: fai clic prima sul centro e poi sull’estremità; la linea si estende per la stessa lunghezza anche dall’altro lato. Il centro diventa un punto vero e proprio. Fai di nuovo clic sul pulsante per tornare a disegnare linee normali.
+- I nuovi punti si agganciano anche al punto medio di ogni linea retta dello schizzo, al centro di ogni cerchio e angolo arrotondato e ai punti medi dei lati di un corpo visualizzato sotto lo schizzo. Un punto che stai trascinando ignora il punto medio delle proprie linee.
+- Una selezione che trascini si aggancia con il suo centro e con i propri punti: si posano sulle estremità, sugli angoli e sui punti medi delle altre linee, sui centri dei cerchi e degli altri contorni chiusi, dove si incrociano le linee di costruzione e sugli angoli di un corpo sottostante; un anello blu mostra dove. Anche una forma posizionata o trascinata da {{ui:sketch.addShape}} si posa con il suo centro su questi punti. Tieni premuto [[Alt]] per restare solo sulla griglia.
+- {{ui:sketch.fromMiddle}} ([[7]]) nel gruppo {{ui:sketch.group.draw}} disegna una linea a partire dal suo punto medio: fai clic prima sul centro e poi sull’estremità; la linea si estende per la stessa lunghezza anche dall’altro lato. Il centro diventa un punto vero e proprio. Fai di nuovo clic sul pulsante per tornare a disegnare linee normali.
 - Una linea di costruzione non divide il contorno nei punti in cui lo attraversa. Durante una rotazione può anche trovarsi a destra dell’asse.
 
 ## Trasformare lo schizzo in un corpo
 
 Fai clic su {{ui:sketch.finishSketch}}. Il contorno diventa un corpo appoggiato al piano di lavoro. Nelle sue impostazioni puoi modificare altezza, colore e tutto il resto, come per qualsiasi altra forma. Quando lo ridimensioni, dopo un istante layerling lo ricrea a partire dallo schizzo, che si ridimensiona insieme al corpo. In questo modo resta una geometria esatta, su cui puoi applicare smussi e raccordi; se in seguito riapri lo schizzo, avrà le dimensioni correnti del corpo.
+Uno schizzo senza nulla dentro viene semplicemente chiuso da {{ui:sketch.finishSketch}}, come da {{ui:sketch.cancel}}. Se hai aperto lo schizzo di un corpo e cancellato tutto, {{ui:sketch.finishSketch}} rimuove il corpo; Annulla lo riporta indietro. Se il contorno non è chiuso, il messaggio lo dice e le estremità aperte sono cerchiate in rosso finché non modifichi lo schizzo.
+
+Ogni contorno chiuso deve essere inequivocabile. Se tre o più linee si incontrano in modo che non sia chiaro, per esempio due angoli di un rettangolo uniti da un secondo percorso, {{ui:sketch.finishSketch}} non crea nulla: quei punti restano cerchiati in rosso finché lì non elimini le linee in più. Due contorni che condividono un solo punto vanno bene. Le linee fuori da un contorno chiuso, come un'estremità che sporge, non fanno parte del corpo, e il messaggio dice quante erano. Un lato senza lunghezza, rimasto trascinando un punto sul suo vicino, viene semplicemente eliminato.
 
 Se il piano di lavoro è appoggiato sul lato di un corpo, disegni guardando quel lato: anche sul corpo finale, la parte superiore dello schizzo sarà rivolta verso l’alto. Il contorno tenue del corpo nella vista Schizzo ne mostra la posizione. Se invece il piano di lavoro attraversa un corpo, la vista Schizzo mostra il contorno del taglio: per esempio, un corpo cavo appare come un anello e puoi allineare lo schizzo alle sue pareti. I punti posizionati o trascinati vicino a un angolo di questi contorni si agganciano esattamente a esso; un piccolo cerchio blu indica l’aggancio. Così puoi includere nello schizzo gli spigoli di altri corpi anche quando il piano di lavoro non vi coincide esattamente. Per ricalcare un oggetto esistente, attiva {{ui:sketch.showPartEdges}} (il pulsante con i livelli tra i comandi della vista a sinistra): tutti gli spigoli dei corpi vengono disegnati sul piano dello schizzo, sottili e tenui, come visti in trasparenza, a qualsiasi altezza si trovino. Un piano verticale, per esempio appoggiato a una faccia anteriore, mostra così la vista frontale. La scelta viene ricordata dal browser.
+Il pulsante dei livelli nella barra della vista ha tre stati: i pezzi con tutti i loro spigoli, solo i loro contorni tenui, oppure nascosti del tutto quando danno solo fastidio; ai pezzi nascosti non ci si aggancia. Un punto disegnato o trascinato vicino all’altezza o al lato di un altro punto dello schizzo si allinea ad esso, e una linea blu tratteggiata lo mostra; [[Alt]] tiene il punto solo sulla griglia. Un clic dentro il riquadro di una selezione, su nessuna delle sue linee, rilascia la selezione, così non serve allontanare la vista per trovare un punto vuoto.
 
 ![Il contorno è diventato un corpo. L’angolo è arrotondato.](shot:sketch-result)
 
-Con {{ui:inspector.editSketch}} puoi tornare allo schizzo in qualsiasi momento per modificarlo. Anche un doppio clic sul corpo lo apre, come in Tinkercad (un corpo bloccato resta chiuso); {{ui:workspace.doubleClickOpensSketch}} nelle impostazioni disattiva questa funzione. Tuttavia, gli smussi e i raccordi già applicati al corpo vengono persi, perché i suoi spigoli sono creati di nuovo. Un corpo che hai ruotato o spostato nell'editor 3D si apre dove si trova sul piano, ruotato come lo vedi lì e sulla griglia del piano; solo un corpo inclinato o specchiato si apre nel proprio riferimento.
+Con {{ui:inspector.editSketch}} puoi tornare allo schizzo in qualsiasi momento per modificarlo. Anche un doppio clic sul corpo lo apre, come in Tinkercad (un corpo bloccato resta chiuso); {{ui:workspace.doubleClickOpensSketch}} nelle impostazioni disattiva questa funzione. Il corpo viene ricostruito, con spigoli nuovi. I suoi smussi e raccordi vengono riapplicati sugli spigoli che si trovano dove erano i loro, finché il nuovo corpo ha tanti spigoli quanti il vecchio: un punto spostato, un lato allungato. Con un angolo in più o in meno vengono omessi, e il messaggio dice quanti; uno svuotamento, un offset o facce eliminate si perdono sempre. Annulla riporta tutto. Un corpo che hai ruotato o spostato nell'editor 3D si apre dove si trova sul piano, ruotato come lo vedi lì e sulla griglia del piano; solo un corpo inclinato o specchiato si apre nel proprio riferimento.
 
-Uno schizzo con più contorni crea un solo corpo e i contorni sovrapposti vengono uniti. Per ottenere un corpo separato per ciascun contorno, seleziona il corpo e fai clic su {{ui:inspector.separateParts}}: ogni contorno esterno diventa un corpo autonomo insieme ai fori che contiene e mantiene altezza, colore e posizione del corpo originale. Ogni parte ha uno schizzo modificabile, complete delle linee di costruzione; puoi quindi alzarle o abbassarle singolarmente e poi unirle o sottrarle. I trattamenti degli spigoli impediscono questa operazione, così come un corpo già allungato: in quel caso viene separato come mesh.
+Uno schizzo con più contorni crea un solo corpo e i contorni sovrapposti vengono uniti. Per ottenere un corpo separato per ciascun contorno, seleziona il corpo e fai clic su {{ui:inspector.separateParts}}: ogni contorno esterno diventa un corpo autonomo insieme ai fori che contiene e mantiene altezza, colore e posizione del corpo originale. Ogni parte ha uno schizzo modificabile, complete delle linee di costruzione; puoi quindi alzarle o abbassarle singolarmente e poi unirle o sottrarle. I trattamenti degli spigoli impediscono questa operazione: in quel caso il corpo viene separato come mesh.
 
 **Creare un altro tipo di corpo dallo stesso schizzo:** l’etichetta in cima allo schizzo indica il risultato, {{ui:sketch.modeBadgeExtrude}}, {{ui:sketch.modeBadgeRevolve}} o {{ui:sketch.modeBadgeSweep}}. Fai clic sull’etichetta e scegli un’altra modalità, anche mentre modifichi un corpo esistente. Per esempio, un SVG importato, che inizialmente viene estruso, diventa un vaso o una manopola se lo converti in {{ui:sketch.modeBadgeRevolve}}. Se un contorno oltrepassa l’asse, viene spostato a sinistra finché il suo bordo destro coincide con l’asse: così la sezione di metà di un SVG ruota attorno al proprio lato rettilineo. [[Ctrl]]+[[Z]] annulla lo spostamento. Quando completi l’operazione, il nuovo corpo sostituisce quello precedente mantenendone nome, colore e altezza della base. Come per qualsiasi modifica allo schizzo, i trattamenti degli spigoli vengono rimossi.
 
@@ -102,7 +289,7 @@ Uno schizzo con più contorni crea un solo corpo e i contorni sovrapposti vengon
 
 Per creare un corpo mediante rotazione, disegna **la metà della sezione trasversale a sinistra dell’asse** visualizzato nello schizzo. Accanto compare un’anteprima 3D della rotazione, che mostra subito l’aspetto del corpo. Il contorno deve essere chiuso, oppure puoi creare una linea aperta da usare come traccia, come descritto più sotto. Al termine, fai clic su {{ui:sketch.finishRevolve}}. Gli altri corpi del progetto sono mostrati frontalmente, nella stessa vista del profilo e con l’asse al centro: puoi disegnare il profilo accanto o sopra di loro. Il corpo viene posizionato dove l’hai disegnato e la linea orizzontale al centro dello schizzo rappresenta il pavimento: un profilo disegnato sopra di essa crea un corpo più alto, il cui punto più basso è la base.
 
-Un corpo ottenuto con una rotazione è una geometria esatta, come quello estruso: puoi applicare smussi e raccordi e svuotarlo per creare una tazza o un vaso. Un corpo ruotato con una versione precedente di layerling è una mesh; apri {{ui:inspector.editSketch}} e completa di nuovo lo schizzo per renderlo esatto. Come in precedenza, un profilo che attraversa l’asse non può essere creato come geometria esatta e diventa una mesh.
+Un corpo ottenuto con una rotazione è una geometria esatta, come quello estruso: puoi applicare smussi e raccordi e svuotarlo per creare una tazza o un vaso. Un corpo ruotato con una versione precedente di layerling è una mesh; apri {{ui:inspector.editSketch}} e completa di nuovo lo schizzo per renderlo esatto. Come in precedenza, un profilo che attraversa l’asse non può essere creato come geometria esatta e diventa una mesh. Se scali un corpo ottenuto con una rotazione nell'editor 3D, tutto intorno o in altezza, il suo schizzo prende la nuova misura: il profilo viene scalato trasversalmente all'asse e in altezza a partire dalla sua base, così il corpo resta grande quanto l'hai fatto quando modifichi di nuovo lo schizzo. Una scalatura che il profilo non può seguire, per esempio ovale, lascia il corpo com'è, e un avviso lo segnala.
 
 **Facce rotonde più lisce: {{ui:prop.revolveSmoothness}}.** Un corpo di rivoluzione esatto è diviso in piccole sfaccettature piane per la vista, l'esportazione e la stampa, e su un vaso grande possono vedersi nella stampa. Seleziona il corpo e imposta {{ui:prop.revolveSmoothness}} nel pannello proprietà su {{ui:prop.revolveSmoothnessFine}} o {{ui:prop.revolveSmoothnessExtraFine}}: le facce rotonde sono divise più finemente, al prezzo di più triangoli e un progetto più lento. Un'elica o una rivoluzione a mesh ha invece {{ui:prop.sides}}.
 
@@ -112,18 +299,19 @@ Un corpo ottenuto con una rotazione è una geometria esatta, come quello estruso
 
 {{ui:sketch.sweep}} estrude un contorno lungo un percorso, per esempio una canalina che gira un angolo, un condotto, una protezione attorno a una cinghia o un anello intorno a un esagono. Lo trovi accanto a {{ui:sketch.extrude}} e {{ui:sketch.revolve}} nel gruppo {{ui:sketch.group.create}}.
 
-- **La sezione** come contorno chiuso, come al solito. Disegnala come la vedresti guardando lungo il percorso dal suo inizio: trasversale al percorso è la sinistra e la destra dello schizzo, l'alto è l'alto del corpo finito. Una sezione cava, un canale o un tubo, è un contorno con un altro al suo interno. Per impostazione predefinita la sezione è centrata sul percorso. Il menu accanto al contrassegno della modalità in alto permette invece di mettere sul percorso il suo bordo sinistro o destro ({{ui:sketch.sweepAnchorLeft}}, {{ui:sketch.sweepAnchorRight}}, visti guardando lungo il percorso), così una guida può stare da un lato della linea o seguire il bordo di un pezzo. Il corpo poggia sul piano dello schizzo con il punto più basso della sezione.
-
 Disegna due elementi sullo stesso foglio:
 
-- **La sezione trasversale**, come al solito sotto forma di contorno chiuso. Disegnala come apparirebbe guardando lungo il percorso, dal suo punto iniziale: la direzione trasversale corrisponde alla sinistra e alla destra dello schizzo, mentre la parte superiore resta in alto sul corpo finale. Una sezione cava, una canalina o un tubo si disegna con un contorno e un altro al suo interno. La sezione è centrata sul percorso e il punto più basso del corpo poggia sul piano dello schizzo.
+- **La sezione** come contorno chiuso, come al solito. Disegnala come la vedresti guardando lungo il percorso dal suo inizio: trasversale al percorso è la sinistra e la destra dello schizzo, l'alto è l'alto del corpo finito. Una sezione cava, un canale o un tubo, è un contorno con un altro al suo interno. Per impostazione predefinita la sezione è centrata sul percorso. Il menu accanto al contrassegno della modalità in alto permette invece di mettere sul percorso il suo bordo sinistro o destro ({{ui:sketch.sweepAnchorLeft}}, {{ui:sketch.sweepAnchorRight}}, visti guardando lungo il percorso), così una guida può stare da un lato della linea o seguire il bordo di un pezzo. Il corpo poggia sul piano dello schizzo con il punto più basso della sezione.
 - **Il percorso**, come {{ui:sketch.construction}}: attivalo e disegna una linea o una curva continua, aperta o chiusa (una linea chiusa crea un anello). Il percorso resta piatto sul piano dello schizzo.
 
-Disegna la sezione vicino all’estremità del percorso da cui deve iniziare: il percorso partirà dall’estremità a essa più vicina. Poi fai clic su {{ui:sketch.finishSweep}}. Un angolo tra segmenti rettilinei diventa un taglio a mitra, mentre una curva resta uniforme e la sezione rimane verticale per tutto il percorso. Il corpo è una geometria esatta, come quello estruso: puoi applicare raccordi, smussi ed esportarlo in STEP. Se manca un contorno chiuso o un percorso, oppure se ci sono più percorsi separati, layerling te lo segnala. Con {{ui:inspector.editSketch}} puoi riaprire lo schizzo e modificare la sezione o il percorso.
+Disegna la sezione vicino all’estremità del percorso da cui deve iniziare: il percorso partirà dall’estremità a essa più vicina. Poi fai clic su {{ui:sketch.finishSweep}}. Un angolo tra segmenti rettilinei diventa un taglio a mitra, mentre una curva resta uniforme e la sezione rimane verticale per tutto il percorso. Il corpo è una geometria esatta, come quello estruso: puoi applicare raccordi, smussi ed esportarlo in STEP. Se manca un contorno chiuso o un percorso, oppure se ci sono più percorsi separati, layerling te lo segnala. Con {{ui:inspector.editSketch}} puoi riaprire lo schizzo e modificare la sezione o il percorso. Puoi anche importare il percorso direttamente da un SVG con {{ui:sketch.importSvgConstruction}} (le linee aperte sono ammesse) e la sezione con {{ui:sketch.importSvg}}, entrambi nella dimensione del file.
+
+**Una sezione che cambia dimensione: {{ui:sketch.sweepEndSize}}.** Il campo in alto, accanto al menu del bordo che sta sul percorso, indica quanto è grande la sezione alla fine del percorso, in percentuale rispetto all’inizio. Con 30 si assottiglia verso la fine, per un corno, un gancio o un ramo; con 150 si allarga, per un imbuto o un ugello; con 100 mantiene la sua dimensione. La sezione cambia in modo uniforme lungo il percorso e rispetto al proprio centro, quindi un tubo tondo resta centrato sul suo percorso; se sul percorso c’è il suo bordo sinistro o destro, quel bordo resta lì. La parete di una sezione cava cambia nella stessa proporzione. Il percorso deve essere aperto ed essere formato solo da segmenti rettilinei, i cui angoli diventano tagli a mitra, oppure da linee e curve che si uniscono senza spigoli vivi. Lungo un arco la dimensione segue esattamente la lunghezza; lungo qualsiasi altra curva, nel tratto intermedio può essere leggermente in anticipo o in ritardo, e alla fine torna corretta.
 
 ## Creare un corpo dalla traccia
 
 Normalmente, il corpo occupa l’area all’interno di un contorno chiuso. Con {{ui:sketch.stroke}} nella sezione {{ui:sketch.group.finish}}, puoi invece trasformare la linea stessa in un corpo con la larghezza desiderata. Attiva {{ui:sketch.strokeOn}} nella finestra della traccia: lo schizzo mostra subito il risultato.
+Il pulsante attiva il tratto mentre apre la finestra, quindi la spunta è già messa; toglila per costruire di nuovo l’area.
 
 - Un **contorno chiuso** diventa una cornice. {{ui:sketch.strokeAlign}} stabilisce dove si trova la parete: {{ui:sketch.strokeAlign.center}} lungo la linea disegnata, {{ui:sketch.strokeAlign.inside}} all’interno oppure {{ui:sketch.strokeAlign.outside}} all’esterno. L’opzione esterna è utile per aggiungere una tolleranza: disegna il contorno di un foro, per esempio una coda di rondine, e applica una traccia esterna di 0,2 mm per creare il gioco necessario alla stampa.
 - Una **linea aperta** diventa una striscia centrata sulla linea. {{ui:sketch.strokeCap}} determina la forma delle estremità: {{ui:sketch.strokeCap.flat}}, {{ui:sketch.strokeCap.square}} (più lunga di metà della larghezza) o {{ui:sketch.strokeCap.round}}.
@@ -139,7 +327,7 @@ Puoi impostare la traccia anche senza aprire lo schizzo: nelle proprietà di un 
 
 {{ui:prop.sketchSilhouette}} esclude tutti i contorni interamente contenuti in un altro, quindi i fori e tutto ciò che si trova al loro interno. Rimane solo il contorno esterno. Insieme a {{ui:prop.sketchFill.outside}}, permette di creare un tagliabiscotti: importa due volte lo stesso SVG, una con la sagoma come area per la base e l’altra con la sagoma e una traccia esterna da 1 a 2 mm per le pareti. L’interruttore è disponibile anche nella finestra {{ui:sketch.stroke}} in modalità Schizzo.
 
-Quando il corpo viene ricreato, i raccordi e gli smussi applicati agli spigoli vengono rimossi, come quando modifichi lo schizzo.
+Quando il corpo viene ricreato, i raccordi e gli smussi applicati agli spigoli vengono rimossi, come quando modifichi lo schizzo. {{ui:inspector.taper}} e {{ui:inspector.twist}} restano; una rastremazione cresce o si riduce con il contorno.
 
 ## Pareti inclinate per stampi
 
@@ -189,7 +377,10 @@ L'albero accanto a una casa, una figura davanti a uno sfondo affollato – dove 
 | [[Ctrl]]+[[A]] | seleziona tutti i punti e le linee |
 | [[Ctrl]]+[[I]] | {{ui:sketch.addImage}} |
 | [[Shift]] | durante il disegno: aggancia la linea a incrementi di 15°; durante il trascinamento: vincola il movimento a un asse |
+| [[Alt]] | mentre metti o trascini un punto: solo sulla griglia, senza agganciarsi ad angoli e punti medi |
 | cifra, [[<]], [[Tab]], [[Enter]] | durante il disegno: inserisce e conferma lunghezza e angolo della linea successiva |
+| da [[1]] a [[5]] | quando non stai disegnando: sceglie {{ui:sketch.line}}, {{ui:sketch.arc}}, {{ui:sketch.bezier}}, {{ui:sketch.smooth}} o {{ui:sketch.freehand}}; con {{ui:sketch.select}} e una selezione, [[1]]–[[3]] trasformano in linea retta/angolo, curva o morbido |
+| [[6]], [[7]], [[8]] | quando non stai disegnando: attiva o disattiva {{ui:sketch.construction}}, {{ui:sketch.fromMiddle}} e {{ui:sketch.bezierSplit}} |
 | [[R]] | ruota lo schizzo chiuso di 45° |
 | [[Ctrl]]+[[L]] | blocca o sblocca il contorno selezionato o l’immagine di riferimento |
 | [[N]] | inserisci una nota: il clic successivo la mette nello schizzo |

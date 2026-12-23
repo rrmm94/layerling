@@ -6,6 +6,8 @@ import { createLocalId } from "@/lib/localIds";
 import {
   DEFAULT_QR_WIDTH,
   MAX_QR_WIDTH,
+  MIN_QR_ENGRAVED_PLATE_THICKNESS,
+  MIN_QR_HEIGHT,
   MIN_QR_WIDTH,
   QR_BYTE_CAPACITY,
   QR_QUIET_MODULES,
@@ -19,6 +21,8 @@ import {
   type QrCodeSettings,
 } from "@/lib/qrCode";
 import { canonicalizeShape } from "@/lib/workplaneShapes";
+import { carryPreservedShapeMetadata } from "@/lib/shapeMetadataCarry";
+import { carryShapePivot } from "@/lib/rotationPivot";
 import type { WorkplaneShape } from "@/types/layerling";
 
 /** The code's colour, and the plate's: dark on light, as a scanner wants it. */
@@ -61,17 +65,21 @@ export async function qrCodeShape(settings: QrCodeSettings, width: number, trian
     return canonicalizeShape({ ...code, id: createLocalId("qr-code"), name, color: QR_CODE_COLOR, x: 0, z: 0, elevation: 0, qrCode: settings });
   }
 
+  const plateThickness = settings.style === "engraved"
+    ? Math.max(MIN_QR_ENGRAVED_PLATE_THICKNESS, settings.plateThickness)
+    : settings.plateThickness;
+  const storedSettings = plateThickness === settings.plateThickness ? settings : { ...settings, plateThickness };
   const plateSize = across * moduleSize;
-  const plateBody = await cadShapeFromSketchProfile(qrPlateProfile(plateSize), settings.plateThickness);
+  const plateBody = await cadShapeFromSketchProfile(qrPlateProfile(plateSize), plateThickness);
   const plate = canonicalizeShape({ ...plateBody, id: createLocalId("qr-plate"), name: "QR plate", color: QR_PLATE_COLOR, x: 0, z: 0, elevation: 0 });
   // The code's sketch is centred on the plate's square, so both stand on the same middle.
   if (settings.style === "raised") {
-    const raised = canonicalizeShape({ ...code, id: createLocalId("qr-code"), name, color: QR_CODE_COLOR, x: 0, z: 0, elevation: settings.plateThickness });
+    const raised = canonicalizeShape({ ...code, id: createLocalId("qr-code"), name, color: QR_CODE_COLOR, x: 0, z: 0, elevation: plateThickness });
     const bundle = groupedShape([plate, raised]);
     if (!bundle) throw new Error(t("qrCode.failed"));
-    return canonicalizeShape({ ...bundle, id: createLocalId("qr-code"), name, groupOperation: "bundle", qrCode: settings });
+    return canonicalizeShape({ ...bundle, id: createLocalId("qr-code"), name, groupOperation: "bundle", qrCode: storedSettings });
   }
-  const depth = Math.min(settings.codeHeight, settings.plateThickness - 0.2);
+  const depth = Math.min(Math.max(MIN_QR_HEIGHT, settings.codeHeight), plateThickness - 0.2);
   const cut = canonicalizeShape({
     ...code,
     id: createLocalId("qr-code"),
@@ -80,11 +88,11 @@ export async function qrCodeShape(settings: QrCodeSettings, width: number, trian
     hole: true,
     x: 0,
     z: 0,
-    elevation: settings.plateThickness - depth,
+    elevation: plateThickness - depth,
   });
   const result = await buildGroupedShapeOffThread([plate, cut], triangleLimit);
   if (!result.group) throw new Error(t("qrCode.failed"));
-  return canonicalizeShape({ ...result.group, id: createLocalId("qr-code"), name, color: QR_PLATE_COLOR, groupOperation: "group", qrCode: settings });
+  return canonicalizeShape({ ...result.group, id: createLocalId("qr-code"), name, color: QR_PLATE_COLOR, groupOperation: "group", qrCode: storedSettings });
 }
 
 /**
@@ -96,7 +104,10 @@ export async function regeneratedQrCodeShape(old: WorkplaneShape, settings: QrCo
   const keepHeight = settings.style === "code" && old.qrCode?.style === "code" && !old.groupedShapes?.length;
   const next = keepHeight ? { ...settings, codeHeight: old.height } : settings;
   const built = await qrCodeShape(next, old.width, triangleLimit);
-  return canonicalizeShape({
+  const keepColor = (settings.style === "code" && old.qrCode?.style === "code")
+    || (settings.style === "engraved" && old.qrCode?.style === "engraved")
+    || old.multicolor === false;
+  return canonicalizeShape(carryShapePivot(old, carryPreservedShapeMetadata(old, {
     ...built,
     id: old.id,
     name: old.name,
@@ -106,10 +117,17 @@ export async function regeneratedQrCodeShape(old: WorkplaneShape, settings: QrCo
     rotation: old.rotation,
     rotationX: old.rotationX,
     rotationZ: old.rotationZ,
+    mirrorX: old.mirrorX,
+    mirrorY: old.mirrorY,
+    mirrorZ: old.mirrorZ,
     hole: old.hole,
     locked: old.locked,
     hidden: old.hidden,
-    // A code alone keeps the colour it was given; a plate is white with a dark code.
-    color: settings.style === "code" && old.qrCode?.style === "code" ? old.color : built.color,
-  });
+    pinnedSizes: old.pinnedSizes,
+    pinnedSelections: old.pinnedSelections,
+    ...(old.multicolor !== undefined ? { multicolor: old.multicolor } : {}),
+    ...(old.formulas ? { formulas: old.formulas } : {}),
+    // A code alone, an engraved plate, or a single-colour plate keeps the colour it was given.
+    color: keepColor ? old.color : built.color,
+  })));
 }

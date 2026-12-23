@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { pressedKey } from "@/lib/keyPressed";
 import type { PlacementWorkplane } from "@/lib/placementWorkplane";
 import { cleanNearZero, cleanRotationDegrees } from "@/lib/workplaneShapes";
 import type { WorkplaneShape } from "@/types/layerling";
@@ -19,7 +20,8 @@ export function geometryRotationDegreesForShortcut(event: GeometryRotationShortc
   if (event.ctrlKey || event.metaKey || event.altKey) {
     return null;
   }
-  if (event.code !== "KeyR" && (event.key ?? "").toLowerCase() !== "r") {
+  // By the letter, as every other key: on Colemak or Dvorak the key in R's place is another letter with a job of its own.
+  if (pressedKey(event) !== "r") {
     return null;
   }
   return event.shiftKey ? GEOMETRY_FINE_ROTATION_STEP_DEGREES : GEOMETRY_ROTATION_STEP_DEGREES;
@@ -44,6 +46,27 @@ type ShapeRotation = Pick<WorkplaneShape, "rotation"> & { rotationX?: number; ro
  */
 export function composedShapeRotation(outer: ShapeRotation, inner: ShapeRotation) {
   return rotationPatchFromQuaternion(quaternionForShape(outer).multiply(quaternionForShape(inner)));
+}
+
+/**
+ * The angle a typed turn at a rotation arrow starts from (#2579). A typed value is the body's angle about that axis only
+ * while the other two angles are 0, because then the arrow's axis is the field's own; a body already turned about another
+ * axis is turned by what is typed, so the field starts at 0.
+ */
+export function typedTurnBase(shape: ShapeRotation, axis: "x" | "y" | "z", onBasePlane = true) {
+  // On a raised or side-face workplane the arrows follow its axes, not the field's own.
+  if (!onBasePlane) return 0;
+  const x = shape.rotationX ?? 0;
+  const y = shape.rotation;
+  const z = shape.rotationZ ?? 0;
+  if (axis === "x") return y === 0 && z === 0 ? x : 0;
+  if (axis === "z") return x === 0 && y === 0 ? z : 0;
+  return x === 0 && z === 0 ? y : 0;
+}
+
+/** The turn in degrees a typed value makes from that base: an unedited field (shown to one decimal) turns nothing. */
+export function typedTurnChange(value: number, base: number) {
+  return value === Number(base.toFixed(1)) ? 0 : value - base;
 }
 
 export function quaternionForShape(shape: ShapeRotation) {

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { placeColoredParts } from "@/lib/coloredImport";
 import { reportedMeshExtent } from "@/lib/importedMeshBase";
 import { createLocalId } from "@/lib/localIds";
-import { zUpToLayerling } from "@/lib/meshCoordinates";
+import type { MeshPlacement } from "@/lib/stlImport";
 import type { WorkplaneShape } from "@/types/layerling";
 
 type ObjFaceVertex = {
@@ -42,10 +42,12 @@ function projectedFace(points: readonly THREE.Vector3[], normal: THREE.Vector3) 
 function triangulateFace(points: readonly THREE.Vector3[]) {
   if (points.length === 3) return [[0, 1, 2] as const];
 
+  // A polygon with no area or one that cannot be triangulated is left out, as a flat triangle adds nothing either: one such
+  // face no longer stops the whole import; a file with nothing readable left still says so (Antigravity, round 20).
   const polygonNormal = faceNormal(points);
-  if (polygonNormal.lengthSq() <= 1e-20) throw new Error("OBJ contains a degenerate polygon face");
+  if (polygonNormal.lengthSq() <= 1e-20) return [];
   const triangles = THREE.ShapeUtils.triangulateShape(projectedFace(points, polygonNormal), []);
-  if (!triangles.length) throw new Error("OBJ contains a polygon face that could not be triangulated");
+  if (!triangles.length) return [];
 
   return triangles.map(([a, b, c]) => {
     const triangleNormal = new THREE.Vector3()
@@ -88,21 +90,6 @@ function orientTriangleToObjNormals(
     : triangle;
 }
 
-function generatedFaceNormals(positions: readonly number[]) {
-  const normals: number[] = [];
-  for (let index = 0; index + 8 < positions.length; index += 9) {
-    const a = new THREE.Vector3(positions[index], positions[index + 1], positions[index + 2]);
-    const b = new THREE.Vector3(positions[index + 3], positions[index + 4], positions[index + 5]);
-    const c = new THREE.Vector3(positions[index + 6], positions[index + 7], positions[index + 8]);
-    const normal = new THREE.Vector3()
-      .subVectors(b, a)
-      .cross(new THREE.Vector3().subVectors(c, a));
-    if (normal.lengthSq() > 1e-20) normal.normalize();
-    for (let vertex = 0; vertex < 3; vertex += 1) normals.push(normal.x, normal.y, normal.z);
-  }
-  return normals;
-}
-
 function objShapeName(fileName: string) {
   return fileName.replace(/\.[^.]+$/, "") || "Imported OBJ";
 }
@@ -111,6 +98,7 @@ function importedObjShapeFromTriangles(
   fileName: string,
   rawPositions: number[],
   rawNormals: number[] | undefined,
+  placement: MeshPlacement = {},
 ): WorkplaneShape {
   if (rawPositions.length < 9 || rawPositions.length % 9 !== 0) {
     throw new Error("OBJ has no readable mesh geometry");
@@ -143,18 +131,17 @@ function importedObjShapeFromTriangles(
 
   const centerX = (minX + maxX) / 2;
   const centerZ = (minZ + maxZ) / 2;
-  const positions: number[] = [];
+  // At its full length from the start: a list that grows is copied over and over on the way.
+  const positions = new Array<number>(rawPositions.length);
   for (let index = 0; index < rawPositions.length; index += 3) {
-    positions.push(
-      rawPositions[index] - centerX,
-      rawPositions[index + 1] - minY,
-      rawPositions[index + 2] - centerZ,
-    );
+    positions[index] = rawPositions[index] - centerX;
+    positions[index + 1] = rawPositions[index + 1] - minY;
+    positions[index + 2] = rawPositions[index + 2] - centerZ;
   }
 
-  const normals = rawNormals?.length === rawPositions.length
-    ? [...rawNormals]
-    : generatedFaceNormals(rawPositions);
+  // The file's own normals, when every corner has one. Without them none are kept, as for an STL: the view works
+  // out the same flat ones, and three more numbers per corner would only fill the memory and the saved design.
+  const normals = rawNormals?.length === rawPositions.length ? rawNormals : undefined;
   const width = reportedMeshExtent(sizeX);
   const height = reportedMeshExtent(sizeY);
   const depth = reportedMeshExtent(sizeZ);
@@ -163,9 +150,9 @@ function importedObjShapeFromTriangles(
     id: createLocalId("uploaded-mesh"),
     name: objShapeName(fileName),
     kind: "mesh",
-    color: "#0098c7",
-    x: 10,
-    z: -10,
+    color: placement.color ?? "#0098c7",
+    // Kept where the file puts it (Issue #1939), or at the usual spot.
+    ...(placement.keepPosition ? { x: centerX, z: centerZ, elevation: minY } : { x: 10, z: -10 }),
     size: Math.max(width, depth),
     width,
     depth,
@@ -175,7 +162,7 @@ function importedObjShapeFromTriangles(
     rotationZ: 0,
     importedMesh: {
       positions,
-      normals,
+      ...(normals ? { normals } : {}),
       baseWidth: width,
       baseDepth: depth,
       baseHeight: height,
@@ -187,11 +174,12 @@ function importedObjShapeFromTriangles(
   };
 }
 
-/** Ein Teil der Datei: alle Dreiecke einer Farbe oder eines Materials. */
+/** Ein Teil der Datei: alle Dreiecke einer Farbe oder eines Materials (bei eigenen OBJs auch je `o`-Koerper). */
 type ObjPart = {
   key: string;
   color?: string;
   material?: string;
+  objectName?: string;
   positions: number[];
   normals: number[];
   completeNormals: boolean;
@@ -211,7 +199,7 @@ function hexColor(r: number, g: number, b: number) {
 export function parseMtlColors(source: string): Map<string, string> {
   const colors = new Map<string, string>();
   let current: string | null = null;
-  source.split(/\r?\n/).forEach((sourceLine) => {
+  source.split(/\r\n|\r|\n/).forEach((sourceLine) => {
     const line = sourceLine.split("#", 1)[0].trim();
     if (!line) return;
     const [keyword, ...rest] = line.split(/\s+/);
@@ -246,53 +234,98 @@ function colorFromMaterialName(name: string) {
  */
 export const MAX_OBJ_VERTEX_COLOR_PARTS = 64;
 
+/**
+ * Bodies from `usemtl` materials at most: a file that switches among thousands of them would come in as thousands of
+ * bodies and stall the scene, the object list and the history (Antigravity round 32). Above it the file comes in as one
+ * body, as with too many vertex colours, and says so with the same words.
+ */
+export const MAX_OBJ_MATERIAL_PARTS = 1000;
+
+/**
+ * Bodies from `o` objects in a layerling OBJ at most: above it the file is read again without `o` splitting,
+ * falling back to colour parts as before (#2489).
+ */
+export const MAX_OBJ_OBJECT_PARTS = 1000;
+
 class ObjVertexColorOverflow extends Error {}
+class ObjMaterialOverflow extends Error {}
+class ObjObjectOverflow extends Error {}
 
 /**
  * Liest die Dreiecke einer OBJ und ordnet sie nach Farbe: Eckpunktfarben
  * (`v x y z r g b`, so schreibt layerling selbst) gehen vor, sonst das
- * Material aus `usemtl`. Ohne beides bleibt alles ein Teil.
+ * Material aus `usemtl`. Ohne beides bleibt alles ein Teil. Bei einer von
+ * layerling selbst geschriebenen Datei trennt zusaetzlich jede `o`-Zeile die
+ * Koerper, damit auch gleichfarbige Koerper getrennt bleiben (#2489).
  */
-function parseObjParts(source: string, materialColors: ReadonlyMap<string, string>, legacyAxes = false, ignoreVertexColors = false) {
+function parseObjParts(
+  source: string,
+  materialColors: ReadonlyMap<string, string>,
+  legacyAxes = false,
+  ignoreVertexColors = false,
+  ignoreMaterials = false,
+  ignoreObjects = false,
+) {
+  const header = objHeader(source);
+  const layerlingObj = isLayerlingObj(header);
+  const splitByObject = layerlingObj && !ignoreObjects;
   // Nur sehr alte Exporte waren Z-oben und sagen das im Kopf. Seit 1.0.0
   // schreibt layerling Y-oben wie jedes OBJ-Programm; die erkannte Kopfzeile
   // allein drehte die eigene Datei beim Wiedereinlesen auf die Seite.
   // `legacyAxes` haelt diese alte Lesart fuer Projekte, die ihr Netz aus der
   // mitgespeicherten Datei neu bauen - sonst kippte dort ein Koerper um.
-  const layerlingZUpExport = isLayerlingObj(source) && (legacyAxes || /^#.*\bZ-up\b/m.test(source));
+  const layerlingZUpExport = layerlingObj && (legacyAxes || /^\uFEFF?#.*\bZ-up\b/m.test(header));
   // Tinkercad writes its OBJ with Z up and says so in the first line (#599). A project that stored
   // such a file never rebuilds it from the file (see `importedShapesFromObj`), so `legacyAxes`
   // leaves it alone.
-  const zUp = layerlingZUpExport || (!legacyAxes && isTinkercadObj(source));
+  const zUp = layerlingZUpExport || (!legacyAxes && isTinkercadObj(header));
   const vertices: THREE.Vector3[] = [];
   const vertexColors: Array<string | undefined> = [];
   const normals: THREE.Vector3[] = [];
   const parts = new Map<string, ObjPart>();
+  const seenVertexColors = new Set<string>();
+  const seenMaterials = new Set<string>();
   let material: string | undefined;
+  let objectIndex = 0;
+  let objectName: string | undefined;
   let faceCount = 0;
-  let vertexColorParts = 0;
 
-  source.split(/\r?\n/).forEach((sourceLine) => {
-    const line = sourceLine.split("#", 1)[0].trim();
+  // Line by line off the text itself: split into lines first, a file of a million lines was a million texts more
+  // at once, on top of the file.
+  const readLine = (sourceLine: string) => {
+    const comment = sourceLine.indexOf("#");
+    const line = (comment < 0 ? sourceLine : sourceLine.slice(0, comment)).trim();
     if (!line) return;
     const fields = line.split(/\s+/);
     const keyword = fields[0];
 
     if (keyword === "v") {
       if (fields.length < 4) throw new Error("OBJ contains an invalid vertex");
-      const values = fields.slice(1, 4).map(Number);
-      if (values.some((value) => !Number.isFinite(value))) throw new Error("OBJ contains a non-finite vertex");
-      vertices.push(new THREE.Vector3(values[0], values[1], values[2]));
-      const rgb = fields.length >= 7 && !ignoreVertexColors ? fields.slice(4, 7).map(Number) : null;
-      vertexColors.push(rgb && rgb.every(Number.isFinite) ? hexColor(rgb[0], rgb[1], rgb[2]) : undefined);
+      const x = Number(fields[1]), y = Number(fields[2]), z = Number(fields[3]);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw new Error("OBJ contains a non-finite vertex");
+      vertices.push(new THREE.Vector3(x, y, z));
+      if (fields.length >= 7 && !ignoreVertexColors) {
+        const r = Number(fields[4]), g = Number(fields[5]), b = Number(fields[6]);
+        vertexColors.push(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) ? hexColor(r, g, b) : undefined);
+      } else {
+        vertexColors.push(undefined);
+      }
       return;
     }
 
     if (keyword === "vn") {
       if (fields.length < 4) throw new Error("OBJ contains an invalid normal");
-      const values = fields.slice(1, 4).map(Number);
-      if (values.some((value) => !Number.isFinite(value))) throw new Error("OBJ contains a non-finite normal");
-      normals.push(new THREE.Vector3(values[0], values[1], values[2]).normalize());
+      const x = Number(fields[1]), y = Number(fields[2]), z = Number(fields[3]);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw new Error("OBJ contains a non-finite normal");
+      normals.push(new THREE.Vector3(x, y, z).normalize());
+      return;
+    }
+
+    if (keyword === "o") {
+      if (splitByObject) {
+        objectIndex += 1;
+        objectName = fields.slice(1).join(" ") || undefined;
+      }
       return;
     }
 
@@ -312,18 +345,31 @@ function parseObjParts(source: string, materialColors: ReadonlyMap<string, strin
         : undefined;
       return { vertexIndex, normalIndex };
     });
-    if (refs.length > 3 && refs[0].vertexIndex === refs[refs.length - 1].vertexIndex) refs.pop();
-    if (refs.length < 3) throw new Error("OBJ contains a degenerate face");
+    // A corner named twice in a row, also last and first, is one corner; a face left with fewer than three is skipped.
+    const corners = refs.filter((ref, index) => ref.vertexIndex !== refs[(index + refs.length - 1) % refs.length].vertexIndex);
+    if (corners.length < 3) return;
+    refs.splice(0, refs.length, ...corners);
 
     const vertexColor = vertexColors[refs[0].vertexIndex];
-    const key = vertexColor ? `rgb:${vertexColor}` : material !== undefined ? `mtl:${material}` : "";
+    const faceMaterial = ignoreMaterials ? undefined : material;
+    const colorKey = vertexColor ? `rgb:${vertexColor}` : faceMaterial !== undefined ? `mtl:${faceMaterial}` : "";
+    const key = splitByObject ? `obj:${objectIndex}:${colorKey}` : colorKey;
     let part = parts.get(key);
     if (!part) {
-      if (vertexColor && (vertexColorParts += 1) > MAX_OBJ_VERTEX_COLOR_PARTS) throw new ObjVertexColorOverflow();
+      if (vertexColor && !seenVertexColors.has(vertexColor)) {
+        seenVertexColors.add(vertexColor);
+        if (seenVertexColors.size > MAX_OBJ_VERTEX_COLOR_PARTS) throw new ObjVertexColorOverflow();
+      }
+      if (!vertexColor && faceMaterial !== undefined && !seenMaterials.has(faceMaterial)) {
+        seenMaterials.add(faceMaterial);
+        if (seenMaterials.size > MAX_OBJ_MATERIAL_PARTS) throw new ObjMaterialOverflow();
+      }
+      if (splitByObject && parts.size + 1 > MAX_OBJ_OBJECT_PARTS) throw new ObjObjectOverflow();
       part = {
         key,
-        color: vertexColor ?? (material !== undefined ? materialColors.get(material) ?? colorFromMaterialName(material) : undefined),
-        material: vertexColor ? undefined : material,
+        color: vertexColor ?? (faceMaterial !== undefined ? materialColors.get(faceMaterial) ?? colorFromMaterialName(faceMaterial) : undefined),
+        material: vertexColor ? undefined : faceMaterial,
+        objectName: splitByObject ? objectName : undefined,
         positions: [],
         normals: [],
         completeNormals: true,
@@ -338,19 +384,34 @@ function parseObjParts(source: string, materialColors: ReadonlyMap<string, strin
       orientedTriangle.forEach((faceIndex) => {
         const ref = refs[faceIndex];
         const point = vertices[ref.vertexIndex];
-        const position: [number, number, number] = [point.x, point.y, point.z];
-        target.positions.push(...(zUp ? zUpToLayerling(position) : position));
+        // zUpToLayerling (meshCoordinates.ts) for a Z-up file, without a list per corner.
+        if (zUp) target.positions.push(point.x, point.z, -point.y);
+        else target.positions.push(point.x, point.y, point.z);
         if (ref.normalIndex === undefined) {
           target.completeNormals = false;
         } else {
           const normal = normals[ref.normalIndex];
-          const sourceNormal: [number, number, number] = [normal.x, normal.y, normal.z];
-          target.normals.push(...(zUp ? zUpToLayerling(sourceNormal) : sourceNormal));
+          if (zUp) target.normals.push(normal.x, normal.z, -normal.y);
+          else target.normals.push(normal.x, normal.y, normal.z);
         }
       });
       faceCount += 1;
     });
-  });
+  };
+  let nextNl = source.indexOf("\n");
+  let nextCr = source.indexOf("\r");
+  for (let from = 0; from <= source.length;) {
+    if (nextNl >= 0 && nextNl < from) nextNl = source.indexOf("\n", from);
+    if (nextCr >= 0 && nextCr < from) nextCr = source.indexOf("\r", from);
+    if (nextCr >= 0 && (nextNl < 0 || nextCr < nextNl)) {
+      readLine(source.slice(from, nextCr));
+      from = nextCr + 1 === nextNl ? nextNl + 1 : nextCr + 1;
+    } else {
+      const to = nextNl < 0 ? source.length : nextNl;
+      readLine(source.slice(from, to));
+      from = to + 1;
+    }
+  }
 
   if (!vertices.length || !faceCount) {
     throw new Error("OBJ has no readable mesh geometry");
@@ -358,18 +419,62 @@ function parseObjParts(source: string, materialColors: ReadonlyMap<string, strin
   return [...parts.values()].filter((part) => part.positions.length >= 9);
 }
 
-/** Wie `parseObjParts`, aber mit der Grenze fuer Eckpunktfarben: darueber ohne sie noch einmal lesen. */
+/**
+ * Wie `parseObjParts`, aber mit den Grenzen fuer Eckpunktfarben und Materialien: was darueber geht, wird ohne diese
+ * Farben noch einmal gelesen (ein Koerper, wenn beides wegfaellt).
+ */
 function parseObjPartsLimited(source: string, materialColors: ReadonlyMap<string, string>, legacyAxes = false) {
-  try {
-    return { parts: parseObjParts(source, materialColors, legacyAxes), droppedVertexColors: false };
-  } catch (error) {
-    if (!(error instanceof ObjVertexColorOverflow)) throw error;
-    return { parts: parseObjParts(source, materialColors, legacyAxes, true), droppedVertexColors: true };
+  let ignoreVertexColors = false;
+  let ignoreMaterials = false;
+  let ignoreObjects = false;
+  for (;;) {
+    try {
+      return {
+        parts: parseObjParts(source, materialColors, legacyAxes, ignoreVertexColors, ignoreMaterials, ignoreObjects),
+        droppedVertexColors: ignoreVertexColors || ignoreMaterials,
+      };
+    } catch (error) {
+      if (error instanceof ObjVertexColorOverflow && !ignoreVertexColors) ignoreVertexColors = true;
+      else if (error instanceof ObjMaterialOverflow && !ignoreMaterials) ignoreMaterials = true;
+      else if (error instanceof ObjObjectOverflow && !ignoreObjects) ignoreObjects = true;
+      else throw error;
+    }
   }
+}
+
+/** Whether a part's triangles span more than one point, as `importedObjShapeFromTriangles` needs to read them. */
+function objPartHasExtent(positions: readonly number[]) {
+  if (positions.length < 9 || positions.length % 9 !== 0) return false;
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let index = 0; index < positions.length; index += 3) {
+    minX = Math.min(minX, positions[index]); maxX = Math.max(maxX, positions[index]);
+    minY = Math.min(minY, positions[index + 1]); maxY = Math.max(maxY, positions[index + 1]);
+    minZ = Math.min(minZ, positions[index + 2]); maxZ = Math.max(maxZ, positions[index + 2]);
+  }
+  const size = Math.max(maxX - minX, maxY - minY, maxZ - minZ);
+  return Number.isFinite(size) && size > 0;
 }
 
 function partNormals(part: ObjPart) {
   return part.completeNormals && part.normals.length === part.positions.length ? part.normals : undefined;
+}
+
+/** Leading comment lines of an OBJ (at most 512 chars), so large files are not scanned end-to-end by header checks. */
+function objHeader(source: string) {
+  const head = source.slice(0, 512);
+  let end = 0;
+  for (let from = 0; from < head.length;) {
+    const nl = head.indexOf("\n", from);
+    const cr = head.indexOf("\r", from);
+    let to: number;
+    if (cr >= 0 && (nl < 0 || cr < nl)) to = cr;
+    else to = nl < 0 ? head.length : nl;
+    const trimmed = head.slice(from, to).trim();
+    if (trimmed && !trimmed.startsWith("#")) break;
+    end = to;
+    from = cr === to && head[to + 1] === "\n" ? to + 2 : to + 1;
+  }
+  return head.slice(0, end);
 }
 
 /**
@@ -377,21 +482,23 @@ function partNormals(part: ObjPart) {
  * einteiligen OBJ-Import aus der mitgespeicherten Datei wieder auf.
  */
 function isLayerlingObj(source: string) {
-  return /^# Layerling OBJ export\b/m.test(source);
+  return /^\uFEFF?# Layerling OBJ export\b/m.test(objHeader(source));
 }
 
 function isTinkercadObj(source: string) {
-  return /^# Object Export From Tinkercad\b/m.test(source);
+  return /^\uFEFF?# Object Export From Tinkercad\b/m.test(objHeader(source));
 }
 
 export function importedShapeFromObj(fileName: string, source: string, legacyAxes = false): WorkplaneShape {
   return wholeShapeFromObjParts(fileName, parseObjPartsLimited(source, new Map(), legacyAxes).parts);
 }
 
-function wholeShapeFromObjParts(fileName: string, parts: readonly ObjPart[]): WorkplaneShape {
-  const positions = parts.flatMap((part) => part.positions);
+function wholeShapeFromObjParts(fileName: string, parts: readonly ObjPart[], placement: MeshPlacement = {}): WorkplaneShape {
+  // One part, as most files are: its lists as they are, not a copy of each.
+  const positions = parts.length === 1 ? parts[0].positions : parts.flatMap((part) => part.positions);
   const complete = parts.every((part) => partNormals(part));
-  return importedObjShapeFromTriangles(fileName, positions, complete ? parts.flatMap((part) => part.normals) : undefined);
+  const normals = !complete ? undefined : parts.length === 1 ? parts[0].normals : parts.flatMap((part) => part.normals);
+  return importedObjShapeFromTriangles(fileName, positions, normals, placement);
 }
 
 export type ObjImportResult = {
@@ -409,14 +516,21 @@ export type ObjImportResult = {
  * zueinander. Einfarbig bleibt es ein Koerper wie bisher, nur in seiner
  * Farbe (Discussion #79).
  */
-export function importedShapesFromObj(fileName: string, source: string, mtlSources: readonly string[] = []): ObjImportResult {
+export function importedShapesFromObj(fileName: string, source: string, mtlSources: readonly string[] = [], placement: MeshPlacement = {}): ObjImportResult {
   const materialColors = new Map<string, string>();
   mtlSources.forEach((mtl) => parseMtlColors(mtl).forEach((color, name) => materialColors.set(name, color)));
-  const { parts, droppedVertexColors } = parseObjPartsLimited(source, materialColors);
-  const missingMaterialColors = parts.some((part) => part.material !== undefined && !part.color);
+  const { parts: allParts, droppedVertexColors } = parseObjPartsLimited(source, materialColors);
+  const missingMaterialColors = allParts.some((part) => part.material !== undefined && !part.color);
+  // A part with no size (a marker whose triangles all fell onto one point) would stop the whole file with
+  // "geometry is empty": it is left out while a part with a size is left (Antigravity, round 35).
+  const readable = allParts.length > 1 ? allParts.filter((part) => objPartHasExtent(part.positions)) : allParts;
+  const parts = readable.length ? readable : allParts;
+  const leftAlone = allParts.length > 1 && parts.length === 1;
 
   if (parts.length <= 1) {
-    const whole = wholeShapeFromObjParts(fileName, parts);
+    const read = wholeShapeFromObjParts(fileName, parts, placement);
+    // That part alone carries its own mesh: reading the whole file again would take the left-out parts back in.
+    const whole = leftAlone ? { ...read, importedMesh: { ...read.importedMesh!, sourceFormat: "json" as const } } : read;
     const color = parts[0]?.color;
     // Eine eigene OBJ traegt ihr Netz selbst: die .lyl baut OBJ-Quellen in der
     // alten Achsen-Lesart nach (siehe `legacyAxes`).
@@ -425,15 +539,36 @@ export function importedShapesFromObj(fileName: string, source: string, mtlSourc
   }
 
   // The parts are named after the file as one body would be; that body itself is not built.
+  const rawLabels = parts.map((part) => {
+    const materialLabel = part.material && !colorFromMaterialName(part.material) ? part.material : undefined;
+    const objectLabel = part.objectName;
+    if (objectLabel && materialLabel && materialLabel !== objectLabel) return `${objectLabel} ${materialLabel}`;
+    return objectLabel ?? materialLabel;
+  });
+  const labelCounts = new Map<string, number>();
+  rawLabels.forEach((label) => {
+    if (label) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  });
+  const labelSeen = new Map<string, number>();
   const shapes = placeColoredParts(
     objShapeName(fileName),
-    parts.map((part) => ({
-      color: part.color,
-      label: part.material && !colorFromMaterialName(part.material) ? part.material : undefined,
-      positions: part.positions,
-      normals: partNormals(part),
-    })),
+    parts.map((part, index) => {
+      const raw = rawLabels[index];
+      let label = raw;
+      if (raw && (labelCounts.get(raw) ?? 0) > 1) {
+        const next = (labelSeen.get(raw) ?? 0) + 1;
+        labelSeen.set(raw, next);
+        label = `${raw} ${next}`;
+      }
+      return {
+        color: part.color,
+        label,
+        positions: part.positions,
+        normals: partNormals(part),
+      };
+    }),
     (positions, normals) => importedObjShapeFromTriangles(fileName, positions, normals),
+    placement,
   );
   return { shapes, split: true, missingMaterialColors, droppedVertexColors };
 }

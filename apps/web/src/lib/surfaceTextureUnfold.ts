@@ -34,7 +34,8 @@ function closestOnTriangle(p: Vec3, v: ArrayLike<number>, ia: number, ib: number
   if (d3 >= 0 && d4 <= d3) return b;
   const vc = d1 * d4 - d3 * d2;
   if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    const t = d1 / (d1 - d3);
+    const denom = d1 - d3;
+    const t = denom > 0 ? d1 / denom : 0;
     return [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
   }
   const cp = sub(p, c);
@@ -42,15 +43,19 @@ function closestOnTriangle(p: Vec3, v: ArrayLike<number>, ia: number, ib: number
   if (d6 >= 0 && d5 <= d6) return c;
   const vb = d5 * d2 - d1 * d6;
   if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    const t = d2 / (d2 - d6);
+    const denom = d2 - d6;
+    const t = denom > 0 ? d2 / denom : 0;
     return [a[0] + t * ac[0], a[1] + t * ac[1], a[2] + t * ac[2]];
   }
   const va = d3 * d6 - d5 * d4;
   if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-    const t = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    const denom = (d4 - d3) + (d5 - d6);
+    const t = denom > 0 ? (d4 - d3) / denom : 0;
     return [b[0] + t * (c[0] - b[0]), b[1] + t * (c[1] - b[1]), b[2] + t * (c[2] - b[2])];
   }
-  const denom = 1 / (va + vb + vc);
+  const sum = va + vb + vc;
+  if (!(sum > 0)) return a;
+  const denom = 1 / sum;
   const s = vb * denom, w = vc * denom;
   return [a[0] + ab[0] * s + ac[0] * w, a[1] + ab[1] * s + ac[1] * w, a[2] + ab[2] * s + ac[2] * w];
 }
@@ -307,12 +312,13 @@ export function unfoldSurface(mesh: Mesh, anchor: Vec3, { up = null, axis = "z",
     const sg = slot[g];
     const ng0 = FN[sg * 3], ng1 = FN[sg * 3 + 1], ng2 = FN[sg * 3 + 2];
     const c0 = ng1 * nf2 - ng2 * nf1, c1 = ng2 * nf0 - ng0 * nf2, c2 = ng0 * nf1 - ng1 * nf0;
-    if (Math.hypot(c0, c1, c2) < 1e-10) return [tf0, tf1, ng0, ng1, ng2];
+    const dot = ng0 * nf0 + ng1 * nf1 + ng2 * nf2;
+    if (Math.hypot(c0, c1, c2) < 1e-10 && dot > 0) return [tf0, tf1, ng0, ng1, ng2];
     const ex = v[b * 3] - v[a * 3], ey = v[b * 3 + 1] - v[a * 3 + 1], ez = v[b * 3 + 2] - v[a * 3 + 2];
     const el = Math.hypot(ex, ey, ez);
     if (el < 1e-14) return [tf0, tf1, ng0, ng1, ng2];
     const e0 = ex / el, e1 = ey / el, e2 = ez / el;
-    const th = Math.atan2(c0 * e0 + c1 * e1 + c2 * e2, ng0 * nf0 + ng1 * nf1 + ng2 * nf2);
+    const th = Math.atan2(c0 * e0 + c1 * e1 + c2 * e2, dot);
     const c = Math.cos(th), sn = Math.sin(th), C = 1 - c;
     const R0 = c + e0 * e0 * C, R1 = e0 * e1 * C - e2 * sn, R2 = e0 * e2 * C + e1 * sn;
     const R3 = e1 * e0 * C + e2 * sn, R4 = c + e1 * e1 * C, R5 = e1 * e2 * C - e0 * sn;
@@ -357,7 +363,10 @@ export function unfoldSurface(mesh: Mesh, anchor: Vec3, { up = null, axis = "z",
         cy = mapY(sf, a);
         nx = cy - mapY(sf, b);
         ny = mapX(sf, b) - cx;
-        const l = Math.sign(nx * (ox - cx) + ny * (oy - cy)) / Math.hypot(nx, ny);
+        const len = Math.hypot(nx, ny);
+        const side = Math.sign(nx * (ox - cx) + ny * (oy - cy));
+        if (len <= 1e-12 || side === 0) return;
+        const l = side / len;
         nx *= l;
         ny *= l;
       } else if (nx * (ox - cx) + ny * (oy - cy) < -0.01) {

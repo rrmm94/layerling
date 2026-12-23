@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { markEscapeHandled } from "@/lib/escapeHandled";
 import { ArrowDownAZ, CalendarClock, Check, ChevronDown, ChevronRight, CloudUpload, Download, Folder, FolderInput, FolderPlus, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
 import { t } from "@/lib/i18n";
@@ -57,6 +58,36 @@ function folderProblemMessage(name: string, taken: string[]) {
       : problem === "taken"
         ? t("shared.folderNameTaken")
         : "";
+}
+
+/** One custom shape tile button: click puts it in, drag drops it onto the workplane. Reused by "Recently used" (#2664). */
+export function MyShapeTileButton({
+  shape,
+  onInsert,
+  onDragDone,
+}: {
+  shape: Pick<CustomShapeEntry, "id" | "name" | "thumbnail">;
+  onInsert: (id: string) => void;
+  onDragDone: () => void;
+}) {
+  return (
+    <button
+      className="shape-menu-item my-shape-item"
+      type="button"
+      draggable
+      title={`${shape.name}: ${t("myShapes.insertHint")}`}
+      aria-label={shape.name}
+      onClick={() => onInsert(shape.id)}
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "copy";
+        event.dataTransfer.setData("application/x-layerling-my-shape", shape.id);
+      }}
+      onDragEnd={onDragDone}
+    >
+      {shape.thumbnail ? <img src={shape.thumbnail} alt="" draggable={false} /> : <span className="my-shape-no-preview" />}
+      <span translate="no">{shape.name}</span>
+    </button>
+  );
 }
 
 /**
@@ -242,6 +273,8 @@ export function MyShapesSection(props: MyShapesSectionProps) {
   const cancelOnEscape = (event: KeyboardEvent, cancel: () => void) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
+    // Also for the shapes panel's Esc listener on the document, which stopPropagation does not reach.
+    markEscapeHandled(event.nativeEvent);
     cancel();
   };
 
@@ -311,22 +344,7 @@ export function MyShapesSection(props: MyShapesSectionProps) {
           </form>
         ) : (
           <>
-            <button
-              className="shape-menu-item my-shape-item"
-              type="button"
-              draggable
-              title={`${shape.name}: ${t("myShapes.insertHint")}`}
-              aria-label={shape.name}
-              onClick={() => onInsert(shape.id)}
-              onDragStart={(event) => {
-                event.dataTransfer.effectAllowed = "copy";
-                event.dataTransfer.setData("application/x-layerling-my-shape", shape.id);
-              }}
-              onDragEnd={onDragDone}
-            >
-              {shape.thumbnail ? <img src={shape.thumbnail} alt="" draggable={false} /> : <span className="my-shape-no-preview" />}
-              <span translate="no">{shape.name}</span>
-            </button>
+            <MyShapeTileButton shape={shape} onInsert={onInsert} onDragDone={onDragDone} />
             <div className="my-shape-tile-actions" data-count={actionCount}>
               {moving === shape.id ? renderMovePicker(shape) : confirmDelete === shape.id ? (
                 <>

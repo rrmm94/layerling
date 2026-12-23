@@ -97,6 +97,7 @@ export function ShapeMenuPanel({
   const movable = useMovablePanel<HTMLDivElement>(scope === "sketch" ? "layerling.sketch.shapeMenuPosition" : "layerling.editor.shapeMenuPosition", {
     area: (panel) => panel.closest<HTMLElement>(".layerling-editor"),
     below: (panel) => panel.closest(".layerling-editor")?.querySelector<HTMLElement>(".secondary-toolbar") ?? null,
+    fitUsualSpot: true,
   });
   const PinIcon = pinned ? PinOff : Pin;
 
@@ -126,7 +127,7 @@ export function ShapeMenuPanel({
     } catch {
       // Private windows: the size still holds until the panel closes.
     }
-  }, []);
+  }, [SIZE_STORAGE_KEY]);
 
   /** The panel's width and height in its own pixels, and how many screen pixels one of them is. */
   const measurePanel = useCallback(() => {
@@ -217,6 +218,8 @@ export function ShapeMenuPanel({
     const area = movable.panelRef.current?.closest<HTMLElement>(".layerling-editor");
     if (!measured || !position || !area) return;
     event.preventDefault();
+    event.stopPropagation();
+    event.nativeEvent.stopPropagation();
     // An arrow towards the panel's middle makes it smaller, away from it larger; the step is the same one a drag makes.
     const dx = x === 0 ? 0 : arrow[0] * KEY_STEP * measured.scale;
     const dy = y === 0 ? 0 : arrow[1] * KEY_STEP * measured.scale;
@@ -259,7 +262,7 @@ export function ShapeMenuPanel({
   }
   if (sizedHeight) {
     const placedMax = typeof movable.style?.maxHeight === "number" ? `${movable.style.maxHeight}px, ` : "";
-    style.maxHeight = `min(${size.height}px, ${placedMax}calc((100vh - 20px) / var(--toolbar-scale)))`;
+    style.maxHeight = `min(${size.height}px, ${placedMax}calc((100dvh - 20px) / var(--toolbar-scale)))`;
     style["--shape-menu-height"] = `${size.height}px`;
   }
 

@@ -1,9 +1,9 @@
 # The user guide
 
 The guide at [layerling.com/guide](https://layerling.com/guide/index.html) (English),
-[layerling.com/anleitung](https://layerling.com/anleitung/index.html) (German) and in fifteen more languages (Arabic,
-Brazilian Portuguese, Czech, Danish, Dutch, French, Hungarian, Italian, Polish, Portuguese (Portugal), Russian, Simplified Chinese, Slovenian, Spanish, Traditional Chinese) is written here and built into plain static pages;
-the two interface languages without a guide of their own (Japanese, Turkish) show the English one. It ships with the program: `npm run export` and `npm run dev` build it, nothing else to deploy. The build
+[layerling.com/anleitung](https://layerling.com/anleitung/index.html) (German) and in twenty-five more languages (Arabic,
+Brazilian Portuguese, Czech, Danish, Dutch, Finnish, French, Hebrew, Hungarian, Italian, Japanese, Korean, Malay, Norwegian, Polish, Portuguese (Portugal), Romanian, Russian, Simplified Chinese, Slovenian, Spanish, Swedish, Thai, Traditional Chinese, Turkish) is written here and built into plain static pages;
+all twenty-seven interface languages have a guide of their own. It ships with the program: `npm run export` and `npm run dev` build it, nothing else to deploy. The build
 also writes a `search-index.json` per language (one entry per section of every chapter), which the search box in the
 header of each page reads; nothing to maintain, a new chapter or heading is in it with the next build.
 
@@ -36,7 +36,7 @@ paragraphs, lists, tables, `> **Tip:**` boxes, code. Beyond that:
 **Never type a button's name by hand.** Use `{{ui:...}}`. Explain in your own words, name in the program's words.
 
 **A new feature gets its lines in the guide** - together with the welcome text (`welcome.*`) and its MCP action. The
-test `tests/unit/guide.test.ts` checks that the fully translated languages (de, en, nl, ru, cs) have the same chapters,
+test `tests/unit/guide.test.ts` checks that de, en, nl, ru and cs (the list at its top) have the same chapters,
 sections and pictures and that every interface name, chapter link and picture exists; `tests/unit/guideAllLanguages.test.ts`
 checks every language folder for headings that render, `#` links that land, unknown `{{...}}` placeholders and every
 MCP tool in the AI chapter.
@@ -48,7 +48,7 @@ language. A scene builds its situation through the MCP bridge and the real butto
 
 ```
 npm run dev -- -p 3010
-npm run guide:images                                  # everything, every language that has pictures of its own
+npm run guide:images                                  # every scene in de and en (--lang de,en by default; pass --lang <code> for another language)
 node scripts/guide-screenshots.mjs --only fillet-tool --lang de
 ```
 
@@ -56,4 +56,4 @@ Do not edit source files while the run is going; the editor reloads and the scen
 before each release so the guide shows the current interface.
 
 A new picture needs a scene in `guide-scenes.mjs` that calls `ctx.shot("<name>")`. Scenes find buttons through
-`ctx.t("<message key>")`, so they work in both languages.
+`ctx.t("<message key>")`, so they work across languages.

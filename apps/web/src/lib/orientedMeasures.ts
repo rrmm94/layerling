@@ -51,8 +51,17 @@ export function orientedMeasures(shape: Pick<WorkplaneShape, "rotation" | "rotat
 const FIELD_ORDER: Record<MeasureField, number> = { length: 0, width: 1, height: 2 };
 
 /**
+ * Whether a field is one of the three plain measures, called by `labels` Width, Height or Length. A
+ * measure with a name of its own - a countersink's Head diameter and Total length, a cylinder's
+ * Diameter - means the same whichever way the body lies, and keeps its name and place (#1634).
+ */
+export function isPlainMeasure(field: { id: string; label: string }, labels: Record<MeasureField, string>): boolean {
+  return field.id in OWN_AXES && Object.values(labels).includes(field.label);
+}
+
+/**
  * `fields` relabelled and put in the usual order by what each measure means now. `labels` holds the
- * wording of the three directions. Fields other than the three measures stay where they were.
+ * wording of the three directions. Fields other than the three plain measures stay as they were.
  */
 export function withOrientedMeasures<T extends { id: string; label: string }>(
   fields: readonly T[],
@@ -60,7 +69,7 @@ export function withOrientedMeasures<T extends { id: string; label: string }>(
   labels: Record<MeasureField, string>,
 ): T[] {
   if (oriented.kind !== "aligned") return [...fields];
-  const isMeasure = (field: T) => field.id in OWN_AXES;
+  const isMeasure = (field: T) => isPlainMeasure(field, labels);
   const relabelled = fields.map((field) => (isMeasure(field) ? { ...field, label: labels[oriented.meaning[field.id as MeasureField]] } : field));
   // The measures take back the places they stood in, sorted among themselves.
   const sorted = relabelled
@@ -68,4 +77,15 @@ export function withOrientedMeasures<T extends { id: string; label: string }>(
     .sort((a, b) => FIELD_ORDER[oriented.meaning[a.id as MeasureField]] - FIELD_ORDER[oriented.meaning[b.id as MeasureField]]);
   let next = 0;
   return relabelled.map((field) => (isMeasure(field) ? sorted[next++] : field));
+}
+
+/**
+ * The directions of the scene a size field's measure runs in now (Discussion #2245): a handle in the view changes a
+ * direction of the scene, and frames the field that holds it. A plain measure runs in one - on a body turned by right
+ * angles the one it is named by there - and a Diameter across both of the round outline. A body turned some other way
+ * keeps its own.
+ */
+export function measureRuns(id: string, oriented: OrientedMeasures): MeasureField[] {
+  const own: MeasureField[] = id in OWN_AXES ? [id as MeasureField] : id === "diameter" || id === "outerDiameter" ? ["width", "length"] : [];
+  return oriented.kind === "aligned" ? own.map((field) => oriented.meaning[field]) : own;
 }

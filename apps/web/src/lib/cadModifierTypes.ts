@@ -5,13 +5,16 @@ import type { ThreadDriveOutline } from "@/lib/threadGeometry";
 import type { ScrewBossFields } from "@/lib/screwBoss";
 import type { SnapFitFields } from "@/lib/snapFit";
 import type { RibFields } from "@/lib/rib";
-import type { GridfinityCompartmentLabel, GridfinityLabelCorner, GridfinityOpening, GridfinityOutlinePoint, GridfinityType, ShellEdges, ShellOpenings } from "@/types/layerling";
+import type { PipeClampFields } from "@/lib/pipeClamp";
+import type { GridfinityCompartmentLabel, GridfinityCompartmentSplit, GridfinityLabelCorner, GridfinityLabelOutside, GridfinityOpening, GridfinityOutlinePoint, GridfinityType, ShellEdges, ShellOpenings } from "@/types/layerling";
 
 export type CadModifierKind = "chamfer" | "chamfillet" | "fillet" | "shell" | "deleteFace" | "offset";
 
 export type CadModifierEdge = {
   id: number;
   owner?: number;
+  /** The CAD faces (getSubShapes order) adjacent to this edge, for face-based edge picking (#2554). */
+  faceIds?: number[];
   points: number[];
   display: boolean;
   selectable: boolean;
@@ -32,6 +35,8 @@ export type CadModifierPrimitivePart =
       width: number;
       depth: number;
       height: number;
+      /** An open frame: the opening across (x), along (y) and up (z), cut through in all three directions. */
+      frame?: { x: number; y: number; z: number; radii?: [number, number, number, number]; innerRadii?: [number, number, number, number]; sideRadii?: [number, number]; ends?: [number, number] };
       transform?: number[];
     }
   | {
@@ -63,6 +68,12 @@ export type CadModifierPrimitivePart =
       kind: "torus";
       majorRadius: number;
       minorRadius: number;
+      /** How far the tube's cut runs round its middle from the inside of the ring, in degrees; left out for a whole tube. */
+      sectionAngle?: number;
+      /** How far the ring runs round from twelve o'clock, clockwise seen from above, in degrees; left out for a whole ring. */
+      ringAngle?: number;
+      /** The hollow inside the tube; left out for a solid tube. */
+      cavityRadius?: number;
       width: number;
       depth: number;
       height: number;
@@ -81,6 +92,12 @@ export type CadModifierProfileSegment =
   | { kind: "line"; x: number; z: number }
   | { kind: "arc"; x: number; z: number; cx: number; cz: number; rx: number; rz: number; start: number; end: number }
   | { kind: "bezier"; x: number; z: number; controls: Array<{ x: number; z: number }> };
+
+/**
+ * The flats of a bore for a motor shaft (shaftBore.ts, Discussion #2436): a flat square to x at this distance
+ * from the axis on +x, and with `double` a second on -x.
+ */
+export type CadModifierBoreFlat = { offset: number; double: boolean };
 
 export type CadModifierProfileLoop = {
   x: number;
@@ -145,6 +162,9 @@ export type CadModifierProfilePart = {
   through?: Array<{ y: number; loops: CadModifierProfileLoop[] }>;
   /** With `through`: straight walls between neighbouring sections instead of one smooth surface. */
   throughRuled?: boolean;
+  /** Loft only (Discussion #2666): straight prism of the bottom / top outline at each end in mm. */
+  bottomLip?: number;
+  topLip?: number;
   /**
    * Loft only: the section turns this many degrees from bottom to top, evenly, around
    * `twistCenter` (which moves with the lean). The sides are then no longer ruled: the body is a
@@ -186,11 +206,20 @@ export type CadModifierProfilePart = {
    */
   capFilletBottom?: number;
   /**
-   * Extrusion only, a GT2 pulley (Discussion #1319): `loops` is the toothed band alone, pushed up
-   * from `teethBottom` to `teethTop`; the round discs (flanges, hub) on the y axis are joined to it
-   * and the bore is cut through the whole height.
+   * Extrusion only, a GT2 pulley (Discussion #1319, #2603): `loops` is the toothed band alone, pushed up
+   * from `teethBottom` to `teethTop`; the round discs (thrust rings, flanges, hub) on the y axis are joined
+   * to it and the bore or bearing seat is cut through the whole height.
    */
-  pulley?: { teethBottom: number; teethTop: number; discs: Array<{ bottom: number; top: number; radius: number }>; boreRadius: number };
+  pulley?: {
+    teethBottom: number;
+    teethTop: number;
+    discs: Array<{ bottom: number; top: number; radius: number }>;
+    boreRadius: number;
+    boreFlat?: CadModifierBoreFlat;
+    bearing?: { seatRadius: number; throughRadius: number; depth: number; bothEnds: boolean; hasShoulder: boolean };
+  };
+  /** Revolution only: a flat-sided shaft bore cut after standing a revolved pulley up along +Y (Discussion #2603). */
+  pulleyBore?: { radius: number; flat: CadModifierBoreFlat };
   /**
    * Extrusion only: chamfer a round body at both ends at 45 degrees - keep
    * what lies within `radius` less `size` plus the distance from the nearer
@@ -250,6 +279,10 @@ export type CadModifierThreadPart = {
   starts?: number;
   /** 1: the thread climbs as the angle from +x towards +z grows, a left-hand thread about +y; -1 the other way, a right-hand one. */
   hand: 1 | -1;
+  /** Worm gear (Discussion #2603): straight bore through the worm along +y, 0 or absent for none. */
+  boreRadius?: number;
+  /** Worm gear (Discussion #2603): motor-shaft flats on the worm bore; absent for a round bore. */
+  boreFlat?: CadModifierBoreFlat;
   height: number;
   /** Where the thread starts: 0, or the top of a screw head. */
   shaftBottom: number;
@@ -330,6 +363,25 @@ export type CadModifierHelicalGearPart = {
   stretch: { x: number; z: number };
   /** 0 for none. */
   boreRadius: number;
+  /** The bore's flats for a motor shaft (Discussion #2436); missing for a round bore. */
+  boreFlat?: CadModifierBoreFlat;
+  /**
+   * A ring gear with slanted teeth (Discussion #1627): the corners are its teeth, turning inside a round rim of
+   * this radius (before the stretch); it has no bore.
+   */
+  ringRadius?: number;
+  /**
+   * A rack with slanted teeth (#1627) instead of a turning ring: the outline of a straight rack longer than this
+   * one (x along it, teeth towards +z, counter-clockwise), drawn out upwards while its teeth move `travel` along it
+   * (half of it up to the middle and back for herringbone teeth), then cut off square at x = +-length / 2.
+   * `corners` and `twist` are not used.
+   */
+  rack?: { outline: Array<{ x: number; z: number }>; length: number; backZ: number; tipZ: number; travel: number };
+  /**
+   * A throated worm wheel (Discussion #2603): a torus centred on the y axis at half the height, with this major
+   * radius (centre distance a) and minor radius (r1 - ha), cut out of the helical gear so the wheel wraps around the worm.
+   */
+  throat?: { majorRadius: number; minorRadius: number };
   transform?: number[];
   expected?: { bounds: number[]; volume: number };
 };
@@ -347,6 +399,8 @@ export type CadModifierHirthPart = {
   teeth: number;
   toothHeight: number;
   boreRadius: number;
+  /** The bore's flats for a motor shaft (Discussion #2436); missing for a round bore. */
+  boreFlat?: CadModifierBoreFlat;
   /** Saw teeth (Discussion #1320): how far past its crest a root lies, as a share of one tooth; missing means 0.5, symmetric teeth. */
   split?: number;
   transform?: number[];
@@ -369,6 +423,14 @@ export type CadModifierGridfinityPart = {
   gridfinityHalfGrid?: boolean;
   gridfinityLargePlate?: boolean;
   gridfinitySwallowtail?: boolean;
+  gridfinitySwallowtailCorners?: boolean;
+  gridfinityTrayRim?: boolean;
+  gridfinityClipNotches?: boolean;
+  gridfinityHalfCells?: boolean;
+  gridfinityPuzzle?: boolean;
+  gridfinityPuzzleSides?: Array<"back" | "front" | "left" | "right">;
+  gridfinityPuzzleFit?: number;
+  gridfinityStrip?: Partial<Record<"back" | "front" | "left" | "right", number[]>>;
   gridfinityLabelBack?: boolean;
   gridfinityLabelFront?: boolean;
   gridfinityLabelLeft?: boolean;
@@ -387,6 +449,15 @@ export type CadModifierGridfinityPart = {
   gridfinityLabelRightOffset?: number;
   gridfinityLabelCorner?: GridfinityLabelCorner;
   gridfinityLabelCornerSize?: number;
+  gridfinityLabelSwap?: boolean;
+  gridfinityLabelOutsideBack?: GridfinityLabelOutside;
+  gridfinityLabelOutsideFront?: GridfinityLabelOutside;
+  gridfinityLabelOutsideLeft?: GridfinityLabelOutside;
+  gridfinityLabelOutsideRight?: GridfinityLabelOutside;
+  gridfinityLabelBackText?: string;
+  gridfinityLabelFrontText?: string;
+  gridfinityLabelLeftText?: string;
+  gridfinityLabelRightText?: string;
   gridfinityScoopBack?: boolean;
   gridfinityScoopFront?: boolean;
   gridfinityScoopLeft?: boolean;
@@ -403,14 +474,23 @@ export type CadModifierGridfinityPart = {
   gridfinityPaddingFront?: number;
   gridfinityPaddingLeft?: number;
   gridfinityPaddingRight?: number;
+  gridfinityOverhangBack?: number;
+  gridfinityOverhangFront?: number;
+  gridfinityOverhangLeft?: number;
+  gridfinityOverhangRight?: number;
+  gridfinityOverhangChamfer?: number;
+  gridfinityOverhangSolid?: boolean;
+  gridfinityOverhangLipOnGrid?: boolean;
   gridfinityCornerRadius?: number;
   gridfinityBinCornerRadius?: number;
   gridfinityCompartmentsX?: number;
   gridfinityCompartmentsZ?: number;
   gridfinityDividerThickness?: number;
+  gridfinityDividerHeight?: number;
   gridfinityDividerPositionsX?: number[];
   gridfinityDividerPositionsZ?: number[];
   gridfinityCompartmentLabels?: GridfinityCompartmentLabel[];
+  gridfinityCompartmentSplits?: GridfinityCompartmentSplit[];
   gridfinityOpenings?: GridfinityOpening[];
   gridfinityOpeningCorner?: GridfinityLabelCorner;
   gridfinityOpeningCornerSize?: number;
@@ -434,6 +514,7 @@ export type CadModifierEnclosurePart = (
   | { kind: "screwBoss"; fields: ScrewBossFields }
   | { kind: "snapFit"; fields: SnapFitFields }
   | { kind: "rib"; fields: RibFields }
+  | { kind: "pipeClamp"; fields: PipeClampFields }
 ) & {
   transform?: number[];
   expected?: { bounds: number[]; volume: number };
@@ -501,12 +582,16 @@ export type CadFaceInfo = {
   width: number;
   /** The faces it shares an edge with. */
   neighbours: number[];
+  /** For each neighbour, how far (degrees) the faces turn at their shared edges, taken along them: 0 where they run smoothly on, 90 at a box's edge; past the whole wall's limit, the first turn found past it (#1797). */
+  bends: number[];
 };
 
 /** The prepared body's faces: each face's description and, for picking, the tessellation with the face of every triangle. */
 export type CadModifierFaces = {
   list: Array<CadFaceInfo & { owner: number }>;
   mesh?: { positions: Float32Array; indices: Uint32Array; triangleFaces: Int32Array };
+  /** Set instead of `mesh` when a part fell back to its triangles (no exact faces to pick): "faceted". */
+  meshUnavailable?: "faceted";
 };
 
 /** Faces a mesh was rebuilt with as an exact solid, by kind; facets are flat pieces of a freeform area. */
@@ -544,7 +629,25 @@ export type CadModifierWorkerRequest =
       concave?: boolean;
       // Only for "shell": which faces stay open; `amount` is the wall thickness.
       shellOpenings?: ShellOpenings;
+      // Only for "shell" of a transition whose ends differ: its inside from end to end (loftShellCavity).
+      shellLoftCavity?: CadModifierProfilePart;
       shellEdges?: ShellEdges;
+      // Only for "shell" with the bottom closed (#2466): the floor this thick (mm) instead of `amount`.
+      shellFloor?: number;
+      // Only for "shell" with the top open: the collar round the top and the groove under the wall, this high (mm).
+      shellStack?: number;
+      shellStackFoot?: { hollow?: boolean; grip?: number; gripDepth?: number };
+      // Only for "shell" with the top open: a Gridfinity floor with at most this many cells, the walls fitted to them, and dividers.
+      shellGrid?: { cells: number; fit?: boolean; magnets?: boolean; screws?: boolean };
+      shellDividers?: { x: number; z: number; height?: number; thickness?: number; manual?: boolean; walls?: { dir: "x" | "z"; at: number; from: number; to: number; slant?: number }[]; angle?: number; scoops?: { x: number; z: number; side: "front" | "back" | "left" | "right" }[]; scoopRadius?: number; pockets?: { points: { x: number; z: number }[]; depth: number }[]; pocketFill?: number; insert?: boolean; insertPlay?: number; insertKnob?: "knob" | "bar"; insertKnobSize?: number };
+      // Only for "shell" with the top open (#1663): a ledge round the inside of the wall, this wide (mm), its top this high (mm) above the inside of the floor.
+      shellShelf?: number;
+      shellShelfHeight?: number;
+      // With `shellShelf` (#1981): the underside of the ledge falls at 45 degrees to the wall instead of lying flat.
+      shellShelfSlope?: boolean;
+      // With `shellShelf` (#2065): more ledges up the wall, `shellShelfSpacing` apart, each one above a step narrower.
+      shellShelfCount?: number;
+      shellShelfSpacing?: number;
       // Only for "offset" (#919): `amount` is the distance, moved inward when this is set.
       offsetShrink?: boolean;
       // Only for "offset" (#1057): only the sides move, the body keeps its height.
@@ -560,6 +663,22 @@ export type CadModifierWorkerRequest =
       // any, the editor already knows which edge to blame on a refusal, and
       // the worker does not search for one.
       addedEdgeIds?: number[];
+      // The requestId of the prepare this preview belongs to: another prepare in between is refused (Antigravity round 28).
+      sessionId?: number;
+    }
+  // The largest size up to `amount` at which the picked edges still take the chamfer or fillet (Discussion #1635):
+  // `amount` is the refused one. A variable fillet keeps the ratio of its two ends.
+  | {
+      type: "largest";
+      requestId: number;
+      kind: "chamfer" | "chamfillet" | "fillet";
+      edgeIds: number[];
+      amount: number;
+      chamferAngle: number;
+      endAmount?: number;
+      concave?: boolean;
+      // As for "preview".
+      sessionId?: number;
     }
   | { type: "dispose"; requestId: number };
 
@@ -585,6 +704,21 @@ export type CadModifierWorkerResponse =
       innerCorners?: { count: number; amount: number };
     }
   | { type: "disposed"; requestId: number }
+  // amount: the largest size that went through, null when none did; endAmount goes with it for a variable fillet.
+  | { type: "largest"; requestId: number; amount: number | null; endAmount?: number }
   // failedEdgeIds: the selected edges the kernel could not treat together.
   // tightestBend: a fillet refused because a picked curve bends round the outside tighter than its radius, in mm (#1473).
-  | { type: "error"; requestId: number; message: string; resetSession?: boolean; failedEdgeIds?: number[]; tightestBend?: number };
+  // staleSession: the request belonged to a prepare another one has replaced since; nothing was computed.
+  | { type: "error"; requestId: number; message: string; resetSession?: boolean; failedEdgeIds?: number[]; tightestBend?: number; staleSession?: true };
+
+/** What the worker answers a preview or size search whose prepare another prepare has replaced since (Antigravity round 28). */
+export const CAD_MODIFIER_STALE_SESSION_MESSAGE = "The object or project changed while the CAD worker was busy with it; try again";
+
+/**
+ * Whether a preview or size search belongs to another prepare than the one the worker holds: two tools that each
+ * prepare a body and then preview it could otherwise interleave, and the second body came back as the first one's.
+ * A request without a session id is not checked.
+ */
+export function isStaleCadModifierSession(sessionId: number | undefined, preparedId: number | null | undefined): boolean {
+  return sessionId !== undefined && sessionId !== (preparedId ?? null);
+}

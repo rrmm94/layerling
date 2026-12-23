@@ -31,7 +31,11 @@
   user-select: none;
 }
 
-.view-scrollbar:hover,
+/* Two rules: Firefox before 121 drops a whole list that holds :has() (#1761). */
+.view-scrollbar:hover {
+  opacity: 1;
+}
+
 .view-scrollbar:has(.dragging) {
   opacity: 1;
 }
@@ -58,6 +62,12 @@
    stands just left of the upright bar, wherever the panel puts it; the bar runs to the top. The second selector outweighs
    the docked panel's rule in viewCube.css. A minimised docked panel's header keeps a top-right cube where it was. */
 .workplane-stage:has(> .view-scrollbars) .grid-settings {
+  right: 26px;
+  bottom: 26px;
+}
+
+/* The sketch has the same bars (components/SketchScrollbars.tsx, Discussion #2135) and the same control in its corner. */
+.sketch-workspace-stage:has(> .view-scrollbars) .grid-settings {
   right: 26px;
   bottom: 26px;
 }

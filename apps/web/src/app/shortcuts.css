@@ -11,6 +11,7 @@
   width: min(1080px, calc(100vw - 32px));
   height: auto;
   max-height: min(860px, calc(100vh - 92px));
+  max-height: min(860px, calc(100dvh - 92px));
   grid-template-rows: auto minmax(0, 1fr);
 }
 

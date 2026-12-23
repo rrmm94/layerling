@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, resolve as resolvePath } from "node:path";
-import { tools } from "./layerling-mcp-tools.mjs";
-import { isLocalBridgeUrl, openEditorAndWait } from "./layerling-mcp-open.mjs";
+import { randomUUID } from "node:crypto";
+import http from "node:http";
+import https from "node:https";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve as resolvePath } from "node:path";
+import { creatableShapeKinds, lookupSettingSchema, tools } from "./layerling-mcp-tools.mjs";
+import { flattenShapeSettings, lookupShapeSettings, unknownShapeSettings } from "./layerling-mcp-shape-settings.mjs";
+import { isLocalBridgeUrl, openEditorAndWait, singleOpening } from "./layerling-mcp-open.mjs";
 import { createNotesSeen, notesWaitMs, waitForNotes } from "./layerling-mcp-notes-wait.mjs";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:3000";
@@ -15,19 +19,50 @@ const accessToken = (process.env.LAYERLING_MCP_TOKEN || "").trim();
 // With no editor open, a tool that needs one starts the browser itself - on this computer only.
 // LAYERLING_MCP_OPEN_EDITOR=0 leaves that to the user.
 const openEditorAutomatically = process.env.LAYERLING_MCP_OPEN_EDITOR !== "0" && isLocalBridgeUrl(baseUrl);
+// Calls that come in side by side with no editor open share the one tab opened for the first of them.
+const openEditorOnce = singleOpening(() => openEditorAndWait({ baseUrl, listEditors: bridgeGet }));
 
 function bridgeUrl() {
   return new URL(MCP_ROUTE, baseUrl);
 }
 
 /**
- * fetch() against a dev server that is not running only says "fetch failed".
- * Name what is missing instead, and never wait forever on a server that hangs.
+ * One request to the bridge. Node's own fetch gives up on a server that has sent no headers after 5 minutes, whatever
+ * timeout is asked for, and a hollowing may take longer (Discussion #2591), so this goes through node:http(s), whose
+ * only timer is the one given here. It answers as much of a fetch Response as the callers use: ok, status, json().
+ * A server that is not running only says "connect ECONNREFUSED": name what is missing instead, and never wait forever
+ * on a server that hangs.
  */
+function bridgeRequest(options, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const headers = { ...(options.headers || {}), ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
+    const url = bridgeUrl();
+    const transport = url.protocol === "https:" ? https : http;
+    const request = transport.request(url, { method: options.method || "GET", headers }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("error", reject);
+      response.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        const status = response.statusCode ?? 0;
+        resolve({ ok: status >= 200 && status < 300, status, text: async () => text, json: async () => JSON.parse(text) });
+      });
+    });
+    const timer = setTimeout(() => {
+      const error = new Error("timeout");
+      error.name = "TimeoutError";
+      request.destroy(error);
+    }, timeoutMs);
+    request.on("close", () => clearTimeout(timer));
+    request.on("error", reject);
+    if (options.body !== undefined) request.write(options.body);
+    request.end();
+  });
+}
+
 async function bridgeFetch(options, timeoutMs) {
   try {
-    const headers = { ...(options.headers || {}), ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
-    return await fetch(bridgeUrl(), { ...options, headers, signal: AbortSignal.timeout(timeoutMs) });
+    return await bridgeRequest(options, timeoutMs);
   } catch (error) {
     if (error?.name === "TimeoutError") {
       throw new Error(`Layerling at ${baseUrl} did not answer within ${Math.round(timeoutMs / 1000)} s.`);
@@ -50,13 +85,13 @@ async function bridgeGet() {
 
 async function bridgeCommand(action, args = {}, defaultTimeoutMs = 15000) {
   const { editorNumber, editorId, timeoutMs, ...params } = args || {};
-  let targetNumber = typeof editorNumber === "number" ? editorNumber : undefined;
-  let targetId = typeof editorId === "string" ? editorId : undefined;
+  let targetNumber = typeof editorNumber === "number" && Number.isFinite(editorNumber) ? editorNumber : undefined;
+  let targetId = typeof editorId === "string" && editorId.trim() ? editorId.trim() : undefined;
 
   if (!targetNumber && !targetId) {
     let { editors = [] } = await bridgeGet();
     if (editors.length === 0 && openEditorAutomatically) {
-      editors = (await openEditorAndWait({ baseUrl, listEditors: bridgeGet })).editors;
+      editors = (await openEditorOnce()).editors;
     }
     if (editors.length === 1) {
       targetNumber = editors[0].editorNumber;
@@ -65,7 +100,9 @@ async function bridgeCommand(action, args = {}, defaultTimeoutMs = 15000) {
     }
   }
 
-  const commandTimeoutMs = typeof timeoutMs === "number" ? timeoutMs : defaultTimeoutMs;
+  // Held to what the bridge waits at most (1 s to 13 min, layerlingMcpStore.ts): a negative or endless timeoutMs made
+  // AbortSignal.timeout throw, and that read as "Cannot reach Layerling" (Antigravity round 37).
+  const commandTimeoutMs = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) ? Math.max(1000, Math.min(timeoutMs, 780000)) : defaultTimeoutMs;
   const response = await bridgeFetch({
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -88,6 +125,23 @@ async function bridgeCommand(action, args = {}, defaultTimeoutMs = 15000) {
 // The requests layerling_wait_for_notes has handed over, and the notes the agent wrote itself (#1191).
 const notesSeen = createNotesSeen();
 
+function flatSettings(toolName, args, kind) {
+  const toolProperties = tools.find((tool) => tool.name === toolName).inputSchema.properties;
+  return flattenShapeSettings(args, { schema: lookupSettingSchema, toolProperties, kind });
+}
+
+/** Nur wenn ein Name nicht stimmt: die Art des Objekts holen, damit die Fehlermeldung seine Einstellungen nennen kann. */
+async function kindForUnknownSettings(toolName, args) {
+  const toolProperties = tools.find((tool) => tool.name === toolName).inputSchema.properties;
+  if (!unknownShapeSettings(args, { schema: lookupSettingSchema, toolProperties }).length) return undefined;
+  try {
+    const listed = await bridgeCommand("list_objects", { editorNumber: args.editorNumber, editorId: args.editorId });
+    return (listed?.objects ?? listed?.shapes ?? []).find((object) => object.id === args.id)?.kind;
+  } catch {
+    return undefined;
+  }
+}
+
 async function callTool(name, args) {
   switch (name) {
     case "layerling_list_editors":
@@ -108,12 +162,14 @@ async function callTool(name, args) {
       return bridgeCommand("delete_objects", args);
     case "layerling_move_object":
       return bridgeCommand("move_object", args);
+    case "layerling_shape_settings":
+      return lookupShapeSettings(lookupSettingSchema, creatableShapeKinds, args?.kinds ?? args?.kind, args?.topics);
     case "layerling_create_shape":
-      return bridgeCommand("create_shape", args);
+      return bridgeCommand("create_shape", flatSettings(name, args, args?.kind ?? "box"));
     case "layerling_import_mesh":
       return bridgeCommand("import_mesh", args, 60000);
     case "layerling_update_object":
-      return bridgeCommand("update_object", args);
+      return bridgeCommand("update_object", flatSettings(name, args, await kindForUnknownSettings(name, args)));
     case "layerling_align_objects":
       return bridgeCommand("align_objects", args);
     case "layerling_scale_objects":
@@ -124,6 +180,10 @@ async function callTool(name, args) {
       return bridgeCommand("place_on_face", args, 30000);
     case "layerling_perforate_face":
       return bridgeCommand("perforate_face", args, 60000);
+    case "layerling_thread_insert":
+      return bridgeCommand("thread_insert", args, 60000);
+    case "layerling_magnet_pocket":
+      return bridgeCommand("magnet_pocket", args, 120000);
     case "layerling_sweep_sketch":
       return bridgeCommand("sweep_sketch", args, 60000);
     case "layerling_push_face":
@@ -156,6 +216,8 @@ async function callTool(name, args) {
       return bridgeCommand("flexi_joints", args, 120000);
     case "layerling_make_lid":
       return bridgeCommand("make_lid", args, 120000);
+    case "layerling_make_mold":
+      return bridgeCommand("make_mold", args, 120000);
     case "layerling_make_cable_channel":
       return bridgeCommand("make_cable_channel", args, 120000);
     case "layerling_loft_sketches":
@@ -165,11 +227,13 @@ async function callTool(name, args) {
     case "layerling_boolean_cut":
       return bridgeCommand("boolean_cut", args, 45000);
     case "layerling_separate_parts":
-      return bridgeCommand("separate_parts", args);
+      return bridgeCommand("separate_parts", args, 60000);
     case "layerling_split_objects":
-      return bridgeCommand("split_objects", args, 90000);
+      return bridgeCommand("split_objects", args, args?.pieces > 2 ? 240000 : 90000);
     case "layerling_wrap_around_cylinder":
-      return bridgeCommand("wrap_around_cylinder", args);
+      return bridgeCommand("wrap_around_cylinder", args, 45000);
+    case "layerling_take_rotation_as_zero":
+      return bridgeCommand("take_rotation_as_zero", args, 45000);
     case "layerling_texture_surface":
       return bridgeCommand("texture_surface", args, 120000);
     case "layerling_simplify_mesh":
@@ -178,6 +242,8 @@ async function callTool(name, args) {
       return bridgeCommand("make_exact", args, 260000);
     case "layerling_save_custom_shape":
       return bridgeCommand("save_custom_shape", args, 30000);
+    case "layerling_new_design_from_selection":
+      return bridgeCommand("new_design_from_selection", args, 30000);
     case "layerling_list_custom_shapes":
       return bridgeCommand("list_custom_shapes", args);
     case "layerling_insert_custom_shape":
@@ -191,9 +257,11 @@ async function callTool(name, args) {
     case "layerling_delete_faces":
       return bridgeCommand("delete_faces", args, 90000);
     case "layerling_hollow_object":
-      return bridgeCommand("hollow_object", args, 90000);
+      // A large body of many exact parts takes minutes to prepare and hollow (Discussion #2591): the bridge's most by default.
+      return bridgeCommand("hollow_object", args, 780000);
     case "layerling_offset_object":
-      return bridgeCommand("offset_object", args, 90000);
+      // A large body of many exact parts takes minutes to prepare and hollow (Discussion #2591): the bridge's most by default.
+      return bridgeCommand("offset_object", args, 780000);
     case "layerling_cut_out":
       return bridgeCommand("cut_out", args, 90000);
     case "layerling_punch":
@@ -201,7 +269,9 @@ async function callTool(name, args) {
     case "layerling_array_objects":
       return bridgeCommand("array_objects", args, 30000);
     case "layerling_apply_edge_treatment":
-      return bridgeCommand("apply_edge_treatment", args, 60000);
+      return bridgeCommand("apply_edge_treatment", args, 120000);
+    case "layerling_change_edge_treatment":
+      return bridgeCommand("change_edge_treatment", args, 180000);
     case "layerling_inspect_errors":
       return bridgeCommand("inspect_errors", args);
     case "layerling_bundle_objects":
@@ -212,14 +282,26 @@ async function callTool(name, args) {
       return bridgeCommand("text_block", args, 30000);
     case "layerling_clear_history":
       return bridgeCommand("clear_history", args);
+    case "layerling_delete_history_steps":
+      return bridgeCommand("delete_history_steps", args);
+    case "layerling_list_backups":
+      return bridgeCommand("list_backups", args);
+    case "layerling_open_backup":
+      return bridgeCommand("open_backup", args, 60000);
     case "layerling_layer_icon":
       return bridgeCommand("layer_icon", args, 60000);
     case "layerling_reference_image":
       return bridgeCommand("reference_image", args, 60000);
     case "layerling_create_qr_code":
       return bridgeCommand("create_qr_code", args, 60000);
+    case "layerling_create_tool_insert":
+      return bridgeCommand("create_tool_insert", args, 120000);
     case "layerling_create_sbc_board":
       return bridgeCommand("create_sbc_board", args, 60000);
+    case "layerling_create_fan":
+      return bridgeCommand("create_fan", args, 60000);
+    case "layerling_create_folding_handle":
+      return bridgeCommand("create_folding_handle", args, 60000);
     case "layerling_measure_section":
       return bridgeCommand("measure_section", args, 30000);
     case "layerling_show_overhangs":
@@ -232,6 +314,10 @@ async function callTool(name, args) {
       return bridgeCommand("printer_play", args, 60000);
     case "layerling_check_print":
       return bridgeCommand("check_print", args, 180000);
+    case "layerling_check_layers":
+      return bridgeCommand("check_layers", args, 180000);
+    case "layerling_split_bolt":
+      return bridgeCommand("split_bolt", args, 120000);
     case "layerling_add_reference_points":
       return bridgeCommand("add_reference_points", args);
     case "layerling_list_reference_points":
@@ -264,6 +350,10 @@ async function callTool(name, args) {
       return bridgeCommand("restore_from_history", args);
     case "layerling_show_workplane":
       return bridgeCommand("show_workplane", args);
+    case "layerling_focus_mode":
+      return bridgeCommand("focus_mode", args);
+    case "layerling_detail_level":
+      return bridgeCommand("detail_level", args);
     case "layerling_measurements":
       return bridgeCommand("measurements", args);
     case "layerling_measure_angle":
@@ -273,20 +363,34 @@ async function callTool(name, args) {
     case "layerling_build_plates":
       return bridgeCommand("build_plates", args);
     case "layerling_export_section_svg":
-      return bridgeCommand("export_section_svg", args);
+      return bridgeCommand("export_section_svg", args, 60000);
     case "layerling_sketch_from_section":
-      return bridgeCommand("sketch_from_section", args);
+      return bridgeCommand("sketch_from_section", args, 60000);
+    case "layerling_sketch_from_face":
+      return bridgeCommand("sketch_from_face", args, 60000);
+    case "layerling_sketch_from_outline":
+      return bridgeCommand("sketch_from_outline", args, 60000);
     case "layerling_export_drawing":
-      return bridgeCommand("export_drawing", args);
+      return bridgeCommand("export_drawing", args, 120000);
     case "layerling_export_mesh": {
       // With a path the file is written here, by this server, and the answer carries no file content.
       const { path: outputPath, ...rest } = args || {};
       const data = await bridgeCommand("export_mesh", rest, 180000);
       if (typeof outputPath !== "string" || !outputPath.trim()) return data;
-      const { base64, ...summary } = data;
+      const { base64, ...summary } = data || {};
+      if (typeof base64 !== "string") throw new Error("The editor sent no file to write");
       const target = resolvePath(outputPath.trim());
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, Buffer.from(base64, "base64"));
+      // Written beside it first and then put in its place, as save_project does: a file cut short never takes the place
+      // of the one there was.
+      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(temporary, Buffer.from(base64, "base64"));
+        await rename(temporary, target);
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        throw new Error(`Could not write ${target}: ${error instanceof Error ? error.message : String(error)}`);
+      }
       return { ...summary, path: target };
     }
     case "layerling_save_project": {
@@ -300,7 +404,7 @@ async function callTool(name, args) {
       const data = await bridgeCommand("save_project", rest, 180000);
       const { base64, ...summary } = data;
       await mkdir(dirname(target), { recursive: true });
-      const temporary = `${target}.${process.pid}.tmp`;
+      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
       try {
         await writeFile(temporary, Buffer.from(base64, "base64"));
         await rename(temporary, target);
@@ -309,6 +413,19 @@ async function callTool(name, args) {
         throw new Error(`Could not write ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return { ...summary, path: target, overwritten: exists };
+    }
+    case "layerling_open_project": {
+      // The counterpart of save_project: this server reads the file, so the path is one on this computer, and the
+      // AI never carries the file's content. Only project files are read.
+      const { path: inputPath, ...rest } = args || {};
+      if (typeof inputPath !== "string" || !inputPath.trim()) throw new Error("path is required");
+      const source = resolvePath(inputPath.trim());
+      if (!/\.(lyl|skf)$/i.test(source)) throw new Error("path must name a layerling project (.lyl); other files go through layerling_import_file");
+      const bytes = await readFile(source).catch((error) => {
+        throw new Error(`Could not read ${source}: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      const data = await bridgeCommand("open_project", { ...rest, fileName: basename(source), base64: bytes.toString("base64") }, 180000);
+      return { ...data, path: source };
     }
     case "layerling_list_attachments":
       return bridgeCommand("list_attachments", args);
@@ -321,7 +438,7 @@ async function callTool(name, args) {
     case "layerling_remove_attachment":
       return bridgeCommand("remove_attachment", args);
     case "layerling_import_file":
-      return bridgeCommand("import_file", args);
+      return bridgeCommand("import_file", args, 180000);
     case "layerling_add_font":
       return bridgeCommand("add_font", args, 60000);
     case "layerling_list_fonts":
@@ -417,18 +534,25 @@ async function handleMessage(message) {
 }
 
 let buffer = "";
+function handleLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  try {
+    void handleMessage(JSON.parse(trimmed));
+  } catch (error) {
+    sendError(null, -32700, error instanceof Error ? error.message : String(error));
+  }
+}
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   buffer += chunk;
   const lines = buffer.split(/\r?\n/);
   buffer = lines.pop() || "";
-  lines.forEach((line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    try {
-      void handleMessage(JSON.parse(trimmed));
-    } catch (error) {
-      sendError(null, -32700, error instanceof Error ? error.message : String(error));
-    }
-  });
+  lines.forEach(handleLine);
+});
+// A last message without a line break after it is still answered when the input ends.
+process.stdin.on("end", () => {
+  const rest = buffer;
+  buffer = "";
+  handleLine(rest);
 });

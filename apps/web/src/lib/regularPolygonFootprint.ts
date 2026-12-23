@@ -13,7 +13,7 @@ export type RegularPolygonBounds = {
 };
 
 function regularPolygonBounds(sides: number, angleOffset = 0): RegularPolygonBounds {
-  const count = Math.max(3, Math.round(sides));
+  const count = Math.max(3, Math.round(Number.isFinite(sides) ? sides : 6));
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minZ = Number.POSITIVE_INFINITY;
@@ -29,6 +29,15 @@ function regularPolygonBounds(sides: number, angleOffset = 0): RegularPolygonBou
     maxZ = Math.max(maxZ, z);
   }
   return { minX, maxX, minZ, maxZ };
+}
+
+/**
+ * The turn of a Polygon that shows a flat side to the front instead of a corner (Discussion #1787): half a side
+ * step. An octagon then touches its frame with four flat sides, so length and width measure from flat to flat,
+ * not from corner to corner; a hexagon swaps which of the two is which.
+ */
+export function polygonFlatAngle(sides: number | undefined, flat: boolean | undefined) {
+  return flat ? Math.PI / Math.max(3, Math.round(sides ?? 6)) : 0;
 }
 
 /**

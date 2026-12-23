@@ -48,26 +48,145 @@ function alleBauteile(wurzel: string) {
 describe("message catalogues", () => {
   it("covers every key in every language", () => {
     const keys = Object.keys(MESSAGES_EN).sort();
+    const pluralSuffix = /\.(zero|one|two|few|many)$/;
     for (const language of COMPLETE_LANGUAGES) {
-      expect(Object.keys(catalogueOf(language)).sort()).toEqual(keys);
+      const own = Object.keys(catalogueOf(language));
+      const baseKeys = own.filter((key) => {
+        if (Object.hasOwn(MESSAGES_EN, key) || !pluralSuffix.test(key)) return true;
+        const base = key.replace(pluralSuffix, "");
+        return !(Object.hasOwn(MESSAGES_EN, base) && MESSAGES_EN[base as keyof typeof MESSAGES_EN].includes("{count}"));
+      });
+      expect(baseKeys.sort()).toEqual(keys);
     }
   });
 
+  // The wrong ones are gathered and compared once: an expect() for each of the 200,000 texts took seconds and ran
+  // into the time limit on a busy machine.
   it("leaves no message empty", () => {
+    const empty: string[] = [];
     for (const language of COMPLETE_LANGUAGES) {
       for (const [key, value] of Object.entries(catalogueOf(language))) {
-        expect(value.trim(), `${language}:${key}`).not.toBe("");
+        if (!value.trim()) empty.push(`${language}:${key}`);
       }
     }
+    expect(empty).toEqual([]);
   });
 
   it("keeps the same placeholders in every translation", () => {
-    for (const [key, english] of Object.entries(MESSAGES_EN)) {
-      for (const language of COMPLETE_LANGUAGES) {
-        const translated = catalogueOf(language)[key];
-        expect(placeholders(translated), `${language}:${key}`).toEqual(placeholders(english));
+    const different: string[] = [];
+    for (const language of COMPLETE_LANGUAGES) {
+      const catalogue = catalogueOf(language);
+      for (const [key, english] of Object.entries(MESSAGES_EN)) {
+        const wanted = String(placeholders(english));
+        const found = String(placeholders(catalogue[key]));
+        if (found !== wanted) different.push(`${language}:${key}: ${found} instead of ${wanted}`);
       }
     }
+    expect(different).toEqual([]);
+  });
+
+  it("provides every CLDR plural category needed by every tPlural key in every complete language", () => {
+    const srcRoot = fileURLToPath(new URL("../../apps/web/src/", import.meta.url));
+    const sourceFiles = readdirSync(srcRoot, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.(ts|tsx)$/.test(file) && !file.endsWith("i18n.ts"))
+      .map((file) => file.split(String.fromCharCode(92)).join("/"));
+
+    // Dynamic tuple keys passed to tPlural in edgeHistoryLabel.ts.
+    const otherKeys = new Set<string>([
+      "edge.revertFilletMany",
+      "edge.revertChamfilletMany",
+      "edge.revertChamferMany",
+    ]);
+    // backupDoneKey picks the key of the notice after a backup.
+    for (const key of ["notice.backupDone", "notice.backupDoneWithShapes", "notice.backupDoneWithShapesOneShape"]) otherKeys.add(key);
+    // historyStepText.ts picks the plural form of every history step about several objects by its key.
+    for (const key of Object.keys(MESSAGES_EN)) {
+      if (key.startsWith("historyStep.") && key.endsWith("Many")) otherKeys.add(key);
+    }
+    otherKeys.add("historyStep.copiesOf");
+    otherKeys.add("historyStep.grouped");
+    otherKeys.add("historyStep.splitOne");
+
+    for (const file of sourceFiles) {
+      const text = readFileSync(srcRoot + file, "utf8");
+      for (const match of text.matchAll(/\btPlural\s*\(/g)) {
+        let depth = 1;
+        let end = match.index! + match[0].length;
+        let quote: string | null = null;
+        for (; end < text.length && depth > 0; end += 1) {
+          const ch = text[end];
+          if (quote) {
+            if (ch === "\\") end += 1;
+            else if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+          else if (ch === "(") depth += 1;
+          else if (ch === ")") depth -= 1;
+        }
+        const inner = text.slice(match.index! + match[0].length, end - 1);
+        const args: string[] = [];
+        let current = "";
+        let nested = 0;
+        let argQuote: string | null = null;
+        for (let i = 0; i < inner.length; i += 1) {
+          const ch = inner[i];
+          if (argQuote) {
+            current += ch;
+            if (ch === "\\") current += inner[++i] ?? "";
+            else if (ch === argQuote) argQuote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            argQuote = ch;
+            current += ch;
+          } else if (ch === "(" || ch === "{" || ch === "[") {
+            nested += 1;
+            current += ch;
+          } else if (ch === ")" || ch === "}" || ch === "]") {
+            nested -= 1;
+            current += ch;
+          } else if (ch === "," && nested === 0) {
+            args.push(current.trim());
+            current = "";
+          } else {
+            current += ch;
+          }
+        }
+        if (current.trim()) args.push(current.trim());
+        const otherArg = args[2] ?? "";
+        for (const str of otherArg.matchAll(/["']([a-zA-Z0-9_.-]+)["']/g)) {
+          otherKeys.add(str[1]);
+        }
+      }
+    }
+
+    const countedKeys = [...otherKeys]
+      .filter((key) => Object.hasOwn(MESSAGES_EN, key) && MESSAGES_EN[key as keyof typeof MESSAGES_EN].includes("{count}"))
+      .sort();
+    expect(countedKeys.length).toBeGreaterThan(70);
+
+    const missing: string[] = [];
+    for (const language of COMPLETE_LANGUAGES) {
+      const rules = new Intl.PluralRules(LANGUAGE_INFO[language].htmlLang);
+      const neededCategories = new Set<string>();
+      for (let n = 2; n <= 999; n += 1) {
+        const category = rules.select(n);
+        if (category !== "other") neededCategories.add(category);
+      }
+      if (neededCategories.size === 0) continue;
+
+      const catalogue = catalogueOf(language);
+      for (const otherKey of countedKeys) {
+        const expectedPlaceholders = placeholders(MESSAGES_EN[otherKey as keyof typeof MESSAGES_EN]);
+        for (const category of neededCategories) {
+          const variantKey = `${otherKey}.${category}`;
+          const value = catalogue[variantKey];
+          if (!value || !value.trim()) {
+            missing.push(`${language}:${variantKey}`);
+          } else {
+            expect(placeholders(value), `${language}:${variantKey}`).toEqual(expectedPlaceholders);
+          }
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it("does not leave a catalogue that was never touched", () => {
@@ -107,7 +226,8 @@ describe("language detection", () => {
     expect(languageFromTag("en-GB")).toBe("en");
     expect(languageFromTag("fr-FR")).toBe("fr");
     expect(languageFromTag("ru-RU")).toBe("ru");
-    expect(languageFromTag("sv-SE")).toBe(null);
+    expect(languageFromTag("sv-SE")).toBe("sv");
+    expect(languageFromTag("sk-SK")).toBe(null);
     expect(languageFromTag(undefined)).toBe(null);
   });
 
@@ -134,7 +254,8 @@ describe("language detection", () => {
     expect(isLanguage("it")).toBe(true);
     expect(isLanguage("ar")).toBe(true);
     expect(isLanguage("es")).toBe(true);
-    expect(isLanguage("sv")).toBe(false);
+    expect(isLanguage("sv")).toBe(true);
+    expect(isLanguage("sk")).toBe(false);
     expect(isLanguage(null)).toBe(false);
   });
 
@@ -165,10 +286,11 @@ describe("language detection", () => {
     expect(withBrowser(["de-AT", "de"])).toBe("de");
     expect(withBrowser(["de"])).toBe("de");
     // A language we do not serve falls back to English rather than to nothing.
-    expect(withBrowser(["sv-SE", "ko"])).toBe("en");
+    expect(withBrowser(["sk-SK", "bg"])).toBe("en");
+    expect(withBrowser(["sv-SE"])).toBe("sv");
     expect(withBrowser(["ja-JP", "ja"])).toBe("ja");
     // The first tag we can serve wins, even behind one we cannot.
-    expect(withBrowser(["sv-SE", "de-DE"])).toBe("de");
+    expect(withBrowser(["sk-SK", "de-DE"])).toBe("de");
     // A stored choice outranks the browser in both directions.
     expect(withBrowser(["de-DE"], "en")).toBe("en");
     expect(withBrowser(["en-US"], "de")).toBe("de");

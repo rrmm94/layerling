@@ -5,6 +5,18 @@
 # The Windows counterpart is start-layerling.cmd.
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.." || exit 1
+# Homebrew on macOS installs into /opt/homebrew/bin (Apple Silicon) or /usr/local/bin (Intel),
+# which a double-clicked .command window may not have on PATH yet.
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  for brew_bin in /opt/homebrew/bin /usr/local/bin; do
+    [ -d "$brew_bin" ] && PATH="$brew_bin:$PATH"
+  done
+  export PATH
+fi
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  echo "Node.js was not found. Install it from https://nodejs.org, or run the quickstart line from the guide, then start layerling again." >&2
+  exit 1
+fi
 # Another port: PORT=3100 scripts/start-layerling.sh
 PORT="${PORT:-3000}"
 URL="http://127.0.0.1:$PORT/"
@@ -50,7 +62,10 @@ esac
 # The update can replace this very file while sh is still reading it, and sh
 # would then go on at the same place in the new file (#110). So after an update
 # the script starts afresh, from inside this if, which sh has read in full.
-if [ -z "$LAYERLING_UPDATED" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
+# A file named no-update.txt (or no-update) in this folder keeps the version as it is, as on Windows.
+if [ -f no-update.txt ] || [ -f no-update ]; then
+  echo "The file no-update is in this folder, so layerling is not updated. Delete it to get updates again."
+elif [ -z "$LAYERLING_UPDATED" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
   # Only changed tracked files hold an update back. Files of your own in this
   # folder do not, and neither does package-lock.json: npm rewrites it when its
   # version differs from ours, so it is put back before updating.
@@ -62,6 +77,7 @@ if [ -z "$LAYERLING_UPDATED" ] && [ -d .git ] && command -v git >/dev/null 2>&1;
     git checkout -- package-lock.json 2>/dev/null
     echo "Checking for updates..."
     before=$(git rev-parse HEAD)
+    oldver=$(node -p "require('./package.json').version" 2>/dev/null)
     pulled=
     git pull --ff-only --quiet && pulled=1
     if [ -z "$pulled" ]; then
@@ -72,10 +88,19 @@ if [ -z "$LAYERLING_UPDATED" ] && [ -d .git ] && command -v git >/dev/null 2>&1;
       git pull --ff-only --quiet && pulled=1
     fi
     if [ -n "$pulled" ]; then
+      # Say what the check found, so that a start without an update does not
+      # look as if the check had been skipped.
       if [ "$before" != "$(git rev-parse HEAD)" ]; then
-        echo "layerling was updated. Installing dependencies..."
-        npm install --no-save || exit 1
+        newver=$(node -p "require('./package.json').version" 2>/dev/null)
+        echo "layerling was updated from $oldver to $newver. Installing dependencies..."
+        if ! npm install --no-save; then
+          echo "The dependencies for the new version could not be installed - check your internet connection," >&2
+          echo "then run \"npm install\" in this folder once and start layerling again." >&2
+          exit 1
+        fi
         LAYERLING_UPDATED=1 exec sh "$self"
+      else
+        echo "layerling is up to date - version $oldver."
       fi
     else
       echo "The update could not be fetched - check your internet connection. Continuing with the version that is already here."

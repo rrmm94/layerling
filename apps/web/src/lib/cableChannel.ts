@@ -3,7 +3,9 @@
  * lead (Facebook question about a deer with LEDs). The tool finds the way itself:
  *
  * 1. The body is cut into a grid of little cubes; a cube is inside when a ray up through its column crosses the
- *    surface an odd number of times below it.
+ *    surface an odd number of times below it. A hole that is not yet grouped with the body but reaches into it (a bore
+ *    for an axle, Discussion #2454) is taken out of the grid the same way, so the channel goes round it and not
+ *    through it.
  * 2. Every inside cube learns how far it is from the hull (an exact Euclidean distance transform on the grid).
  * 3. The cheapest walk from cube to cube, where a cube near the hull costs more: the walk keeps to the middle, and
  *    cubes closer to the hull than the channel's radius and its wall are not walked at all.
@@ -15,13 +17,18 @@
  *    as a hole, placed and turned so that it starts just outside the entry and ends just outside the exit. It stays
  *    a bent tube to change later and keeps the body exact.
  *
+ * The opening can be round, square or a flat slot for a ribbon, a strap or a cord (Discussion #2525). An angular one is
+ * searched for twice: once as wide as its corners reach, which always fits, and once only as wide as its narrow side,
+ * which fits where a slot lies the right way in a thin part; the wall of that one is then measured along its real
+ * outline. The slot lies flat at the entry, or stands upright. The exit can also be put at the entry's height on its
+ * face (levelCableEnd), so a channel straight through a wall comes out level.
+ *
  * Plain functions without React, so the search can be tested on its own.
  */
 import * as THREE from "three";
 import {
   MAX_BENT_TUBE_SEGMENTS,
-  bentTubeLocalPlacement,
-  bentTubeNaturalDimensions,
+  bentTubeOuterBounds,
   bentTubeStations,
   bentTubeSettings,
   minBentTubeBendRadius,
@@ -31,18 +38,31 @@ import type { BentTubeSegment, WorkplaneShape } from "@/types/layerling";
 
 export type Vec3 = [number, number, number];
 
+/** The channel's cross-section: round, square, or a flat slot (a rectangle) for a ribbon or a strap. */
+export type CableChannelShape = "round" | "square" | "slot";
+export const CABLE_SHAPES: readonly CableChannelShape[] = ["round", "square", "slot"];
+
 export type CableChannelOptions = {
-  /** Diameter of the channel in mm. */
+  /** Diameter of a round channel, the side of a square one or the height (thickness) of a slot, in mm. */
   diameter: number;
+  /** The cross-section. */
+  shape: CableChannelShape;
+  /** The slot's width in mm (its long side); the other shapes ignore it. */
+  width: number;
+  /** The slot stands upright at the entry instead of lying flat. */
+  upright: boolean;
+  /** The exit is moved to the entry's height on its face, for a channel that comes out level. */
+  level: boolean;
   /** Smallest centre-line radius of a bend, in mm, so that a cable can still be pushed through. */
   minBend: number;
   /** Least material left between the channel and the hull, in mm. */
   minWall: number;
 };
 
-export const CABLE_DEFAULTS: CableChannelOptions = { diameter: 5, minBend: 25, minWall: 1.5 };
+export const CABLE_DEFAULTS: CableChannelOptions = { diameter: 5, shape: "round", width: 12, upright: false, level: false, minBend: 25, minWall: 1.5 };
 export const MIN_CABLE_DIAMETER = 1;
 export const MAX_CABLE_DIAMETER = 30;
+export const MAX_CABLE_SLOT_WIDTH = 60;
 export const MAX_CABLE_BEND = 200;
 export const MIN_CABLE_WALL = 0.4;
 export const MAX_CABLE_WALL = 10;
@@ -69,17 +89,51 @@ export type CableChannelPath = {
   /** Where the tube starts (just outside the entry) and its own axes in the world: +X runs in, -Z is the first bend. */
   start: Vec3;
   axes: { x: Vec3; y: Vec3; z: Vec3 };
+  /** How many holes of their own (not yet grouped with the body) reach into it: the channel goes round them. */
+  holes: number;
+  /** The cross-section the channel was made for, as the bent tube's profile. */
+  profile: CableProfile;
+  /** The ends the channel runs between. */
+  entry: CableEnd;
+  exit: CableEnd;
 };
+
+/** The bent tube's profile for a channel: its kind, its size (height) and its width (a rectangle's, else the size). */
+export type CableProfile = { profile: "round" | "square" | "rectangle"; size: number; width: number };
+
+export function cableProfile(options: CableChannelOptions): CableProfile {
+  if (options.shape === "slot") return { profile: "rectangle", size: options.diameter, width: options.width };
+  return { profile: options.shape === "square" ? "square" : "round", size: options.diameter, width: options.diameter };
+}
+
+/**
+ * How far the cross-section reaches from the centre line: `outer` to its farthest corner (it fits wherever a round
+ * channel that wide fits), `inner` to its nearest side.
+ */
+export function cableReach(options: CableChannelOptions) {
+  const { profile, size, width } = cableProfile(options);
+  if (profile === "round") return { inner: size / 2, outer: size / 2 };
+  return { inner: Math.min(size, width) / 2, outer: Math.hypot(size, width) / 2 };
+}
+
+/** The tightest bend the cross-section allows, as the bent tube counts it. */
+function smallestBend(options: CableChannelOptions) {
+  const { profile, size, width } = cableProfile(options);
+  return minBentTubeBendRadius(profile, size, undefined, width);
+}
 
 export type CableChannelResult = CableChannelPath | { ok: false; error: CableChannelError };
 
 export function normalizeCableOptions(options: Partial<CableChannelOptions>): CableChannelOptions {
   const number = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
   const diameter = Math.min(MAX_CABLE_DIAMETER, Math.max(MIN_CABLE_DIAMETER, number(options.diameter, CABLE_DEFAULTS.diameter)));
+  const shape = CABLE_SHAPES.includes(options.shape as CableChannelShape) ? options.shape as CableChannelShape : CABLE_DEFAULTS.shape;
+  const width = Math.min(MAX_CABLE_SLOT_WIDTH, Math.max(MIN_CABLE_DIAMETER, number(options.width, CABLE_DEFAULTS.width)));
+  const shaped = { diameter, shape, width, upright: options.upright === true, level: options.level === true };
   return {
-    diameter,
-    // A bend tighter than the tube's own radius cannot be built; the bent tube needs a little more than that.
-    minBend: Math.min(MAX_CABLE_BEND, Math.max(minBentTubeBendRadius("round", diameter), number(options.minBend, CABLE_DEFAULTS.minBend))),
+    ...shaped,
+    // A bend tighter than the tube's own reach cannot be built; the bent tube needs a little more than that.
+    minBend: Math.min(MAX_CABLE_BEND, Math.max(smallestBend({ ...CABLE_DEFAULTS, ...shaped }), number(options.minBend, CABLE_DEFAULTS.minBend))),
     minWall: Math.min(MAX_CABLE_WALL, Math.max(MIN_CABLE_WALL, number(options.minWall, CABLE_DEFAULTS.minWall))),
   };
 }
@@ -114,10 +168,17 @@ export type CableGrid = {
   inside: Uint8Array;
   /** Distance from each cube's middle to the hull in mm (0 outside). */
   distance: Float32Array;
+  /** How many of the holes given took cubes out of the body. */
+  holes: number;
+  /** The cubes those holes took, 1 each. */
+  taken?: Uint8Array;
 };
 
-/** The body as a grid: inside or not, and how far from the hull. `triangles` are nine numbers each, in the world. */
-export function cableGrid(triangles: ArrayLike<number>, finest = GRID_FINEST): CableGrid | null {
+/**
+ * The body as a grid: inside or not, and how far from the hull. `triangles` are nine numbers each, in the world.
+ * `holes` are the triangles of holes that will cut the body once grouped with it: their cubes count as outside.
+ */
+export function cableGrid(triangles: ArrayLike<number>, finest = GRID_FINEST, holes: readonly ArrayLike<number>[] = []): CableGrid | null {
   if (triangles.length < 9) return null;
   const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < triangles.length; i += 1) {
@@ -131,12 +192,28 @@ export function cableGrid(triangles: ArrayLike<number>, finest = GRID_FINEST): C
   // One empty cube all round, so every inside cube has an outside one to measure against.
   const origin: Vec3 = [min[0] - step, min[1] - step, min[2] - step];
   const n: [number, number, number] = [0, 1, 2].map((axis) => Math.ceil((max[axis] - min[axis]) / step) + 2) as [number, number, number];
-  const [nx, ny, nz] = n;
-  const inside = new Uint8Array(nx * ny * nz);
-  // Each column (x, z) collects the heights where it crosses the surface; the triangles are sorted into the columns
-  // their shadow covers first. A hair's breadth off the cube's middle, so a column never runs along an edge.
-  const crossings: number[][] = Array.from({ length: nx * nz }, () => []);
+  const inside = new Uint8Array(n[0] * n[1] * n[2]);
+  fillColumns(triangles, origin, step, n, inside, 1);
+  const taken = holes.length ? new Uint8Array(inside.length) : undefined;
+  let reaching = 0;
+  for (const hole of holes) if (fillColumns(hole, origin, step, n, inside, 0, taken) > 0) reaching += 1;
+  return { origin, step, n, inside, distance: distanceToHull(inside, n, step), holes: reaching, taken };
+}
+
+/**
+ * Sets every cube inside the surface, column (x, z) by column, to `value`: 1 to fill a body in, 0 to take a hole out of
+ * it, marking in `taken` what was taken. A body's cubes lie where the crossings have not led out again (the winding),
+ * so parts of an imported mesh that overlap (a figure with its legs stuck in) stay solid where they overlap; in a column
+ * whose crossings do not lead in and out in turn (some faces turned the wrong way: the winding crosses nought or does
+ * not end at nought), between every other crossing, as before. A hole's lie wherever the
+ * crossings have not led out again (the winding), so the parts of a grouped hole that overlap, whose triangles come side
+ * by side, stay one hole. The triangles are sorted into the columns their shadow covers first. A hair's breadth off the
+ * cube's middle, so a column never runs along an edge. Returns how many cubes changed.
+ */
+function fillColumns(triangles: ArrayLike<number>, origin: Vec3, step: number, [nx, ny, nz]: [number, number, number], inside: Uint8Array, value: 0 | 1, taken?: Uint8Array) {
+  const crossings: { y: number; way: number }[][] = Array.from({ length: nx * nz }, () => []);
   const jitter = step * 1.3e-4;
+  let changed = 0;
   for (let t = 0; t + 8 < triangles.length; t += 9) {
     const ax = triangles[t], ay = triangles[t + 1], az = triangles[t + 2];
     const bx = triangles[t + 3], by = triangles[t + 4], bz = triangles[t + 5];
@@ -154,21 +231,43 @@ export function cableGrid(triangles: ArrayLike<number>, finest = GRID_FINEST): C
         const u = ((px - ax) * (cz - az) - (cx - ax) * (pz - az)) / det;
         const v = ((bx - ax) * (pz - az) - (px - ax) * (bz - az)) / det;
         if (u < 0 || v < 0 || u + v > 1) continue;
-        crossings[i * nz + k].push(ay + u * (by - ay) + v * (cy - ay));
+        crossings[i * nz + k].push({ y: ay + u * (by - ay) + v * (cy - ay), way: det > 0 ? 1 : -1 });
       }
     }
   }
   crossings.forEach((ys, column) => {
     if (ys.length < 2) return;
-    ys.sort((a, b) => a - b);
+    ys.sort((a, b) => a.y - b.y);
     const i = Math.floor(column / nz), k = column % nz;
-    for (let pair = 0; pair + 1 < ys.length; pair += 2) {
-      const j0 = Math.max(0, Math.ceil((ys[pair] - origin[1]) / step - 0.5));
-      const j1 = Math.min(ny - 1, Math.floor((ys[pair + 1] - origin[1]) / step - 0.5));
-      for (let j = j0; j <= j1; j += 1) inside[(i * ny + j) * nz + k] = 1;
+    let byWinding = value === 0;
+    if (!byWinding) {
+      // In and out in turn: the running count stays on one side of nought (either way round, for a mesh turned inside
+      // out as a whole) and ends there.
+      let total = 0, low = 0, high = 0;
+      for (const crossing of ys) {
+        total += crossing.way;
+        if (total < low) low = total;
+        if (total > high) high = total;
+      }
+      byWinding = total === 0 && (low === 0 || high === 0);
+    }
+    let winding = 0;
+    for (let at = 0; at + 1 < ys.length; at += 1) {
+      winding += ys[at].way;
+      if (byWinding ? winding === 0 : at % 2 !== 0) continue;
+      const j0 = Math.max(0, Math.ceil((ys[at].y - origin[1]) / step - 0.5));
+      const j1 = Math.min(ny - 1, Math.floor((ys[at + 1].y - origin[1]) / step - 0.5));
+      for (let j = j0; j <= j1; j += 1) {
+        const index = (i * ny + j) * nz + k;
+        if (inside[index] !== value) {
+          changed += 1;
+          if (taken) taken[index] = 1;
+        }
+        inside[index] = value;
+      }
     }
   });
-  return { origin, step, n, inside, distance: distanceToHull(inside, n, step) };
+  return changed;
 }
 
 /**
@@ -183,8 +282,10 @@ function distanceToHull(inside: Uint8Array, [nx, ny, nz]: [number, number, numbe
   const longest = Math.max(nx, ny, nz);
   const f = new Float64Array(longest), out = new Float64Array(longest);
   const v = new Int32Array(longest), z = new Float64Array(longest + 1);
-  const pass = (count: number, read: (i: number) => number, write: (i: number, value: number) => void) => {
-    for (let i = 0; i < count; i += 1) f[i] = read(i);
+  // One row of cubes along an axis: `count` cubes from `start`, `stride` apart in d2 (no reader and writer made per
+  // row, which nearly doubled the time of a large grid).
+  const pass = (count: number, start: number, stride: number) => {
+    for (let i = 0, p = start; i < count; i += 1, p += stride) f[i] = d2[p];
     let k = 0;
     v[0] = 0; z[0] = -Infinity; z[1] = Infinity;
     for (let q = 1; q < count; q += 1) {
@@ -200,11 +301,11 @@ function distanceToHull(inside: Uint8Array, [nx, ny, nz]: [number, number, numbe
       while (z[k + 1] < q) k += 1;
       out[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
     }
-    for (let i = 0; i < count; i += 1) write(i, out[i]);
+    for (let i = 0, p = start; i < count; i += 1, p += stride) d2[p] = out[i];
   };
-  for (let i = 0; i < nx; i += 1) for (let j = 0; j < ny; j += 1) pass(nz, (k) => d2[(i * ny + j) * nz + k], (k, value) => { d2[(i * ny + j) * nz + k] = value; });
-  for (let i = 0; i < nx; i += 1) for (let k = 0; k < nz; k += 1) pass(ny, (j) => d2[(i * ny + j) * nz + k], (j, value) => { d2[(i * ny + j) * nz + k] = value; });
-  for (let j = 0; j < ny; j += 1) for (let k = 0; k < nz; k += 1) pass(nx, (i) => d2[(i * ny + j) * nz + k], (i, value) => { d2[(i * ny + j) * nz + k] = value; });
+  for (let i = 0; i < nx; i += 1) for (let j = 0; j < ny; j += 1) pass(nz, (i * ny + j) * nz, 1);
+  for (let i = 0; i < nx; i += 1) for (let k = 0; k < nz; k += 1) pass(ny, i * ny * nz + k, nz);
+  for (let j = 0; j < ny; j += 1) for (let k = 0; k < nz; k += 1) pass(nx, j * nz + k, ny * nz);
   const distance = new Float32Array(total);
   for (let index = 0; index < total; index += 1) distance[index] = inside[index] ? Math.max(0, Math.sqrt(d2[index]) * step - step / 2) : 0;
   return distance;
@@ -234,6 +335,29 @@ function insideAt(grid: CableGrid, point: Vec3) {
   return index >= 0 && grid.inside[index] === 1;
 }
 
+/**
+ * Whether the straight lead from `a` to `b` runs through a hole of its own: whether a cube such a hole took lies within
+ * the channel's radius of it. The walk starts at the lead's inner end, so nothing else looks at this piece.
+ */
+function leadHitsHole(grid: CableGrid, a: Vec3, b: Vec3, radius: number) {
+  const { taken, n: [nx, ny, nz], origin, step } = grid;
+  if (!taken) return false;
+  const along = sub(b, a);
+  const square = dot(along, along);
+  const [from, to] = [0, 1].map((end) => [0, 1, 2].map((axis) => {
+    const edge = end === 0 ? Math.min(a[axis], b[axis]) - radius : Math.max(a[axis], b[axis]) + radius;
+    return Math.max(0, Math.min([nx, ny, nz][axis] - 1, Math.floor((edge - origin[axis]) / step)));
+  }));
+  for (let i = from[0]; i <= to[0]; i += 1) for (let j = from[1]; j <= to[1]; j += 1) for (let k = from[2]; k <= to[2]; k += 1) {
+    const index = (i * ny + j) * nz + k;
+    if (!taken[index]) continue;
+    const centre = cubeCentre(grid, index);
+    const share = square > 1e-12 ? Math.max(0, Math.min(1, dot(sub(centre, a), along) / square)) : 0;
+    if (len(sub(centre, add(a, mul(along, share)))) <= radius) return true;
+  }
+  return false;
+}
+
 /** The material across the channel at `point`: eight rays square to `tangent`, out to where the body ends, less the radius. */
 function wallAcross(grid: CableGrid, point: Vec3, tangent: Vec3, radius: number) {
   const helper: Vec3 = Math.abs(tangent[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
@@ -254,19 +378,43 @@ function wallAcross(grid: CableGrid, point: Vec3, tangent: Vec3, radius: number)
 /** How much a cube near the hull costs more: 1 + PULL / (clearance)^1.5, clearance in mm beyond the channel's radius. */
 const PULL = 40;
 
+/**
+ * The tables one search of the channel's walks shares between its leads (Antigravity, 04.12.2026): each lead took about
+ * 30 MB of fresh tables for a grid of 1.7 million cubes and worked out the price of every cube, most of which the walk
+ * never reaches. The price is the same for every lead (same diameter and wall), so it is worked out once per cube, when
+ * the walk first comes to it; the other tables are emptied for each lead.
+ */
+type WalkTables = { radius: number; need: number; cost: Float32Array; g: Float64Array; came: Int32Array; done: Uint8Array };
+const walkTablesOf = new WeakMap<object, WalkTables>();
+
+function walkTables(owner: object, total: number, radius: number, need: number): WalkTables {
+  let tables = walkTablesOf.get(owner);
+  if (!tables || tables.cost.length !== total || tables.radius !== radius || tables.need !== need) {
+    tables = { radius, need, cost: new Float32Array(total).fill(Number.NaN), g: new Float64Array(total), came: new Int32Array(total), done: new Uint8Array(total) };
+    walkTablesOf.set(owner, tables);
+  }
+  return tables;
+}
+
 /** The cheapest walk from cube `from` to cube `to` (A*), as cube indices, or null when there is none. */
-function cheapestWalk(grid: CableGrid, from: number, to: number, radius: number, need: number): number[] | null {
+function cheapestWalk(grid: CableGrid, from: number, to: number, radius: number, need: number, owner: object = {}): number[] | null {
   const [nx, ny, nz] = grid.n;
   const total = nx * ny * nz;
-  const cost = new Float32Array(total);
-  for (let index = 0; index < total; index += 1) {
-    const d = grid.distance[index];
-    cost[index] = grid.inside[index] && d >= need ? 1 + PULL / Math.pow(Math.max(d - radius, 0.5), 1.5) : Infinity;
-  }
-  if (!Number.isFinite(cost[from]) || !Number.isFinite(cost[to])) return null;
-  const g = new Float64Array(total).fill(Infinity);
-  const came = new Int32Array(total).fill(-1);
-  const done = new Uint8Array(total);
+  const { cost, g, came, done } = walkTables(owner, total, radius, need);
+  // A cube's price, kept as the 32-bit table holds it.
+  const costOf = (index: number) => {
+    let price = cost[index];
+    if (price !== price) {
+      const d = grid.distance[index];
+      cost[index] = grid.inside[index] && d >= need ? 1 + PULL / Math.pow(Math.max(d - radius, 0.5), 1.5) : Infinity;
+      price = cost[index];
+    }
+    return price;
+  };
+  if (!Number.isFinite(costOf(from)) || !Number.isFinite(costOf(to))) return null;
+  g.fill(Infinity);
+  came.fill(-1);
+  done.fill(0);
   const ti = Math.floor(to / (ny * nz)), tj = Math.floor(to / nz) % ny, tk = to % nz;
   const heuristic = (index: number) => {
     const i = Math.floor(index / (ny * nz)), j = Math.floor(index / nz) % ny, k = index % nz;
@@ -316,8 +464,8 @@ function cheapestWalk(grid: CableGrid, from: number, to: number, radius: number,
     if (i === 0 || j === 0 || k === 0 || i === nx - 1 || j === ny - 1 || k === nz - 1) continue;
     for (const [offset, length] of steps) {
       const next = current + offset;
-      if (done[next] || !Number.isFinite(cost[next])) continue;
-      const tentative = g[current] + length * (cost[current] + cost[next]) / 2;
+      if (done[next] || !Number.isFinite(costOf(next))) continue;
+      const tentative = g[current] + length * (costOf(current) + costOf(next)) / 2;
       if (tentative < g[next]) {
         g[next] = tentative;
         came[next] = current;
@@ -376,16 +524,17 @@ function closestBetweenLines(a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
   return { onFirst, onSecond, gap: len(sub(onFirst, onSecond)) };
 }
 
-function solveWithLead(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: CableChannelOptions, lead: number, tolerance: number, spare: number, walks: Map<number, number[] | null>): CableChannelResult {
-  const radius = options.diameter / 2;
+/** `radius`: how wide the search keeps the channel, the cross-section's outer or inner reach (cableReach). */
+function solveWithLead(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: CableChannelOptions, radius: number, lead: number, tolerance: number, spare: number, walks: Map<number, number[] | null>): CableChannelResult {
   const need = radius + options.minWall;
   const inward = unit(mul(entry.normal, -1)), outward = unit(exit.normal);
   const s0 = add(entry.point, mul(inward, lead));
   const t0 = add(exit.point, mul(outward, -lead));
   const from = cubeAt(grid, s0), to = cubeAt(grid, t0);
   if (from < 0 || to < 0 || sampleDistance(grid, s0) < need || sampleDistance(grid, t0) < need) return { ok: false, error: "endTooThin" };
+  if (leadHitsHole(grid, entry.point, s0, radius) || leadHitsHole(grid, exit.point, t0, radius)) return { ok: false, error: "endTooThin" };
   // The walk depends only on the lead; the ways of straightening it are tried on the same walk.
-  if (!walks.has(lead)) walks.set(lead, cheapestWalk(grid, from, to, radius, need));
+  if (!walks.has(lead)) walks.set(lead, cheapestWalk(grid, from, to, radius, need, walks));
   const walk = walks.get(lead)!;
   if (!walk) return { ok: false, error: "noWay" };
   const room = (a: Vec3, b: Vec3, margin: number) => {
@@ -429,6 +578,8 @@ function solveWithLead(grid: CableGrid, entry: CableEnd, exit: CableEnd, options
     const inner = Math.acos(Math.max(-1, Math.min(1, dot(u, v))));
     const turn = Math.PI - inner;
     if (turn < 1e-3) continue;
+    // A way that turns straight back has no bend that could round it.
+    if (turn > Math.PI - 1e-2) return { ok: false, error: "noWay" };
     // A straight lead at the surface may be used up whole, a piece between two bends half each.
     const before = len(sub(corners[i - 1], corners[i])) * (i === 1 ? 1 : 0.5);
     const after = len(sub(corners[i + 1], corners[i])) * (i === corners.length - 2 ? 1 : 0.5);
@@ -449,13 +600,67 @@ function solveWithLead(grid: CableGrid, entry: CableEnd, exit: CableEnd, options
       const r = options.minBend * (3 - (2 * step) / 40);
       if (r <= fits + 1e-9 && arcKeepsWall(r)) { chosen = r; break; }
     }
-    if (chosen === null) chosen = Math.max(minBentTubeBendRadius("round", options.diameter), Math.min(options.minBend, fits));
+    // No bend the cross-section allows fits between its neighbours (a wide slot near the surface): the bend would reach
+    // back past them and push the rest of the channel off its way, so this way is not taken.
+    if (chosen === null && fits < smallestBend(options) - 1e-6) return { ok: false, error: "noWay" };
+    if (chosen === null) chosen = Math.max(smallestBend(options), Math.min(options.minBend, fits));
     const { enter, leave } = arc(chosen);
     bends.push({ corner: i, radius: chosen, enter, leave, turn });
   }
   // A bent tube has at most MAX_BENT_TUBE_SEGMENTS links: a straight run, then a bend; the last one ends straight.
   if (bends.length > MAX_BENT_TUBE_SEGMENTS - 1) return { ok: false, error: "tooWinding" };
   return buildChain(grid, entry, exit, options, corners, bends);
+}
+
+/**
+ * Which way the cross-section's own u axis (its width; the bent tube's -Z at the start) points at the entry. A round
+ * channel turns it to where its first bend goes, so that bend needs no roll. An angular one lies flat: u level, across
+ * the way in; an upright slot has it standing. Where the way in is upright itself (an entry on a top or a bottom face),
+ * u is levelled against X instead.
+ */
+function startWidthAxis(options: CableChannelOptions, tangent0: Vec3, firstTurn: Vec3 | null): Vec3 {
+  const helper: Vec3 = Math.abs(tangent0[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  if (options.shape === "round") return firstTurn && len(firstTurn) > 0.5 ? firstTurn : unit(cross(tangent0, helper));
+  const flat = Math.abs(tangent0[1]) < 0.99 ? unit(cross(tangent0, [0, 1, 0])) : unit(sub([1, 0, 0], mul(tangent0, tangent0[0])));
+  return options.shape === "slot" && options.upright ? unit(cross(tangent0, flat)) : flat;
+}
+
+/**
+ * The thinnest wall round an angular cross-section at one station: rays square to the way, in its plane, out from points
+ * along its real outline (each side's own normal, and the diagonal at each corner), as far as the hull. The round one is
+ * measured by rays from its centre instead (wallAcross). Never along the way itself: the first stations lie near the
+ * opening, and the distance to the face the channel comes out of is no wall.
+ */
+function wallRoundOutline(grid: CableGrid, centre: Vec3, u: Vec3, v: Vec3, profile: CableProfile) {
+  const a = profile.width / 2, b = profile.size / 2;
+  const corners: Array<[number, number]> = [[a, b], [-a, b], [-a, -b], [a, -b]];
+  const normals: Array<[number, number]> = [[0, 1], [-1, 0], [0, -1], [1, 0]];
+  const planar = (coefficients: [number, number]): Vec3 => unit(add(mul(u, coefficients[0]), mul(v, coefficients[1])));
+  const step = grid.step * 0.5, reach = 25;
+  const rayWall = (from: Vec3, direction: Vec3) => {
+    // An outline point already outside the hull has no wall at all. The grid cannot tell a wall below half its step from
+    // none (a 240 mm body, step 2 mm: 0 and 0.9 mm walls fill the same cubes), so such a wall counts as thin: the safe side.
+    if (!insideAt(grid, from)) return 0;
+    let travelled = 0;
+    while (travelled < reach && insideAt(grid, add(from, mul(direction, travelled + step)))) travelled += step;
+    return travelled + step / 2;
+  };
+  let wall = Infinity;
+  for (let side = 0; side < 4; side += 1) {
+    const [a0, b0] = corners[side], [a1, b1] = corners[(side + 1) % 4];
+    const outward = planar(normals[side]);
+    const pieces = Math.max(2, Math.ceil(Math.hypot(a1 - a0, b1 - b0) / grid.step));
+    for (let q = 0; q < pieces; q += 1) {
+      const s = q / pieces;
+      const point = add(centre, add(mul(u, a0 + (a1 - a0) * s), mul(v, b0 + (b1 - b0) * s)));
+      wall = Math.min(wall, rayWall(point, outward));
+      if (q === 0) {
+        const before = normals[(side + 3) % 4];
+        wall = Math.min(wall, rayWall(point, planar([normals[side][0] + before[0], normals[side][1] + before[1]])));
+      }
+    }
+  }
+  return wall;
 }
 
 /** The bent tube's links from the straight pieces and bends, its frame in the world, and what the channel measures. */
@@ -467,10 +672,10 @@ function buildChain(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: C
   const directions: Vec3[] = [];
   for (let i = 0; i < corners.length - 1; i += 1) directions.push(unit(sub(corners[i + 1], corners[i])));
   const tangent0 = directions[0];
-  // The tube's own -Z points where its first bend turns, so that bend needs no roll.
+  // The tube's own -Z is the cross-section's width (u) at the start; each bend's roll is counted from it.
   const firstTurn = bends.length ? unit(sub(directions[bends[0].corner], mul(tangent0, dot(directions[bends[0].corner], tangent0)))) : null;
-  const helper: Vec3 = Math.abs(tangent0[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  const minusZ = firstTurn && len(firstTurn) > 0.5 ? firstTurn : unit(cross(tangent0, helper));
+  const minusZ = startWidthAxis(options, tangent0, firstTurn);
+  const profile = cableProfile(options);
   const zAxis = mul(minusZ, -1);
   const yAxis = unit(cross(zAxis, tangent0));
   const segments: BentTubeSegment[] = [];
@@ -480,7 +685,8 @@ function buildChain(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: C
     const wanted = unit(sub(next, mul(tangent, dot(next, tangent))));
     const roll = Math.atan2(dot(cross(bendDirection, wanted), tangent), dot(bendDirection, wanted));
     segments.push({
-      length: Math.max(0, len(sub(bend.enter, from))),
+      // Along the way, so a bend that would start behind the last one never counts as a straight piece ahead.
+      length: Math.max(0, dot(sub(bend.enter, from), tangent)),
       bendAngle: (bend.turn * 180) / Math.PI,
       bendRadius: bend.radius,
       roll: (roll * 180) / Math.PI,
@@ -490,10 +696,11 @@ function buildChain(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: C
     tangent = next;
     from = bend.leave;
   });
-  segments.push({ length: Math.max(0, len(sub(end, from))), bendAngle: 0, bendRadius: Math.max(options.minBend, minBentTubeBendRadius("round", options.diameter)), roll: 0 });
+  segments.push({ length: Math.max(0, len(sub(end, from))), bendAngle: 0, bendRadius: Math.max(options.minBend, smallestBend(options)), roll: 0 });
   // The centre line as the tube will run, for the preview and the measures.
-  const stations = bentTubeStations(bentTubeSettings({ bentTubeProfile: "round", bentTubeInnerProfile: "none", bentTubeSize: options.diameter, bentTubeSegments: segments }), grid.step);
-  const toWorld = (p: Vec3): Vec3 => add(start, add(add(mul(tangent0, p[0]), mul(yAxis, p[1])), mul(zAxis, p[2])));
+  const stations = bentTubeStations(bentTubeSettings({ bentTubeProfile: profile.profile, bentTubeInnerProfile: "none", bentTubeSize: profile.size, bentTubeProfileWidth: profile.width, bentTubeSegments: segments }), grid.step);
+  const turnToWorld = (p: Vec3): Vec3 => add(add(mul(tangent0, p[0]), mul(yAxis, p[1])), mul(zAxis, p[2]));
+  const toWorld = (p: Vec3): Vec3 => add(start, turnToWorld(p));
   const centreLine = stations.map((station) => toWorld(station.point as Vec3));
   const radius = options.diameter / 2;
   let minWall = Infinity, length = 0;
@@ -501,12 +708,24 @@ function buildChain(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: C
   // openings the grid's cubes blur the surface, so the first and last bit are left to the lead's own check.
   const margin = outside + 1.5 * grid.step + 1;
   const total = stations[stations.length - 1].distance;
+  const wallAt = (index: number) => {
+    const station = stations[index];
+    const tangent = unit(add(add(mul(tangent0, station.tangent[0]), mul(yAxis, station.tangent[1])), mul(zAxis, station.tangent[2])));
+    return profile.profile === "round"
+      ? wallAcross(grid, centreLine[index], tangent, radius)
+      : wallRoundOutline(grid, centreLine[index], unit(turnToWorld(station.u as Vec3)), unit(turnToWorld(station.v as Vec3)), profile);
+  };
   stations.forEach((station, index) => {
     if (index > 0) length += len(sub(centreLine[index], centreLine[index - 1]));
     if (station.distance < margin || station.distance > total - margin) return;
-    const tangent = unit(add(add(mul(tangent0, station.tangent[0]), mul(yAxis, station.tangent[1])), mul(zAxis, station.tangent[2])));
-    minWall = Math.min(minWall, wallAcross(grid, centreLine[index], tangent, radius));
+    minWall = Math.min(minWall, wallAt(index));
   });
+  // A channel so short that every station lies in the margin (a thin plate) is measured where it is half way.
+  if (!Number.isFinite(minWall) && stations.length > 0) {
+    let middle = 0;
+    stations.forEach((station, index) => { if (Math.abs(station.distance - total / 2) < Math.abs(stations[middle].distance - total / 2)) middle = index; });
+    minWall = wallAt(middle);
+  }
   const minBend = bends.length ? Math.min(...bends.map((bend) => bend.radius)) : Infinity;
   return {
     ok: true,
@@ -517,9 +736,13 @@ function buildChain(grid: CableGrid, entry: CableEnd, exit: CableEnd, options: C
     length: Math.max(0, length - 2 * outside),
     // The smallest bend is a rule of thumb (about five times the diameter): a bend a few per cent tighter still takes the cable.
     tight: minBend < options.minBend * 0.95 - 1e-9,
-    thin: minWall < options.minWall - Math.max(0.05, grid.step * 0.25),
+    thin: minWall <= 0 || minWall < options.minWall - Math.max(0.05, grid.step * 0.25),
     start,
     axes: { x: tangent0, y: yAxis, z: zAxis },
+    holes: grid.holes ?? 0,
+    profile,
+    entry,
+    exit,
   };
 }
 
@@ -537,17 +760,30 @@ export function findCableChannel(triangles: ArrayLike<number> | CableGrid, entry
   const settings = normalizeCableOptions(options);
   const grid = "inside" in triangles ? triangles : cableGrid(triangles);
   if (!grid) return { ok: false, error: "noBody" };
-  if (len(sub(entry.point, exit.point)) < settings.diameter * 2) return { ok: false, error: "endsTooClose" };
+  const reach = cableReach(settings);
+  // As close as two narrow sides allow: a flat slot goes through a wall thinner than it is wide.
+  const span = len(sub(entry.point, exit.point));
+  if (span < reach.inner * 4) return { ok: false, error: "endsTooClose" };
   let best: CableChannelPath | null = null;
   let failure: CableChannelError = "endTooThin";
-  const walks = new Map<number, number[] | null>();
+  // An angular cross-section is searched for as wide as its corners first, then as wide as its narrow side; the walks
+  // are kept per width.
+  const radii = reach.inner < reach.outer - 1e-6 ? [reach.outer, reach.inner] : [reach.outer];
   // Pulling the string tight cuts corners close; in a narrow part (a chimney, a leg) that can leave no room for the
   // bend that follows. So the string is also pulled less tight, keeping more of the walk's own corners.
-  for (const lead of LEADS) for (const spare of SPARES) {
-    for (const tolerance of [1.5, 3]) {
-      const result = solveWithLead(grid, { point: entry.point, normal: unit(entry.normal) }, { point: exit.point, normal: unit(exit.normal) }, settings, Math.max(lead, settings.diameter), tolerance, spare, walks);
+  for (const radius of radii) {
+    const walks = new Map<number, number[] | null>();
+    // The two straight leads never meet: through a thin wall each runs in at most a little under half the way. A lead
+    // shorter than the cable is as long as the cable, so a thick cable tries the same lead only once: the same lead
+    // gives the same results again, which never beat the first.
+    const leads = [...new Set(LEADS.map((lead) => Math.min(Math.max(lead, 2 * radius), span * 0.45)))];
+    for (const straightIn of leads) spares: for (const spare of SPARES) for (const tolerance of [1.5, 3]) {
+      const result = solveWithLead(grid, { point: entry.point, normal: unit(entry.normal) }, { point: exit.point, normal: unit(exit.normal) }, settings, radius, straightIn, tolerance, spare, walks);
       if (!result.ok) {
         if (failure !== "noWay" && failure !== "tooWinding") failure = result.error;
+        // Ends too thin and no walk through depend on the lead alone: the other spares and tolerances fail the same. A way
+        // turned away later (a bend that does not fit) may still be found with another spare or tolerance.
+        if (result.error === "endTooThin" || (result.error === "noWay" && walks.get(straightIn) === null)) break spares;
         continue;
       }
       const score = (path: CableChannelPath) => [path.thin ? 0 : 1, Math.min(path.minBend, settings.minBend), -path.length];
@@ -558,8 +794,36 @@ export function findCableChannel(triangles: ArrayLike<number> | CableGrid, entry
       }
       break;
     }
+    // A channel as wide as its corners that keeps the wall is the one to make; only otherwise the narrow side is tried.
+    const found = best as CableChannelPath | null;
+    if (found && !found.thin) break;
   }
   return best ?? { ok: false, error: failure };
+}
+
+/**
+ * The exit moved to the entry's height (the world's Y) on the face it was picked on, so the channel comes out level
+ * (Discussion #2525): straight up or down the face from where it was picked, then onto the nearest point of a triangle
+ * that faces the same way. An exit on a top or a bottom face has no height to move along and stays where it is.
+ */
+export function levelCableEnd(triangles: ArrayLike<number>, entry: CableEnd, exit: CableEnd): CableEnd {
+  const normal = unit(exit.normal);
+  const along = sub([0, 1, 0], mul(normal, normal[1]));
+  if (len(along) < 0.25) return exit;
+  const up = unit(along);
+  const moved = add(exit.point, mul(up, (entry.point[1] - exit.point[1]) / up[1]));
+  let best: { distance: number; point: Vec3; normal: Vec3 } | null = null;
+  for (let t = 0; t + 8 < triangles.length; t += 9) {
+    const a: Vec3 = [triangles[t], triangles[t + 1], triangles[t + 2]];
+    const b: Vec3 = [triangles[t + 3], triangles[t + 4], triangles[t + 5]];
+    const c: Vec3 = [triangles[t + 6], triangles[t + 7], triangles[t + 8]];
+    const facing = unit(cross(sub(b, a), sub(c, a)));
+    if (dot(facing, normal) < 0.7) continue;
+    const onTriangle = closestPointOnTriangle(moved, a, b, c);
+    const distance = len(sub(moved, onTriangle));
+    if (!best || distance < best.distance - 1e-9) best = { distance, point: onTriangle, normal: facing };
+  }
+  return best ? { point: best.point, normal: best.normal } : exit;
 }
 
 /**
@@ -567,11 +831,24 @@ export function findCableChannel(triangles: ArrayLike<number> | CableGrid, entry
  * the entry. A shape's mesh is centred on its box and turned about the box's middle (editorMeshCore), so the box's
  * middle goes where the tube's own middle lands once the start is put on the entry.
  */
-export function cableChannelShapeFields(path: CableChannelPath, diameter: number): Partial<WorkplaneShape> {
-  const fields = { bentTubeProfile: "round" as const, bentTubeInnerProfile: "none" as const, bentTubeSize: diameter, bentTubeQuality: 48, bentTubeSegments: path.segments };
-  const natural = bentTubeNaturalDimensions(fields);
-  const placement = bentTubeLocalPlacement({ ...fields, width: natural.width, depth: natural.depth, height: natural.height });
-  const middle: Vec3 = [placement.centre[0], placement.centre[1] + natural.height / 2, placement.centre[2]];
+export function cableChannelShapeFields(path: CableChannelPath): Partial<WorkplaneShape> {
+  const { profile, size, width } = path.profile;
+  const fields = {
+    bentTubeProfile: profile,
+    bentTubeInnerProfile: "none" as const,
+    bentTubeSize: size,
+    ...(profile === "rectangle" ? { bentTubeProfileWidth: width } : {}),
+    bentTubeQuality: 48,
+    bentTubeSegments: path.segments,
+  };
+  const { min, max } = bentTubeOuterBounds(bentTubeSettings(fields));
+  const natural = {
+    width: max[0] - min[0],
+    depth: max[2] - min[2],
+    height: max[1] - min[1],
+    size: Math.max(max[0] - min[0], max[2] - min[2]),
+  };
+  const middle: Vec3 = [(min[0] + max[0]) / 2, min[1] + natural.height / 2, (min[2] + max[2]) / 2];
   const { x, y, z } = path.axes;
   const turned = add(add(mul(x, middle[0]), mul(y, middle[1])), mul(z, middle[2]));
   const centre = add(path.start, turned);

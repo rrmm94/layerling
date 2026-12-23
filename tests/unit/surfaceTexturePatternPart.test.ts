@@ -123,6 +123,34 @@ describe("the pattern as a part of its own", () => {
     }
   }, 60_000);
 
+  it("cut in (honeycomb), stays in the joints: no point just inside a joint's edge sinks a cell into spikes (Discussion #1771)", () => {
+    // A panel of 90 x 70 x 6 mm, its top cut in with a flat honeycomb, the pattern a part of its own.
+    const panel = surfaceTextureInput(box({ width: 90, depth: 70, size: 90, height: 6 }));
+    const result = applySurfaceTexture(panel, { pattern: "honeycomb", faces: ["top"], spacing: 5, width: 0.2, depth: 1, profile: "flat", direction: "inward", keepEdges: false, patternPart: true, projection: "flat", axis: "z" });
+    const part = result.part!;
+    expectClosedManifold(part);
+    // The points on the top moved either not at all or right down the flank: one moved by a few hundredths of a mm lay
+    // just inside a joint's edge, and the cell's large flat triangles round it sank towards it.
+    let slight = 0;
+    for (let i = 0; i < result.vertices.length; i += 3) {
+      const [x, y, z] = [result.vertices[i], result.vertices[i + 1], result.vertices[i + 2]];
+      if (Math.abs(x) > 42 || Math.abs(z) > 32 || y < 4.9) continue;
+      if (6 - y > 1e-6 && 6 - y < 0.15) slight += 1;
+    }
+    expect(slight).toBe(0);
+    // The part's top is the joints: a fifth of each cell's inradius on either side of its border, 36 % of the top
+    // (1 - 0.8²). Over those triangles it reached into the cells, about 39 %.
+    let top = 0;
+    for (let t = 0; t < part.indices.length; t += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => part.indices[t + k] * 3);
+      if ([a, b, c].some((at) => Math.abs(part.vertices[at + 1] - 6) > 1e-6)) continue;
+      const ux = part.vertices[b] - part.vertices[a], uz = part.vertices[b + 2] - part.vertices[a + 2];
+      const vx = part.vertices[c] - part.vertices[a], vz = part.vertices[c + 2] - part.vertices[a + 2];
+      top += Math.max(0, (uz * vx - ux * vz) / 2);
+    }
+    expect(Math.abs(top / (90 * 70) - 0.36)).toBeLessThan(0.006);
+  }, 60_000);
+
   it("is made for a pattern raised or cut in only, not both ways", () => {
     expect(applySurfaceTexture(input, { ...KNURL, direction: "both", patternPart: true }).part).toBeNull();
     const first = normalizeSurfaceTexture({ ...KNURL, patternPart: true });
@@ -181,6 +209,31 @@ describe("the pattern as a part of its own", () => {
       expect(Math.max(...[0, 1, 2].map((k) => Math.max(-filling.vertices[i + k], filling.vertices[i + k] - 1)))).toBeLessThan(1e-9);
     }
   }, 60_000);
+
+  it("with bricks laid unevenly, is the joints alone: the deeper bricks stay in the body's colour (Discussion #2683)", () => {
+    // A gable roof of 40 x 30 x 10 mm (a box sloping from the middle), its sides about 37 degrees steep, as Pierre's
+    // church has it: bricks cut in, every brick up to half the depth deeper. The part was a skin over the whole roof.
+    const roof = surfaceTextureInput(box({ width: 30, depth: 40, size: 40, height: 10, slopeSide: "left", slopeFrom: "middle", slopeEnd: 0 }));
+    const plainRoof = volume(roof);
+    const laid = { pattern: "bricks", direction: "inward", depth: 0.6, brickHeight: 2, brickJoint: 0.4, seed: 6, detail: "coarse", patternPart: true } as const;
+    const even = applySurfaceTexture(roof, laid);
+    const uneven = applySurfaceTexture(roof, { ...laid, brickVary: 0.45 });
+    expectClosedManifold(uneven.part!);
+    const joints = volume(surfaceTexturePositions(even.part!));
+    const filling = volume(surfaceTexturePositions(uneven.part!));
+    // As much as the joints of bricks laid evenly, not the bricks' sinking besides.
+    expect(joints).toBeGreaterThan(50);
+    expect(Math.abs(filling - joints)).toBeLessThan(0.15 * joints);
+    // The bricks lie deeper in the body: body and part together are less than the plain roof, by the bricks' sinking.
+    const sunk = plainRoof - volume(surfaceTexturePositions(uneven)) - filling;
+    expect(sunk).toBeGreaterThan(0.2 * joints);
+    // Raised, the same: the part is the joints standing out, not a skin over the bricks.
+    const raisedEven = applySurfaceTexture(roof, { ...laid, direction: "outward" });
+    const raisedUneven = applySurfaceTexture(roof, { ...laid, direction: "outward", brickVary: 0.45 });
+    expectClosedManifold(raisedUneven.part!);
+    const raisedJoints = volume(surfaceTexturePositions(raisedEven.part!));
+    expect(Math.abs(volume(surfaceTexturePositions(raisedUneven.part!)) - raisedJoints)).toBeLessThan(0.15 * raisedJoints);
+  }, 120_000);
 
   it("starts in a colour that stands out against the body", () => {
     expect(contrastingPatternColor("#d41721")).toBe("#ffffff");

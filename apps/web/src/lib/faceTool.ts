@@ -31,8 +31,24 @@ export const FACE_TOOL_MAX_INSET = 50;
 export const FACE_TOOL_MAX_RADIUS = 30;
 export const FACE_TOOL_MIN_DEPTH = 0.2;
 export const FACE_TOOL_MAX_DEPTH = 100;
-/** How far the new body reaches into the old one, or the pocket out of the face, so the two join without a skin. */
+/** How far a pocket reaches out of the face, so the cut leaves no skin over it. */
 export const FACE_TOOL_OVERLAP = 0.2;
+/**
+ * How far a pocket's outline is grown past the face's own edges when no inset is set, in mm. The
+ * pocket's walls then lie a hair beyond the walls of the body, and its openings a hair inside the
+ * holes that reach the face, instead of exactly on them: surfaces that only almost coincide left
+ * paper-thin skins and non-manifold edges behind (a cylinder hole opening in the face, #2486).
+ */
+export const FACE_TOOL_POCKET_BITE = 0.001;
+
+/**
+ * How far the new body reaches past the face: a pocket a little out of it, a body going out not at
+ * all. A body that reached into the old one stood out of its side walls wherever they lean in over
+ * the face, a flat rim around it (#1577); the union joins bodies that only touch.
+ */
+export function faceToolOverlap(direction: FaceToolDirection) {
+  return direction === "in" ? FACE_TOOL_OVERLAP : 0;
+}
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
@@ -70,7 +86,7 @@ export function insetFaceProfile(runtime: ManifoldToplevel, outline: FaceOutline
     const region = keep(new runtime.CrossSection(loops, "EvenOdd"));
     // Miter keeps the inner corners of the face pointed when it shrinks; its outer corners stay pointed with any join.
     const shrink = inset + radius;
-    const shrunk = shrink > 0 ? keep(region.offset(-shrink, "Miter", 2, 48)) : region;
+    const shrunk = shrink !== 0 ? keep(region.offset(-shrink, "Miter", 2, 48)) : region;
     const rounded = radius > 0
       ? keep(keep(keep(shrunk.offset(radius, "Round", 2, 48)).offset(radius, "Round", 2, 48)).offset(-radius, "Round", 2, 48))
       : shrunk;
@@ -91,25 +107,43 @@ export function insetFaceProfile(runtime: ManifoldToplevel, outline: FaceOutline
   return { points, segments };
 }
 
+/** A face picked in the tool; the part shown on it has the same id. */
+export type FaceToolPick = { id: string; face: PerforableFace };
+
+/** Whether two picks, read from the same triangles of the body, are on one face. */
+export function sameFace(face: Pick<PerforableFace, "triangles">, other: Pick<PerforableFace, "hit">) {
+  return other.hit !== undefined && Boolean(face.triangles?.includes(other.hit));
+}
+
+/** The picked faces after a click on a face: a picked one goes, another one is added. */
+export function toggledFacePick(picked: FaceToolPick[], pick: FaceToolPick): FaceToolPick[] {
+  const left = picked.filter((other) => !sameFace(other.face, pick.face));
+  return left.length < picked.length ? left : [...picked, pick];
+}
+
+/** The faces' shared limit for a pocket: the body behind the face it is thinnest behind, so every face gets the same depth. */
+export function facesThickness(faces: { thickness: number }[]) {
+  return Math.min(...faces.map((face) => face.thickness));
+}
+
 /** The settings as they are built on a face: a pocket goes no deeper than the body behind the face. */
 export function faceToolSettingsOn(face: { thickness: number }, settings: FaceToolSettings): FaceToolSettings {
   if (settings.direction === "out" || settings.depth <= face.thickness) return settings;
   return { ...settings, depth: Math.max(FACE_TOOL_MIN_DEPTH, face.thickness) };
 }
 
-/** The height of the body the tool builds: the depth plus the overlap that joins it to the face. */
-export function faceToolHeight(settings: Pick<FaceToolSettings, "depth">) {
-  return settings.depth + FACE_TOOL_OVERLAP;
+/** The height of the body the tool builds: the depth, for a pocket plus the overlap out of the face. */
+export function faceToolHeight(settings: Pick<FaceToolSettings, "direction" | "depth">) {
+  return settings.depth + faceToolOverlap(settings.direction);
 }
 
 /**
- * The workplane the new body stands on: the face's own, moved along its normal so that a body
- * going out starts a little inside the old one, and a pocket going in starts at its bottom and
- * reaches a little out of the face.
+ * The workplane the new body stands on: the face's own for a body going out, and for a pocket
+ * going in moved along the normal to its bottom, so that it reaches a little out of the face.
  */
 export function faceToolWorkplane(face: Pick<PerforableFace, "workplane">, settings: Pick<FaceToolSettings, "direction" | "depth">): PlacementWorkplane {
   const { origin, normal } = face.workplane;
-  const shift = settings.direction === "out" ? -FACE_TOOL_OVERLAP : -settings.depth;
+  const shift = settings.direction === "out" ? 0 : -settings.depth;
   return {
     ...face.workplane,
     origin: { x: origin.x + normal.x * shift, y: origin.y + normal.y * shift, z: origin.z + normal.z * shift },

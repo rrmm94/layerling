@@ -1,25 +1,148 @@
 export type ProjectExportFormat = "stl" | "3mf" | "obj" | "step" | "svg" | "dxf" | "pdf" | "png" | "lyl" | "zip";
 
-export function projectExportFileName(projectName: string, format: ProjectExportFormat) {
-  const safeProjectName = projectName
+/** Maximum base-name length suggested to the browser's save picker (#2345): leaves room for deep Windows folder paths. */
+export const MAX_PICKER_BASE_LENGTH = 64;
+const PICKER_TAIL_LENGTH = 16;
+const PICKER_ELLIPSIS = "…";
+
+/** Prefix of `text` of at most `maxUnits` UTF-16 code units, never splitting a surrogate pair. */
+function sliceStartSafe(text: string, maxUnits: number): string {
+  let out = "";
+  for (const ch of text) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+}
+
+/** Suffix of `text` of at most `maxUnits` UTF-16 code units, never splitting a surrogate pair. */
+function sliceEndSafe(text: string, maxUnits: number): string {
+  const chars = Array.from(text);
+  let length = 0;
+  let start = chars.length;
+  while (start > 0 && length + chars[start - 1].length <= maxUnits) {
+    start -= 1;
+    length += chars[start].length;
+  }
+  return chars.slice(start).join("");
+}
+
+/**
+ * Shortens a suggested file name for `showSaveFilePicker` so its base name is at most 64 characters (#2345).
+ * Keeps the start and the last ~16 characters so distinguishing endings like "v2" or "- Plate 2" survive.
+ */
+export function shortenPickerFileName(fileName: string): string {
+  const dot = fileName.lastIndexOf(".");
+  const rawBase = dot > 0 ? fileName.slice(0, dot) : fileName;
+  const ext = dot > 0 ? fileName.slice(dot) : "";
+  const cleanBase = rawBase.replace(/[. ]+$/g, "");
+  if (cleanBase.length <= MAX_PICKER_BASE_LENGTH) {
+    return `${cleanBase || "layerling design"}${ext}`;
+  }
+  const tail = sliceEndSafe(cleanBase, PICKER_TAIL_LENGTH).replace(/^ +/g, "");
+  const headBudget = MAX_PICKER_BASE_LENGTH - PICKER_ELLIPSIS.length - tail.length;
+  const head = sliceStartSafe(cleanBase, headBudget).replace(/[. ]+$/g, "");
+  const shortened = (head ? `${head}${PICKER_ELLIPSIS}${tail}` : tail).replace(/[. ]+$/g, "");
+  return `${shortened || "layerling design"}${ext}`;
+}
+
+const MAX_EXPORT_BASE_LENGTH = 120;
+
+function cleanExportName(name: string) {
+  return name
     .trim()
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
     .replace(/\s+/g, " ")
-    .replace(/[. ]+$/g, "")
-    .slice(0, 120);
+    .replace(/[. ]+$/g, "");
+}
+
+export function projectExportFileName(projectName: string, format: ProjectExportFormat) {
+  const safeProjectName = sliceStartSafe(cleanExportName(projectName), MAX_EXPORT_BASE_LENGTH).replace(/[. ]+$/g, "");
   return `${safeProjectName || "layerling design"}.${format}`;
 }
 
 /**
+ * A name with a suffix that must survive the length limit of `projectExportFileName`, such as " - Plate 2" of
+ * "One file per plate": the name is shortened before the suffix, so that long names do not give every plate
+ * the same file name in the ZIP (round 35, 20.2).
+ */
+export function projectNameWithSuffix(projectName: string, suffix: string) {
+  const tail = `${/^\s/.test(suffix) ? " " : ""}${cleanExportName(suffix)}`;
+  const room = Math.max(1, MAX_EXPORT_BASE_LENGTH - tail.length);
+  const head = sliceStartSafe(cleanExportName(projectName), room).replace(/[. ]+$/g, "");
+  return `${head || "layerling design"}${tail}`;
+}
+
+/** Whether a design's name is still one the start page gave it: "Untitled design {number}" in the language shown. */
+export function isUntitledName(projectName: string, pattern: string) {
+  const [before, after = ""] = pattern.split("{number}");
+  const name = projectName.trim();
+  return name.startsWith(before) && name.endsWith(after) && /^\d+$/.test(name.slice(before.length, name.length - after.length));
+}
+
+/**
+ * The name the export window suggests while one build plate is chosen (Discussion #1860): the plate's own
+ * name, so the files of two plates do not start out under the same name; a plate without a name is the
+ * design's name with "Plate 2" behind it, as "One file per plate" calls its files.
+ */
+export function plateExportName(projectName: string, plateLabel: string, plateName: string) {
+  const own = plateName.trim();
+  if (own) return own;
+  const design = projectName.trim();
+  return design ? `${design} - ${plateLabel}` : plateLabel;
+}
+
+/**
+ * The name the export window starts with: a chosen build plate's own name first, then the own name of the one
+ * body that is exported, then the chosen plate without a name as "Design - Plate 2", else the design's name.
+ * A body that is all there is in the design (`wholeDesign`) goes under the design's name, so a renamed design
+ * is exported under its new name (Discussion #2001); while the design has no name yet, the body's name stays.
+ */
+export function suggestedExportName(
+  projectName: string,
+  ownObjectName: string | null,
+  plate: { label: string; name: string } | null,
+  wholeDesign: { untitled: boolean } | null = null,
+) {
+  if (plate?.name.trim()) return plateExportName(projectName, plate.label, plate.name);
+  if (ownObjectName && !(wholeDesign && !wholeDesign.untitled && projectName.trim())) return ownObjectName;
+  return plate ? plateExportName(projectName, plate.label, "") : projectName;
+}
+
+/** A name typed with its ending ("Bracket.stl") without it, so the file does not end up as "Bracket.stl.stl". */
+export function exportNameWithoutEnding(name: string, format: "stl" | "3mf") {
+  return name.trim().replace(new RegExp(`\\.${format}$`, "i"), "");
+}
+
+/**
  * Whether the name typed in the export window asks for a file of its own although the design is
- * linked to an STL file already. Without this the name field did nothing once the first STL had
+ * linked to an STL or 3MF file already. Without this the name field did nothing once the first STL had
  * been saved: every later export went into the linked file, whatever was typed (a model and its
  * liner exported one after the other ended up in the same file - reported by mail, 15.10.2026). The name the window starts
- * with, the project name, and the name of the linked file itself keep writing into the link.
+ * with, the project name (while the link was made for the project), and the name of the linked file itself keep writing into the link.
+ * When the save picker shortened the suggested name (#2345) and the user kept that suggestion,
+ * `linkedRequestedName` lets the unshortened name still match the link without overriding a custom dialog rename.
  */
-export function stlNameAsksForNewFile(typedName: string, projectName: string, linkedFileName: string | null | undefined) {
+export function exportNameAsksForNewFile(
+  typedName: string,
+  projectName: string,
+  linkedFileName: string | null | undefined,
+  format: "stl" | "3mf" = "stl",
+  linkedRequestedName?: string | null,
+) {
   if (!linkedFileName) return false;
-  const fileOf = (name: string) => projectExportFileName(name.trim().replace(/\.stl$/i, ""), "stl").toLowerCase();
-  const typed = fileOf(typedName);
-  return typed !== fileOf(projectName) && typed !== linkedFileName.toLowerCase();
+  const fileOf = (name: string) => projectExportFileName(exportNameWithoutEnding(name, format), format);
+  const typed = fileOf(typedName).toLowerCase();
+  const linkedLower = linkedFileName.toLowerCase();
+  const requested = linkedRequestedName ? fileOf(linkedRequestedName) : null;
+  const matchesShortenedRequest = requested !== null
+    && linkedLower === shortenPickerFileName(requested).toLowerCase()
+    && typed === requested.toLowerCase();
+  // The project name only keeps writing into a link that was made for the project: after a single part or
+  // plate went into "Pin.3mf", the whole design under its own name must not silently overwrite that file.
+  const projectFile = fileOf(projectName).toLowerCase();
+  const linkIsTheProjects = requested === null || requested.toLowerCase() === projectFile;
+  return !(typed === projectFile && linkIsTheProjects)
+    && typed !== linkedLower
+    && !matchesShortenedRequest;
 }

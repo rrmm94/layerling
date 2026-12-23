@@ -2,6 +2,8 @@
 
 import { sectionPointFromFrame, sectionPointToFrame, type SectionPlaneSettings } from "@/lib/sectionView";
 import * as THREE from "three";
+import { unwatchCachedGeometries, watchCachedGeometries } from "@/lib/cachedGeometryRelease";
+import { installSafariBufferUploads } from "@/lib/safariBufferUploads";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { cameraButtonsFor, leftButtonCameraAction } from "@/lib/cameraMouseButtons";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -12,15 +14,17 @@ import { pinchWheelDelta, wheelZoomDelta } from "@/lib/wheelZoom";
 import { CAMERA_FOV, CAMERA_MAX_DISTANCE, CAMERA_MIN_DISTANCE, CAMERA_TARGET, updateCameraViewport } from "@/components/workplane/cameraRig";
 import { horizontalPlacementWorkplane, placementWorkplaneIsBase, placementWorkplaneLiesOnBase, placementWorkplaneQuaternion, type PlacementWorkplane } from "@/lib/placementWorkplane";
 import { printerPresetById } from "@/lib/printBed";
-import { plateCenterX, plateCount } from "@/lib/buildPlates";
-import { DEFAULT_WORKPLANE_WORKSPACE, effectiveViewSettings, viewPixelRatio, orbitControlsZoomSpeed } from "@/lib/workplaneSettings";
-import { workplaneGridBandWidths, AXIS_ARROW_COLORS, axisArrowLayout, fillLightPosition, keyLightPosition, sceneLightLevels, shadowBlurRadius, softSceneLightLevels, workplaneGridLayout, workplaneGridLines, workplaneGridPalette, workplaneLabelLayout, workplaneThemePalette, WORKPLANE_LABEL_ASPECT, WORKPLANE_LINE_ELEVATION, type WorkplaneGridLayout } from "@/lib/workplaneGrid";
+import { firstPlateCornerLabel, plateCenterX, plateCenterZ, plateCount } from "@/lib/buildPlates";
+import { DEFAULT_WORKPLANE_WORKSPACE, effectiveViewSettings, viewPixelRatio, orbitControlsZoomSpeed, orbitControlsPanSpeed } from "@/lib/workplaneSettings";
+import { axisCrossWidth, mmPerScreenPixel, worldLengthForScreenPixels, workplaneGridBandWidths, AXIS_ARROW_COLORS, axisArrowLayout, fillLightPosition, keyLightPosition, sceneLightLevels, shadowBlurRadius, softSceneLightLevels, workplaneGridLayout, workplaneGridLines, workplaneGridPalette, workplaneLabelLayout, workplaneThemePalette, WORKPLANE_LABEL_ASPECT, WORKPLANE_LINE_ELEVATION, type WorkplaneGridLayout } from "@/lib/workplaneGrid";
 import type { WorkplaneWorkspaceSettings } from "@/types/layerling";
 import { pivotKeptAhead, ZOOM_PIVOT_REACH_MM } from "@/lib/zoomPivot";
-import { RENDER_LAYER_SHAPES } from "@/components/workplane/viewportPicking";
-import { RENDER_LAYER_HELPERS, type ShapeRenderRecord, type ThreeState, setObjectRenderLayer, freezeStaticObjectMatrices, disposeChildren, disposeObject } from "@/components/workplane/ViewportOverlays";
-import { RENDER_LAYER_MODIFIERS, RENDER_LAYER_PREVIEWS, clamp, WORKPLANE_LABEL_FONT_STACK } from "./viewportShapeObjects";
+import { intersectShapeLayer, RENDER_LAYER_SHAPES } from "@/components/workplane/viewportPicking";
+import { RENDER_LAYER_HELPERS, type ShapeRenderRecord, type ThreeState, pointCutAway, setObjectRenderLayer, freezeStaticObjectMatrices, disposeChildren, disposeObject } from "@/components/workplane/ViewportOverlays";
+import { RENDER_LAYER_MODIFIERS, RENDER_LAYER_PREVIEWS, clamp, pullModifierEdgeTowardCamera, WORKPLANE_LABEL_FONT_STACK } from "./viewportShapeObjects";
 import { CAMERA_DAMPING_PER_60HZ_FRAME } from "@/lib/cameraInertia";
+import { markSyntheticCameraDragRelease } from "@/lib/rightClick";
+import { resizePickHighlights } from "@/components/workplane/historyPickHighlight";
 
 export const WORKPLANE_WIDTH = 200;
 export const WORKPLANE_DEPTH = 140;
@@ -49,10 +53,14 @@ export function movePivotToDepthUnder(state: ThreeState, ndcX: number, ndcY: num
   state.raycaster.setFromCamera(state.pointer, state.camera);
   const layers = state.raycaster.layers.mask;
   state.raycaster.layers.set(RENDER_LAYER_SHAPES);
-  const hit = state.raycaster.intersectObjects(state.shapeLayer.children, true).find((entry) => (
-    entry.object instanceof THREE.Mesh && entry.object.visible && !(state.sectionPlane && state.sectionPlane.distanceToPoint(entry.point) < -0.001)
-  ));
-  state.raycaster.layers.mask = layers;
+  let hit: THREE.Intersection | undefined;
+  try {
+    hit = intersectShapeLayer(state).find((entry) => (
+      entry.object instanceof THREE.Mesh && entry.object.visible && !pointCutAway(state, entry.point)
+    ));
+  } finally {
+    state.raycaster.layers.mask = layers;
+  }
   const point = hit?.point ?? state.raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
   const forward = state.camera.getWorldDirection(new THREE.Vector3());
   // Nothing to zoom towards under the pointer (the sky, a spot past the plate): the pivot stays ahead of the camera.
@@ -72,8 +80,16 @@ export function movePivotToDepthUnder(state: ThreeState, ndcX: number, ndcY: num
 export const RENDER_LAYER_WORKPLANE = 0;
 
 export type WorkspaceSettings = WorkplaneWorkspaceSettings;
+const lastWorkspaceByState = new WeakMap<ThreeState, WorkspaceSettings>();
+
+/** The pixel ratio the view's settings give on a screen of this density: the second view's window follows it on its own screen. */
+export function viewPixelRatioFor(state: ThreeState, devicePixelRatio: number) {
+  const workspace = lastWorkspaceByState.get(state);
+  return workspace ? viewPixelRatio(workspace, devicePixelRatio) : Math.min(Math.max(1, devicePixelRatio || 1), 2);
+}
 
 export function createThreeScene(host: HTMLDivElement): ThreeState {
+  installSafariBufferUploads();
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance", preserveDrawingBuffer: false, stencil: true });
   renderer.localClippingEnabled = true;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -85,6 +101,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#f8fbfc");
+  watchCachedGeometries(scene);
 
   const camera = new THREE.PerspectiveCamera(CAMERA_FOV, host.clientWidth / Math.max(1, host.clientHeight), 0.1, 6000);
   camera.layers.enable(RENDER_LAYER_SHAPES);
@@ -96,7 +113,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
   controls.dampingFactor = CAMERA_DAMPING_PER_60HZ_FRAME;
   controls.rotateSpeed = 0.58;
   controls.zoomSpeed = orbitControlsZoomSpeed(DEFAULT_WORKPLANE_WORKSPACE.zoomSpeed);
-  controls.panSpeed = 0.65;
+  controls.panSpeed = orbitControlsPanSpeed(DEFAULT_WORKPLANE_WORKSPACE.panSpeed);
   controls.screenSpacePanning = true;
   controls.zoomToCursor = true;
   controls.mouseButtons = {
@@ -182,6 +199,8 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
   const resize = () => {
     const width = Math.max(1, host.clientWidth);
     const height = Math.max(1, host.clientHeight);
+    const pixelRatio = viewPixelRatioFor(state, window.devicePixelRatio);
+    if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
     updateCameraViewport(state.camera, width, height);
     [state.transformGuideLayer, state.moveDimensionLayer, state.originDimensionLayer, state.cornerRulerLayer, state.modifierLayer].forEach((layer) => {
@@ -195,6 +214,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
         });
       });
     });
+    resizePickHighlights(state, width, height);
     state.needsRender = true;
   };
 
@@ -247,7 +267,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
     cameraPointers.delete(pointerId);
     const PointerEventConstructor = renderer.domElement.ownerDocument.defaultView?.PointerEvent;
     if (!started || !PointerEventConstructor) return;
-    renderer.domElement.dispatchEvent(new PointerEventConstructor("pointerup", {
+    renderer.domElement.dispatchEvent(markSyntheticCameraDragRelease(new PointerEventConstructor("pointerup", {
       bubbles: true,
       cancelable: true,
       pointerId,
@@ -257,7 +277,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
       buttons: 0,
       clientX: started.clientX,
       clientY: started.clientY,
-    }));
+    })));
   };
   const releaseLostCameraDrags = (event: PointerEvent) => {
     cameraPointers.forEach((started, pointerId) => {
@@ -340,6 +360,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
   const pullPivotToSurface = (event: WheelEvent) => {
     if (event.deltaY >= 0) return;
     const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     movePivotToDepthUnder(state, ((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   };
   // A mouse notch counts as one whatever number the browser sends for it (#331): the step that stands
@@ -372,6 +393,10 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
   renderer.domElement.addEventListener("wheel", countWheelNotch, { passive: true, capture: true });
   renderer.domElement.addEventListener("wheel", endWheelNotch, { passive: true });
   renderer.domElement.addEventListener("pointerdown", requestRender);
+  // A lost context (the GPU reset, the machine slept, a tab put away on an iPad) is kept by three.js itself, which
+  // prevents the loss's default and uploads everything again once it is back; the view only draws on a change, so it
+  // stays blank after that until something moves. The restored context asks for a frame.
+  renderer.domElement.addEventListener("webglcontextrestored", requestRender);
   const ownWindow = renderer.domElement.ownerDocument.defaultView;
   ownWindow?.addEventListener("pointermove", releaseLostCameraDrags, { capture: true });
   ownWindow?.addEventListener("blur", releaseAllCameraDrags);
@@ -389,6 +414,7 @@ export function createThreeScene(host: HTMLDivElement): ThreeState {
     renderer.domElement.removeEventListener("contextmenu", preventContextMenu);
     renderer.domElement.removeEventListener("wheel", requestRender);
     renderer.domElement.removeEventListener("pointerdown", requestRender);
+    renderer.domElement.removeEventListener("webglcontextrestored", requestRender);
     SAFARI_GESTURES.forEach((name) => renderer.domElement.removeEventListener(name, preventSafariGesture));
   };
   rebuildWorkplane(state, DEFAULT_WORKSPACE);
@@ -401,7 +427,10 @@ export function rebuildWorkplane(
   theme: ResolvedAppTheme = "light",
   placementWorkplane: PlacementWorkplane = horizontalPlacementWorkplane(),
   projectName = "",
-  /** The label written on each further build plate (Discussion #456), by its index from 1; plate 0 shows the design's name. */
+  /**
+   * The label written on each further build plate (Discussion #456), by its index from 1; plate 0 shows the design's
+   * name, and once it has a name of its own its label as well, the design's name in small above it (Discussion #1860).
+   */
   plateLabel: (index: number) => string = (index) => `${index + 1}`,
 ) {
   if (!state) {
@@ -413,6 +442,7 @@ export function rebuildWorkplane(
   state.scene.background = new THREE.Color(palette.sceneBackground);
   // Fast mode turns shadows, edge lines and camera inertia off together, and draws fewer pixels.
   const view = effectiveViewSettings(workspace);
+  lastWorkspaceByState.set(state, workspace);
   state.renderer.shadowMap.enabled = view.showShadows;
   state.controls.enableDamping = view.cameraInertia;
   const pixelRatio = viewPixelRatio(workspace, window.devicePixelRatio);
@@ -431,6 +461,7 @@ export function rebuildWorkplane(
   state.lights.fill.position.set(fillPosition.x, fillPosition.y, fillPosition.z);
   state.needsRender = true;
   state.controls.zoomSpeed = orbitControlsZoomSpeed(workspace.zoomSpeed);
+  state.controls.panSpeed = orbitControlsPanSpeed(workspace.panSpeed);
   state.mouseScheme = workspace.mouseScheme;
   Object.assign(state.controls.mouseButtons, cameraButtonsFor(workspace.mouseScheme));
 
@@ -500,17 +531,20 @@ export function rebuildWorkplane(
         majorLineColor,
         workspace.gridLinesGrow !== false,
         round,
+        // In the arrows' colours where the arrows stand (Discussion #1714).
+        !muted && !extraPlate && workspace.showAxes,
       ));
       const labelPalette = workplaneGridPalette(theme, lineColor, state.palette).major;
       // The design's name in the near left corner, so a screenshot of the scene
       // says what it shows - unless it was switched off as a distraction (#192).
+      const cornerLabel = extraPlate ? { title: extraPlate.label, subtitle: "" } : firstPlateCornerLabel(workspace, projectName, plateLabel);
       const label = workspace.showPlateLabels === false ? null : createWorkplaneLabel(
         cornerWidth,
         cornerDepth,
         labelPalette.color,
         muted ? labelPalette.opacity * 0.5 : labelPalette.opacity,
-        extraPlate ? extraPlate.label : projectName,
-        "",
+        cornerLabel.title,
+        cornerLabel.subtitle,
         { outline: muted ? undefined : palette.surface.color },
       );
       if (label) {
@@ -557,14 +591,16 @@ export function rebuildWorkplane(
     }
     group.position.set(workplane.origin.x, workplane.origin.y, workplane.origin.z);
     group.quaternion.copy(placementWorkplaneQuaternion(workplane));
+    // The workplane laid on a face: the plate's switch leaves it alone, it has its own eye (Discussion #1714).
+    if (showMarker) group.userData.faceWorkplane = true;
     state.workplaneLayer.add(group);
   };
 
   addPlane(horizontalPlacementWorkplane(), !activeIsBase, false, plateOutlineOnly, roundPlate);
-  // The further build plates to the right of the first (Discussion #456): the same plate with its grid and its name.
+  // The further build plates to the right of the first, or in rows in front of it (Discussion #456, #2073): the same plate with its grid and its name.
   for (let index = 1; index < plateCount(workspace); index += 1) {
     const plate = horizontalPlacementWorkplane();
-    addPlane({ ...plate, origin: { ...plate.origin, x: plateCenterX(workspace, index) } }, !activeIsBase, false, false, roundPlate, { label: plateLabel(index) });
+    addPlane({ ...plate, origin: { ...plate.origin, x: plateCenterX(workspace, index), z: plateCenterZ(workspace, index) } }, !activeIsBase, false, false, roundPlate, { label: plateLabel(index) });
   }
   if (!activeIsBase) {
     addPlane(placementWorkplane, false, true);
@@ -573,6 +609,18 @@ export function rebuildWorkplane(
   state.workplaneLayer.quaternion.identity();
   setObjectRenderLayer(state.workplaneLayer, RENDER_LAYER_WORKPLANE);
   freezeStaticObjectMatrices(state.workplaneLayer);
+  showWorkplanePlates(state.workplaneLayer, !state.workplaneLayer.userData.platesHidden);
+}
+
+/**
+ * The view bar's workplane switch (Discussion #1714): it shows or hides the build plates, and with them the workplane
+ * when that lies on the plate. A workplane laid on a face stays, so the plate can be put away while working on the face;
+ * that one has its own eye. Kept on the layer, so a rebuilt workplane hides its plates again.
+ */
+export function showWorkplanePlates(layer: THREE.Object3D, visible: boolean) {
+  layer.userData.platesHidden = !visible;
+  layer.visible = true;
+  for (const child of layer.children) child.visible = visible || child.userData.faceWorkplane === true;
 }
 
 export function syncWorkplaneHoverPreview(
@@ -592,8 +640,10 @@ export function syncWorkplaneHoverPreview(
     state.scene.add(layer);
   }
   if (!workplane) {
-    layer.visible = false;
-    state.needsRender = true;
+    if (layer.visible) {
+      layer.visible = false;
+      state.needsRender = true;
+    }
     return;
   }
 
@@ -665,6 +715,96 @@ export function syncWorkplaneHoverPreview(
   layer.quaternion.copy(placementWorkplaneQuaternion(workplane));
   layer.visible = true;
   setObjectRenderLayer(layer, RENDER_LAYER_PREVIEWS);
+  layer.updateMatrixWorld(true);
+  state.needsRender = true;
+}
+
+/**
+ * The workplane lined up with a shape that moves along its own axes (setting "Show the shape's workplane while
+ * moving"): a square grid patch in the hover preview's cyan, its lines fading towards the edge, with an outline. A
+ * guide only: it takes no clicks, hides nothing behind it, and the real workplane stays as it is. Null hides it.
+ */
+export function syncShapeWorkplanePreview(
+  state: ThreeState | null,
+  preview: { workplane: PlacementWorkplane; size: number; spacing: number } | null,
+  theme: ResolvedAppTheme,
+) {
+  if (!state) return;
+  let layer = state.scene.getObjectByName("ShapeWorkplanePreview") as THREE.Group | undefined;
+  if (!preview) {
+    if (layer?.visible) {
+      layer.visible = false;
+      state.needsRender = true;
+    }
+    return;
+  }
+  if (!layer) {
+    layer = new THREE.Group();
+    layer.name = "ShapeWorkplanePreview";
+    state.scene.add(layer);
+  }
+  const signature = `${theme}:${preview.size}:${preview.spacing}`;
+  if (layer.userData.previewSignature !== signature) {
+    disposeChildren(layer);
+    layer.userData.previewSignature = signature;
+    const color = new THREE.Color(theme === "dark" ? "#69d9ff" : "#079bc6");
+    const half = preview.size / 2;
+    const patch = new THREE.Mesh(
+      new THREE.PlaneGeometry(preview.size, preview.size),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.08,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    );
+    patch.rotation.x = -Math.PI / 2;
+    patch.renderOrder = 940;
+    layer.add(patch);
+    // Each line fades from the middle to the edge, and lines further out are fainter: RGBA per end.
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const lineCount = Math.floor(half / preview.spacing + 1e-9);
+    const fade = (offset: number) => Math.max(0, 1 - Math.abs(offset) / half) * 0.7;
+    for (let index = -lineCount; index <= lineCount; index += 1) {
+      const at = index * preview.spacing;
+      const strength = fade(at);
+      if (strength <= 0) continue;
+      for (const [x1, z1, x2, z2] of [[at, -half, at, 0], [at, 0, at, half], [-half, at, 0, at], [0, at, half, at]]) {
+        positions.push(x1, WORKPLANE_LINE_ELEVATION, z1, x2, WORKPLANE_LINE_ELEVATION, z2);
+        const end = (x: number, z: number) => strength * Math.max(0, 1 - Math.max(Math.abs(x), Math.abs(z)) / half);
+        colors.push(color.r, color.g, color.b, end(x1, z1), color.r, color.g, color.b, end(x2, z2));
+      }
+    }
+    const gridGeometry = new THREE.BufferGeometry();
+    gridGeometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    gridGeometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 4));
+    const grid = new THREE.LineSegments(gridGeometry, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+    grid.renderOrder = 941;
+    layer.add(grid);
+    const outlineGeometry = new THREE.BufferGeometry();
+    outlineGeometry.setAttribute("position", new THREE.Float32BufferAttribute([
+      -half, WORKPLANE_LINE_ELEVATION, -half, half, WORKPLANE_LINE_ELEVATION, -half,
+      half, WORKPLANE_LINE_ELEVATION, -half, half, WORKPLANE_LINE_ELEVATION, half,
+      half, WORKPLANE_LINE_ELEVATION, half, -half, WORKPLANE_LINE_ELEVATION, half,
+      -half, WORKPLANE_LINE_ELEVATION, half, -half, WORKPLANE_LINE_ELEVATION, -half,
+    ], 3));
+    const outline = new THREE.LineSegments(outlineGeometry, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.35, depthWrite: false }));
+    outline.renderOrder = 942;
+    layer.add(outline);
+  }
+  const { workplane } = preview;
+  layer.position.set(workplane.origin.x, workplane.origin.y, workplane.origin.z);
+  layer.quaternion.copy(placementWorkplaneQuaternion(workplane));
+  layer.visible = true;
+  setObjectRenderLayer(layer, RENDER_LAYER_PREVIEWS);
+  layer.traverse((child) => {
+    child.raycast = () => {};
+  });
   layer.updateMatrixWorld(true);
   state.needsRender = true;
 }
@@ -842,6 +982,8 @@ export function createGridLines(
   majorColor = "",
   linesGrow = true,
   round = false,
+  /** The zero lines in the axis arrows' colours, red along X and green along Y (Discussion #1714); a greyed plate keeps one colour. */
+  colouredAxes = false,
 ) {
   const group = new THREE.Group();
   // On a round plate (#1024) each line runs from rim to rim: half its length either side of the middle.
@@ -850,15 +992,20 @@ export function createGridLines(
   const palette = workplaneThemePalette(theme, DEFAULT_WORKSPACE.background, gridColor, paletteName, undefined, majorColor).grid;
   const minor = new THREE.LineBasicMaterial({ ...palette.minor, transparent: true, depthWrite: false });
   const major = new THREE.LineBasicMaterial({ ...palette.major, transparent: true, depthWrite: false });
-  const axis = new THREE.LineBasicMaterial({ ...palette.axis, transparent: true, depthWrite: false });
+  // The line across the plate's width at Y = 0 is the X axis, the one along its depth at X = 0 the Y axis.
+  const axisColourX = colouredAxes ? { ...palette.axis, color: AXIS_ARROW_COLORS.x } : palette.axis;
+  const axisColourY = colouredAxes ? { ...palette.axis, color: AXIS_ARROW_COLORS.y } : palette.axis;
+  const axisX = new THREE.LineBasicMaterial({ ...axisColourX, transparent: true, depthWrite: false });
+  const axisY = new THREE.LineBasicMaterial({ ...axisColourY, transparent: true, depthWrite: false });
   const minorPoints: number[] = [];
   const majorPoints: number[] = [];
-  const axisPoints: number[] = [];
+  const axisPointsX: number[] = [];
+  const axisPointsY: number[] = [];
   const borderPoints: number[] = [];
   const pushLine = (points: number[], from: [number, number, number], to: [number, number, number]) => {
     points.push(...from, ...to);
   };
-  const pointsFor = (kind: "axis" | "major" | "minor") => (kind === "axis" ? axisPoints : kind === "major" ? majorPoints : minorPoints);
+  const pointsFor = (kind: "axis" | "major" | "minor", along: "depth" | "width") => (kind === "axis" ? (along === "depth" ? axisPointsY : axisPointsX) : kind === "major" ? majorPoints : minorPoints);
   // Every fine and darker line also gets a band on the plate, growing as you zoom in (#143).
   const minorBands: Array<[number, number, number, number]> = [];
   const majorBands: Array<[number, number, number, number]> = [];
@@ -866,14 +1013,14 @@ export function createGridLines(
   for (const { coordinate: centeredX, kind } of outlineOnly ? [] : workplaneGridLines(width, layout)) {
     const half = across(centeredX, depth / 2);
     if (half <= 0) continue;
-    pushLine(pointsFor(kind), [centeredX, WORKPLANE_LINE_ELEVATION, -half], [centeredX, WORKPLANE_LINE_ELEVATION, half]);
+    pushLine(pointsFor(kind, "depth"), [centeredX, WORKPLANE_LINE_ELEVATION, -half], [centeredX, WORKPLANE_LINE_ELEVATION, half]);
     bandsFor(kind)?.push([centeredX, -half, centeredX, half]);
   }
 
   for (const { coordinate: centeredZ, kind } of outlineOnly ? [] : workplaneGridLines(depth, layout)) {
     const half = across(centeredZ, width / 2);
     if (half <= 0) continue;
-    pushLine(pointsFor(kind), [-half, WORKPLANE_LINE_ELEVATION, centeredZ], [half, WORKPLANE_LINE_ELEVATION, centeredZ]);
+    pushLine(pointsFor(kind, "width"), [-half, WORKPLANE_LINE_ELEVATION, centeredZ], [half, WORKPLANE_LINE_ELEVATION, centeredZ]);
     bandsFor(kind)?.push([-half, centeredZ, half, centeredZ]);
   }
 
@@ -896,7 +1043,8 @@ export function createGridLines(
 
   group.add(linesFromPoints(minorPoints, minor));
   group.add(linesFromPoints(majorPoints, major));
-  group.add(linesFromPoints(axisPoints, axis));
+  group.add(linesFromPoints(axisPointsX, axisX));
+  group.add(linesFromPoints(axisPointsY, axisY));
   group.add(linesFromPoints(borderPoints, border));
   // Switched off (#240), every line stays one pixel wide whatever the zoom, as in the sketch.
   if (!linesGrow) return group;
@@ -909,11 +1057,14 @@ export function createGridLines(
   // a narrow band on the plate: stronger, and growing as you zoom in, as in similar tools (#143).
   const axisBand = THREE.MathUtils.clamp(Math.min(width, depth) * 0.0012, 0.15, 1);
   const borderBand = axisBand * 2;
-  const axisBands: Array<[number, number, number, number]> = outlineOnly ? [] : [
-    [0, -depth / 2, 0, depth / 2],
-    [-width / 2, 0, width / 2, 0],
-  ];
-  group.add(bandsFromSegments(axisBands, axisBand, palette.axis));
+  // Zoomed out, the cross no longer shrinks with the plate below AXIS_MIN_PIXELS, or it is lost among the darker
+  // lines (Discussion #1666): each arm is a band 1 mm wide, stretched across before every frame.
+  if (!outlineOnly) {
+    group.add(
+      axisCrossArm(bandsFromSegments([[0, -depth / 2, 0, depth / 2]], 1, axisColourY), "x", axisBand),
+      axisCrossArm(bandsFromSegments([[-width / 2, 0, width / 2, 0]], 1, axisColourX), "z", axisBand),
+    );
+  }
   // The border band lies inside the plate, so the plate keeps its size.
   const inset = borderBand / 2;
   group.add(bandsFromSegments(round ? rim(inset) : [
@@ -960,6 +1111,38 @@ export function bandsFromSegments(segments: Array<[number, number, number, numbe
   }));
   bands.renderOrder = crossings?.order ?? 1;
   return bands;
+}
+
+const crossCentre = new THREE.Vector3();
+const crossLook = new THREE.Vector3();
+const crossViewport = new THREE.Vector2();
+
+/**
+ * An arm of the centre cross (a band 1 mm wide, see bandsFromSegments), stretched along `across` to `bandWidth` mm - or
+ * wider, so that it stays AXIS_MIN_PIXELS wide on the screen at the plate's middle (Discussion #1666). Set before every
+ * frame: the matrix is taken over right after, so it holds for the frame being drawn.
+ */
+function axisCrossArm(arm: THREE.Mesh, across: "x" | "z", bandWidth: number) {
+  arm.scale[across] = bandWidth;
+  arm.onBeforeRender = (renderer, _scene, camera) => {
+    renderer.getSize(crossViewport);
+    let perPixel = Number.NaN;
+    if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+      arm.getWorldPosition(crossCentre);
+      camera.getWorldDirection(crossLook);
+      const depth = crossCentre.sub(camera.getWorldPosition(new THREE.Vector3())).dot(crossLook);
+      perPixel = mmPerScreenPixel({ perspective: true, fovDegrees: (camera as THREE.PerspectiveCamera).fov }, depth, crossViewport.y);
+    } else if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+      const ortho = camera as THREE.OrthographicCamera;
+      perPixel = mmPerScreenPixel({ perspective: false, top: ortho.top, bottom: ortho.bottom, zoom: ortho.zoom }, 0, crossViewport.y);
+    }
+    const next = axisCrossWidth(bandWidth, perPixel);
+    if (Math.abs(arm.scale[across] - next) <= 1e-9) return;
+    arm.scale[across] = next;
+    arm.updateMatrix();
+    arm.updateMatrixWorld();
+  };
+  return arm;
 }
 
 export function linesFromPoints(points: number[], material: THREE.LineBasicMaterial) {
@@ -1101,96 +1284,270 @@ export function splitCutOutlinePoints(state: ThreeState, plane: ModelSplitPlane,
 
 /**
  * The middles of a split's connectors on the plane, in world space, and the radius of their holes (Discussion #832); for a
- * dovetail, the outlines of its tongues instead, each its foot and its wide top, four corners each.
+ * dovetail, the outlines of its tongues instead, each its foot and its wide top, four corners each, and `rise`, how far and
+ * which way the top stands out of the plane.
  */
 export type SplitConnectorMarks = {
   points: ReadonlyArray<readonly [number, number, number]>;
+  /** The normal of the plane each point lies on, where the planes face different ways; otherwise the plane's normal. */
+  normals?: ReadonlyArray<readonly [number, number, number]>;
   radius: number;
-  tongues?: ReadonlyArray<{ foot: ReadonlyArray<readonly [number, number, number]>; top: ReadonlyArray<readonly [number, number, number]> }>;
+  /** The pin at each point as a see-through body (connectorPinGhost): its radius and how far it reaches along the plane's normal and against it. */
+  pin?: { radius: number; above: number; below: number } | null;
+  /** A lip's two edges on the plane, each a closed outline. */
+  lips?: ReadonlyArray<ReadonlyArray<readonly [number, number, number]>>;
+  tongues?: ReadonlyArray<{ foot: ReadonlyArray<readonly [number, number, number]>; top: ReadonlyArray<readonly [number, number, number]>; rise: readonly [number, number, number] }>;
 };
 
-export function syncSplitPlane(state: ThreeState | null, plane: ModelSplitPlane | null, handleActive = false, selectedIds: readonly string[] = [], connectorMarks: SplitConnectorMarks | null = null) {
+/**
+ * Screen-space dimensions of the split plane's drag arrow in CSS pixels (Discussion #2681):
+ * built in pixel units and scaled each frame by mm-per-pixel so it stays readable on small parts
+ * without turning into a giant arrow over long ones, keeping Issue #2429's proportions and halo.
+ */
+export const SPLIT_ARROW_GROUP_NAME = "SplitPlaneArrow";
+export const SPLIT_ARROW_LENGTH_PX = 80;
+const SPLIT_ARROW_MIN_HEAD_PX = 12;
+const SPLIT_ARROW_MIN_CONE_WIDTH_PX = 10;
+const SPLIT_ARROW_MIN_SHAFT_RADIUS_PX = 1.4;
+const SPLIT_ARROW_MIN_HALO_GROW_PX = 1.7;
+const SPLIT_ARROW_FALLBACK_MM = 12;
+
+const splitArrowCenter = new THREE.Vector3();
+const splitArrowCameraPos = new THREE.Vector3();
+const splitArrowCameraLook = new THREE.Vector3();
+const splitArrowViewport = new THREE.Vector2();
+
+/**
+ * Scales the split plane's drag arrow (shaft, cone, halo and hit ball) to keep SPLIT_ARROW_LENGTH_PX CSS pixels
+ * long at the current camera and viewport height. Works for both perspective and orthographic cameras, and for
+ * both the main 3D view and the second view.
+ */
+export function updateSplitPlaneArrowScale(
+  container: THREE.Object3D | null | undefined,
+  camera: THREE.Camera | null | undefined,
+  viewportHeight: number,
+) {
+  if (!container || !camera) return;
+  const arrowRoot = container.getObjectByName(SPLIT_ARROW_GROUP_NAME);
+  if (!arrowRoot) return;
+  camera.updateMatrixWorld();
+  arrowRoot.getWorldPosition(splitArrowCenter);
+  let worldLength = SPLIT_ARROW_FALLBACK_MM;
+  if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+    const persp = camera as THREE.PerspectiveCamera;
+    camera.getWorldPosition(splitArrowCameraPos);
+    camera.getWorldDirection(splitArrowCameraLook);
+    const depth = splitArrowCenter.sub(splitArrowCameraPos).dot(splitArrowCameraLook);
+    worldLength = worldLengthForScreenPixels(
+      { perspective: true, fovDegrees: persp.fov, zoom: persp.zoom },
+      depth,
+      viewportHeight,
+      SPLIT_ARROW_LENGTH_PX,
+      SPLIT_ARROW_FALLBACK_MM,
+    );
+  } else if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+    const ortho = camera as THREE.OrthographicCamera;
+    worldLength = worldLengthForScreenPixels(
+      { perspective: false, top: ortho.top, bottom: ortho.bottom, zoom: ortho.zoom },
+      0,
+      viewportHeight,
+      SPLIT_ARROW_LENGTH_PX,
+      SPLIT_ARROW_FALLBACK_MM,
+    );
+  }
+  const nextScale = worldLength / SPLIT_ARROW_LENGTH_PX;
+  if (Math.abs(arrowRoot.scale.x - nextScale) <= 1e-9) return;
+  arrowRoot.scale.setScalar(nextScale);
+  arrowRoot.updateMatrixWorld(true);
+}
+
+/** The way a connector mark faces: along the normal of the plane its point lies on, where the marks carry one. */
+function splitMarkNormal(plane: ModelSplitPlane, marks: SplitConnectorMarks, index: number) {
+  const own = marks.normals?.[index];
+  return new THREE.Vector3(...(own ?? plane.normal)).normalize();
+}
+
+export function syncSplitPlane(state: ThreeState | null, plane: ModelSplitPlane | null, handleActive = false, selectedIds: readonly string[] = [], connectorMarks: SplitConnectorMarks | null = null, stretchLength: number | null = null, stretchFlipped = false) {
   if (!state) return;
+  const hadPlane = state.splitLayer.visible || state.splitLayer.children.length > 0;
   disposeChildren(state.splitLayer);
   if (!plane) {
     state.splitLayer.visible = false;
-    state.needsRender = true;
+    if (hadPlane) state.needsRender = true;
     return;
   }
 
   const size = Math.max(10, plane.size);
+  // The rectangle fits the part on the plane (Issue #1606); its middle carries the arrow.
+  const { center, u, v, width, height } = plane.preview;
   const root = new THREE.Group();
-  root.position.set(...plane.origin);
-  root.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...plane.normal).normalize());
+  root.position.set(...center);
+  root.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(...u),
+    new THREE.Vector3(...v),
+    new THREE.Vector3(...plane.normal).normalize(),
+  ));
 
+  // The part hides the plane behind and inside it, as a slicer's cut does (Issue #1606): drawn over everything, the plane,
+  // its lines and the cut line on the far side piled up into a jumble when seen almost along the plane, close up. Only
+  // the plane's outline shows faintly through, so it stays clear how far the plane reaches.
   const surface = new THREE.Mesh(
-    new THREE.PlaneGeometry(size, size),
+    new THREE.PlaneGeometry(width, height),
     new THREE.MeshBasicMaterial({
       color: "#d07313",
       transparent: true,
       opacity: 0.24,
       side: THREE.DoubleSide,
-      depthTest: false,
       depthWrite: false,
     }),
   );
   surface.renderOrder = 900;
   root.add(surface);
 
+  const borderGeometry = new THREE.EdgesGeometry(surface.geometry);
+  const borderBehind = new THREE.LineSegments(
+    borderGeometry,
+    new THREE.LineBasicMaterial({ color: "#b35f07", transparent: true, opacity: 0.3, depthTest: false }),
+  );
+  borderBehind.renderOrder = 900;
+  root.add(borderBehind);
   const border = new THREE.LineSegments(
-    new THREE.EdgesGeometry(surface.geometry),
-    new THREE.LineBasicMaterial({ color: "#b35f07", transparent: true, opacity: 0.95, depthTest: false }),
+    borderGeometry,
+    new THREE.LineBasicMaterial({ color: "#b35f07", transparent: true, opacity: 0.95 }),
   );
   border.renderOrder = 901;
   root.add(border);
 
   const crossGeometry = new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(-size / 2, 0, 0), new THREE.Vector3(size / 2, 0, 0),
-    new THREE.Vector3(0, -size / 2, 0), new THREE.Vector3(0, size / 2, 0),
+    new THREE.Vector3(-width / 2, 0, 0), new THREE.Vector3(width / 2, 0, 0),
+    new THREE.Vector3(0, -height / 2, 0), new THREE.Vector3(0, height / 2, 0),
   ]);
   const cross = new THREE.LineSegments(
     crossGeometry,
-    new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.8, depthTest: false }),
+    new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.8 }),
   );
   cross.renderOrder = 902;
   root.add(cross);
 
-  const normalLength = Math.max(8, size * 0.18);
-  const headLength = Math.max(2.5, normalLength * 0.18);
-  const normalGuide = new THREE.ArrowHelper(
-    new THREE.Vector3(0, 0, 1),
-    new THREE.Vector3(0, 0, -normalLength / 2),
-    normalLength,
-    handleActive ? 0xff9a2e : 0xb35f07,
-    headLength,
-    Math.max(1.5, normalLength * 0.1),
-  );
-  [normalGuide.line.material, normalGuide.cone.material].forEach((material) => {
-    (Array.isArray(material) ? material : [material]).forEach((entry) => {
-      entry.depthTest = false;
-    });
-  });
-  normalGuide.renderOrder = 903;
-  root.add(normalGuide);
+  // Into more pieces the planes stand where the count puts them (Discussion #2244), and to fit the printer where the plate
+  // puts them: no arrow to drag them by.
+  const evenly = Boolean(plane.fixed || plane.others?.length);
+  // Stretch turned round (Discussion #2428): the arrow points to the side that moves, behind the plane.
+  const side = stretchFlipped ? -1 : 1;
+  // Made only where they are shown: with the planes spread evenly they were built and dropped on every update.
+  if (!evenly) {
+    // The arrow (Issue #2429, Discussion #2681): the orange of the other handles, with a light halo all round as the
+    // rotate arrows have, so it reads on red, grey and white alike. Built in CSS-pixel units and scaled per frame by
+    // updateSplitPlaneArrowScale so its size on screen stays constant regardless of the part's length or zoom.
+    const arrowLength = SPLIT_ARROW_LENGTH_PX;
+    const headLength = Math.max(SPLIT_ARROW_MIN_HEAD_PX, arrowLength * 0.18);
+    const shaftLength = arrowLength - headLength;
+    const coneWidth = Math.max(SPLIT_ARROW_MIN_CONE_WIDTH_PX, arrowLength * 0.14);
+    const shaftRadius = Math.max(SPLIT_ARROW_MIN_SHAFT_RADIUS_PX, arrowLength * 0.018);
+    const haloGrow = Math.max(SPLIT_ARROW_MIN_HALO_GROW_PX, arrowLength * 0.022);
 
-  // The cone alone is a small target; this invisible ball around it takes the
-  // pointer for dragging the plane along its normal.
-  const handleHit = new THREE.Mesh(
-    new THREE.SphereGeometry(headLength, 12, 8),
-    new THREE.MeshBasicMaterial({ visible: false }),
-  );
-  handleHit.position.set(0, 0, normalLength / 2 - headLength / 2);
-  handleHit.userData.splitPlaneHandle = true;
-  root.add(handleHit);
+    const arrowRoot = new THREE.Group();
+    arrowRoot.name = SPLIT_ARROW_GROUP_NAME;
+    const normalGuide = new THREE.Group();
+    const arrowParts = (color: string, grow: number, order: number) => {
+      const material = new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false, depthWrite: false });
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftRadius + grow, shaftRadius + grow, shaftLength, 12), material);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.set(0, 0, -arrowLength / 2 + shaftLength / 2);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(coneWidth / 2 + grow, headLength + grow, 16), material);
+      cone.rotation.x = Math.PI / 2;
+      cone.position.set(0, 0, arrowLength / 2 - headLength / 2);
+      shaft.renderOrder = order;
+      cone.renderOrder = order;
+      shaft.raycast = () => {};
+      cone.raycast = () => {};
+      return [shaft, cone];
+    };
+    normalGuide.add(...arrowParts("#fffcf7", haloGrow, 902.5), ...arrowParts(handleActive ? "#f0973a" : "#d3710c", 0, 903));
+    if (stretchFlipped) normalGuide.rotation.x = Math.PI;
+    arrowRoot.add(normalGuide);
+
+    // The cone alone is a small target; this invisible ball around it (~22 px radius on screen) takes the
+    // pointer for dragging the plane along its normal.
+    const handleHit = new THREE.Mesh(
+      new THREE.SphereGeometry(headLength * 1.5, 12, 8),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    handleHit.position.set(0, 0, side * (arrowLength / 2 - headLength / 2));
+    handleHit.userData.splitPlaneHandle = true;
+    arrowRoot.add(handleHit);
+
+    arrowRoot.scale.setScalar(SPLIT_ARROW_FALLBACK_MM / arrowLength);
+    root.add(arrowRoot);
+  }
+
+  // Stretch (Discussion #2235): a second, dashed outline on the arrow's side, as far from the plane as the length. Made
+  // longer, the moved side's cut ends up there and the gap between the two is filled; made shorter, the slice between
+  // the two comes out. It moves with the length at once, before the stretched part itself is worked out.
+  if (stretchLength !== null && Math.abs(stretchLength) >= 0.001) {
+    const end = new THREE.Group();
+    end.name = "SplitStretchEnd";
+    end.position.set(0, 0, side * Math.abs(stretchLength));
+    const endFill = new THREE.Mesh(
+      surface.geometry,
+      new THREE.MeshBasicMaterial({ color: "#d07313", transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    endFill.raycast = () => {};
+    endFill.renderOrder = 900;
+    end.add(endFill);
+    const endBorder = new THREE.LineSegments(
+      borderGeometry,
+      new THREE.LineDashedMaterial({ color: "#b35f07", transparent: true, opacity: 0.95, dashSize: Math.max(1, size * 0.03), gapSize: Math.max(0.6, size * 0.02) }),
+    );
+    endBorder.computeLineDistances();
+    endBorder.raycast = () => {};
+    endBorder.renderOrder = 901;
+    end.add(endBorder);
+    root.add(end);
+  }
 
   root.traverse((child) => child.layers.set(RENDER_LAYER_PREVIEWS));
   state.splitLayer.add(root);
 
-  const outlinePoints = splitCutOutlinePoints(state, plane, selectedIds);
+  // The further planes of a cut into more pieces, each drawn as the first one, without the arrow.
+  plane.others?.forEach((other) => {
+    const { center: otherCenter, u: otherU, v: otherV, width: otherWidth, height: otherHeight } = other.preview;
+    const group = new THREE.Group();
+    group.name = "SplitPiecePlane";
+    group.position.set(...otherCenter);
+    group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(...otherU),
+      new THREE.Vector3(...otherV),
+      new THREE.Vector3(...other.normal).normalize(),
+    ));
+    const otherSurface = new THREE.Mesh(new THREE.PlaneGeometry(otherWidth, otherHeight), surface.material);
+    otherSurface.renderOrder = 900;
+    const otherBorderGeometry = new THREE.EdgesGeometry(otherSurface.geometry);
+    const otherBorderBehind = new THREE.LineSegments(otherBorderGeometry, borderBehind.material);
+    otherBorderBehind.renderOrder = 900;
+    const otherBorder = new THREE.LineSegments(otherBorderGeometry, border.material);
+    otherBorder.renderOrder = 901;
+    group.add(otherSurface, otherBorderBehind, otherBorder);
+    group.traverse((child) => child.layers.set(RENDER_LAYER_PREVIEWS));
+    state.splitLayer.add(group);
+  });
+
+  const outlinePoints = [plane, ...(plane.others ?? [])].flatMap((each) => splitCutOutlinePoints(state, each, selectedIds));
   if (outlinePoints.length) {
     const outlineGeometry = new THREE.BufferGeometry();
     outlineGeometry.setAttribute("position", new THREE.Float32BufferAttribute(outlinePoints, 3));
-    const outline = new THREE.LineSegments(outlineGeometry, new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 1, depthTest: false }));
+    // Bright where it can be seen, faint where it runs behind the part (Issue #1606): seen close up, the near and the far
+    // line were equally bright, and which of them was the cut could not be told. The bright one is pulled a hair towards
+    // the camera, as the edges of the edge tool are, so the face it lies on does not hide it.
+    const behindMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.28, depthTest: false });
+    const behind = new THREE.LineSegments(outlineGeometry, behindMaterial);
+    behind.name = "SplitCutLineBehind";
+    behind.renderOrder = 904;
+    behind.layers.set(RENDER_LAYER_PREVIEWS);
+    state.splitLayer.add(behind);
+    const outlineMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 1 });
+    pullModifierEdgeTowardCamera(outlineMaterial);
+    const outline = new THREE.LineSegments(outlineGeometry, outlineMaterial);
     outline.name = "SplitCutLine";
     outline.renderOrder = 905;
     outline.layers.set(RENDER_LAYER_PREVIEWS);
@@ -1205,10 +1562,10 @@ export function syncSplitPlane(state: ThreeState | null, plane: ModelSplitPlane 
     const disc = new THREE.CircleGeometry(connectorMarks.radius, 48);
     const ringMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 1, depthTest: false });
     const discMaterial = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
-    const facing = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...plane.normal).normalize());
     const marks = new THREE.Group();
     marks.name = "SplitConnectorMarks";
-    connectorMarks.points.forEach((point) => {
+    connectorMarks.points.forEach((point, index) => {
+      const facing = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), splitMarkNormal(plane, connectorMarks, index));
       const outlineLoop = new THREE.LineLoop(ring, ringMaterial);
       const fill = new THREE.Mesh(disc, discMaterial);
       [outlineLoop, fill].forEach((mark) => {
@@ -1221,7 +1578,51 @@ export function syncSplitPlane(state: ThreeState | null, plane: ModelSplitPlane 
     });
     state.splitLayer.add(marks);
   }
-  // A dovetail's tongues as their outlines on the plane: the foot filled faintly like a dowel's ring, the wide top a fainter line about it.
+  /*
+   * Each dowel, piece of filament or peg also lies through the plane as the see-through body it will be, as a dovetail's
+   * tongue does (Discussion #2251): on a thin plate the cut face is seen from its edge and the rings on it are all but
+   * hidden, and a hole for filament is small. Its ends are outlined, so its length reads against the body.
+   */
+  const pin = connectorMarks?.pin;
+  if (connectorMarks?.points.length && pin && pin.radius > 0 && pin.above + pin.below > 0) {
+    const length = pin.above + pin.below;
+    // A cylinder is made along y: turned onto the normal, its middle moved to where the pin's middle lies.
+    const body = new THREE.CylinderGeometry(pin.radius, pin.radius, length, 32);
+    const bodyMaterial = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+    const bodyEdgeMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.85, depthTest: false });
+    const bodyEdges = new THREE.EdgesGeometry(body);
+    const ghosts = new THREE.Group();
+    ghosts.name = "SplitPinGhosts";
+    connectorMarks.points.forEach((point, index) => {
+      const normal = splitMarkNormal(plane, connectorMarks, index);
+      const along = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+      [new THREE.Mesh(body, bodyMaterial), new THREE.LineSegments(bodyEdges, bodyEdgeMaterial)].forEach((ghost) => {
+        ghost.position.set(point[0], point[1], point[2]).addScaledVector(normal, (pin.above - pin.below) / 2);
+        ghost.quaternion.copy(along);
+        ghost.renderOrder = 906;
+        ghost.layers.set(RENDER_LAYER_PREVIEWS);
+        ghosts.add(ghost);
+      });
+    });
+    state.splitLayer.add(ghosts);
+  }
+  if (connectorMarks?.lips?.length) {
+    const lipMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 1, depthTest: false });
+    const marks = new THREE.Group();
+    marks.name = "SplitLipMarks";
+    connectorMarks.lips.forEach((outline) => {
+      const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outline.map(([x, y, z]) => new THREE.Vector3(x, y, z))), lipMaterial);
+      line.renderOrder = 906;
+      line.layers.set(RENDER_LAYER_PREVIEWS);
+      marks.add(line);
+    });
+    state.splitLayer.add(marks);
+  }
+  /*
+   * A dovetail's tongues as their outlines on the plane: the foot filled faintly like a dowel's ring, the wide top a
+   * fainter line about it. Each also stands out of the plane as the see-through body it will be, and an arrow at each end
+   * shows the way the halves slide together along it (Discussion #2129).
+   */
   if (connectorMarks?.tongues?.length) {
     const footMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 1, depthTest: false });
     const topMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.6, depthTest: false });
@@ -1229,21 +1630,83 @@ export function syncSplitPlane(state: ThreeState | null, plane: ModelSplitPlane 
     const marks = new THREE.Group();
     marks.name = "SplitTongueMarks";
     const corners = (points: ReadonlyArray<readonly [number, number, number]>) => points.map((point) => new THREE.Vector3(point[0], point[1], point[2]));
-    connectorMarks.tongues.forEach(({ foot, top }) => {
+    const bodyMaterial = new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+    const bodyEdgeMaterial = new THREE.LineBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.85, depthTest: false });
+    const arrowColor = new THREE.Color("#ffffff");
+    connectorMarks.tongues.forEach(({ foot, top, rise }) => {
       const fill = new THREE.BufferGeometry().setFromPoints(corners(foot));
       fill.setIndex([0, 1, 2, 0, 2, 3]);
-      [
+      // The body: its foot on the plane, its wide top lifted out of it by the tongue's depth.
+      const lifted = top.map(([x, y, z]) => [x + rise[0], y + rise[1], z + rise[2]] as const);
+      const body = new THREE.BufferGeometry().setFromPoints(corners([...foot, ...lifted]));
+      body.setIndex([0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 5, 1, 0, 4, 5, 1, 6, 2, 1, 5, 6, 2, 7, 3, 2, 6, 7, 3, 4, 0, 3, 7, 4]);
+      const bodyEdges = new THREE.LineSegments(new THREE.EdgesGeometry(body), bodyEdgeMaterial);
+      const marksOfTongue: THREE.Object3D[] = [
         new THREE.Mesh(fill, fillMaterial),
         new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(corners(foot)), footMaterial),
         new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(corners(top)), topMaterial),
-      ].forEach((mark) => {
-        mark.renderOrder = 906;
-        mark.layers.set(RENDER_LAYER_PREVIEWS);
+        new THREE.Mesh(body, bodyMaterial),
+        bodyEdges,
+      ];
+      // An arrow out of each end along the tongue, at half its depth, as long as a quarter of it (5 to 20 mm).
+      const [start, end] = [corners([foot[0], foot[3]]), corners([foot[1], foot[2]])].map(([a, b]) => a.add(b).multiplyScalar(0.5));
+      const along = end.clone().sub(start);
+      const length = along.length();
+      if (length > 1e-6) {
+        along.normalize();
+        const lift = new THREE.Vector3(rise[0], rise[1], rise[2]).multiplyScalar(0.5);
+        const arrowLength = Math.min(20, Math.max(5, length / 4));
+        const gap = Math.min(2, arrowLength / 4);
+        [[end, along], [start, along.clone().negate()]].forEach(([from, way]) => {
+          const arrow = new THREE.ArrowHelper(way, from.clone().add(lift).addScaledVector(way, gap), arrowLength, arrowColor, arrowLength * 0.35, arrowLength * 0.25);
+          // three.js gives every ArrowHelper the same line and cone geometry; clearing the split layer disposes what it
+          // holds, so each arrow gets copies of its own (the shared ones were only uploaded again, Antigravity round 32).
+          arrow.line.geometry = arrow.line.geometry.clone();
+          arrow.cone.geometry = arrow.cone.geometry.clone();
+          arrow.traverse((part) => {
+            const material = (part as THREE.Mesh).material as THREE.Material | undefined;
+            if (material) {
+              material.depthTest = false;
+              material.transparent = true;
+            }
+          });
+          marksOfTongue.push(arrow);
+        });
+      }
+      marksOfTongue.forEach((mark) => {
+        mark.traverse((part) => {
+          part.renderOrder = 906;
+          part.layers.set(RENDER_LAYER_PREVIEWS);
+        });
         marks.add(mark);
       });
     });
     state.splitLayer.add(marks);
   }
+  // The layer was rebuilt: its matrices are current at once, or a pointer move before the next frame would pick the arrow at the origin.
+  state.splitLayer.updateMatrixWorld(true);
+  if (state.camera && state.renderer) {
+    state.renderer.getSize(splitArrowViewport);
+    updateSplitPlaneArrowScale(state.splitLayer, state.camera, splitArrowViewport.y);
+  }
   state.splitLayer.visible = true;
   state.needsRender = true;
+}
+
+/**
+ * The view is going: whatever still hangs on the scene is disposed of, and the renderer gives its WebGL context back.
+ *
+ * The layers are emptied by the view itself; this takes the rest - marks, guides and highlights that were hung on the
+ * scene directly - so their shared materials and geometries are counted as free again. Without forceContextLoss the
+ * browser keeps the context, and all it holds on the graphics card, until the canvas is collected some time later; a
+ * view is made anew for every visit to the sketcher and for every design opened.
+ */
+export function disposeViewportScene(scene: THREE.Object3D, renderer: Pick<THREE.WebGLRenderer, "dispose" | "forceContextLoss">) {
+  [...scene.children].forEach((child) => {
+    scene.remove(child);
+    disposeObject(child);
+  });
+  unwatchCachedGeometries(scene);
+  renderer.dispose();
+  renderer.forceContextLoss();
 }

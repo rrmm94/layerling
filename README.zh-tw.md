@@ -21,7 +21,7 @@
     <a href="#layerling-mcp-skill"><img alt="可由 AI 驅動" src="https://img.shields.io/badge/AI--drivable-MCP%20server-16c0d4"></a>
   </p>
 
-  <p><a href="README.md">English</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.nl.md">Nederlands</a> · <a href="README.ar.md">العربية</a> · <a href="README.ja.md">日本語</a> · <a href="README.zh-cn.md">简体中文</a> · <strong>繁體中文</strong></p>
+  <p><a href="README.md">English</a> · <a href="README.de.md">Deutsch</a> · <a href="README.es.md">Español</a> · <a href="README.nl.md">Nederlands</a> · <a href="README.pl.md">Polski</a> · <a href="README.sv.md">Svenska</a> · <a href="README.ar.md">العربية</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <a href="README.zh-cn.md">简体中文</a> · <strong>繁體中文</strong></p>
 </div>
 
 <p align="center">
@@ -34,117 +34,33 @@
 
 ## 適合誰用
 
-你有一台 3D 印表機。你想要的是剛好能裝上某個東西的零件，而不是一份 CAD 職業。
+你有一台 3D 印表機。你想要的是剛好能裝上某個東西的零件，而不是一份 CAD 職業。layerling 的用法和 Tinkercad 一樣：把形狀放到平台上，變成孔，組成群組，匯出。而且在 Tinkercad 停下的地方它還能繼續：圓角、螺紋、草圖、抽殼、分割，以及一路帶進 STEP 檔案的精確 CAD 幾何。
 
-layerling 照著你原本的思路運作：把形狀放到平台上，拖曳到合適尺寸，把第二個形狀變成孔，將兩者組成群組，匯出，列印。開始之前沒有東西要學，也**沒有帳號要註冊**——打開頁面就能開始做。你的設計留在自己的瀏覽器裡：沒有帳號、沒有雲端，任何東西都不會上傳。
-
-### 從 Tinkercad 過來？
-
-layerling 比 Tinkercad 再往 Fusion 360 靠近一步：操作方式相同，所以你會認得所有東西——平台、形狀、實體與孔、群組與取消群組、綁定、按住 Alt 拖曳複製——但它不會停在 Tinkercad 停下的地方。你一直缺少的功能，這裡都準備好了：
-
-- **倒角與圓角。** 選一條邊，把它切平或倒圓——列印件要摸起來精緻、或要嵌進某個東西時，這是最多人要求的功能。處理過的邊仍然可以修改：隨時移除處理，或按「編輯」在同一批邊上改數值。
-- **抽殼、分割、草圖、螺紋。** 把實體抽成均勻壁厚、用平面切開、繪製有精確長度與角度的草圖再擠出或旋轉，還能加入螺絲、螺帽與攻牙孔。
-- **陣列與包覆。** 讓形狀沿一排、行列網格、圓周或螺旋重複，或把圖案或文字包覆到圓柱上。
-- **孔陣列。** 點擊平面，把圓孔、方孔、矩形孔、六角孔或長圓孔鋪滿它，可排成網格或交錯排列，並設定間距、邊距與深度——通風口、喇叭網罩和籃子一步完成。
-- **按百分比縮放。** 把一個或多個零件按百分比放大或縮小——可整體縮放，讓排列跟著變大，也可各自原地縮放。
-- **匹配尺寸。** 在對齊點上按住 Alt，零件會拉伸而不是移動：拉到另一個零件的側面，或拉到它的寬度、長度或高度——例如把盒子換成同樣大小的圓柱。
-- **等間距。** 把大小不同的零件分布開，讓它們之間的間距處處相同：在最外側的兩個零件之間、在板上並讓邊緣留出同樣的間距，或者逐行分布，例如插板拼圖；也可以直接輸入間距。
-- **量測與看進內部。** 捲尺、標尺、能把模型切開的剖視圖，以及可回看先前狀態的歷史記錄滑桿。
-- **底層是真正的幾何。** layerling 保留精確的 CAD 形狀，而不只是一堆網格，所以圓角始終是圓角——一路保留到供完整 CAD 程式使用的 STEP 檔。
-
-它不是完整的 CAD 套件：沒有參數式時間軸，也沒有組合件。不過你可以**自己執行它**：安裝成應用程式（之後沒有網路也能啟動），或在 Windows、NAS 或家用伺服器上架設自己的副本——見[快速上手](#快速上手)。
-
-> **AI 可以陪你一起建模。** layerling 內建 MCP 伺服器。Gemini、Claude 或 Codex 之類的 AI 用戶端能看到開啟的編輯器分頁並在其中操作：新增形狀、修改尺寸、群組、切割、倒圓角、讀回場景、擷取視埠畫面。你描述零件，AI 負責建模，你在旁邊看，隨時可以接手。這一切都在本機執行，什麼都不會離開瀏覽器——設定方式見 [layerling MCP Skill](#layerling-mcp-skill)。
+免費，不需帳號，不需安裝：打開 **https://layerling.com/** 就能開始建模。你的設計留在自己的瀏覽器裡——如果你自行執行副本，則留在你自己的伺服器上。
 
 ## 它能做什麼
 
-### 建模
+- **照你熟悉的方式建模** – 把形狀拖到平台上，變成孔，群組、對齊、吸附到其他零件，按住 Alt 拖曳複製。需要時輸入精確的尺寸與位置，可以在任何面上設定工作平面，也能把形狀放到斜面上。物件很多時，可以用資料夾整理物件清單。
+- **修整邊緣** – 對任何邊倒角或圓角，也可以做凹圓角，之後還能修改或移除。幾何始終保持精確。
+- **繪製與造型** – 具備精確長度與角度的草圖，可擠出、旋轉、掃掠或放樣成實體；照片可以描成線條。把實體抽殼成均勻的壁厚，在平面處分割或拉長，還有偏移、沖孔、凸包、布林交集。
+- **嚴絲合縫的零件** – 螺紋（公制、UNC/UNF、G 與 NPT）、螺絲、螺帽與攻牙孔，用於熱熔嵌件與磁鐵的孔，卡扣或鎖扣式蓋子，原位列印鉸鏈，齒輪（包括蝸桿與包絡蝸輪傳動），GT2、V 型槽與繩索滑輪（可選止推環或滾珠軸承座），以及列印前的間隙檢查。
+- **現成的助手** – 一百多種形狀與工具：Gridfinity 盒子與底板，Raspberry Pi 板與接頭開孔，風扇、彈簧、花瓶，孔陣列與表面紋理，模具，餅乾壓模，可撓人偶，名牌。
+- **把列印做好** – 230 多款印表機的列印板，一個設計可用多塊列印板，懸垂會被標出，列印檢查能找出薄壁與懸空零件，支撐肋，以及用於多色列印的上色。
+- **匯入與匯出** – 匯入 STL、OBJ、3MF、STEP、SVG 與 DXF，並把下載的網格轉成精確實體。匯出帶顏色的 STL、3MF 與 OBJ，以及 STEP、SVG、DXF 和 1:1 的 PDF 圖面。
+- **照你的方式工作** – 27 種語言，公釐或英寸，滑鼠按鍵與切片軟體一致，3D 滑鼠，平板與手寫筆，命令搜尋（Ctrl+K），自訂按鍵與功能區，以及適合課堂的簡易模式。
 
-- **真正的建模平台**——網格、吸附、用來移動、縮放和旋轉的控點，以及需要時顯示精確數字的面板。
-- **直接輸入位置**——位置卡片能把實體放到精確的 X、Y、Z 座標，零件也可以停放在平台旁邊，就像 Tinkercad 那樣。
-- **座標軸箭頭**——平台左前方的紅、綠、藍箭頭，依照數值計算的方向顯示 X、Y、Z，與 Bambu Studio 和 OrcaSlicer 一致；可在設定中關閉。
-- **會跟著走的軸心**——為實體設定軸心後，它會一直跟著該實體：隨實體移動、旋轉和縮放，會被儲存，可用 X、Y、Z 數值輸入，也可用滑鼠拖曳，並吸附到角落與邊中點——適合鉸鏈和關節。
-- **光影任你調**——明暗對比、陰影強度與柔和度，以及光線的方向和高度（最高可像 Tinkercad 那樣從正上方照射），都在設定裡。「Tinkercad 外觀」按鈕能一次把顏色、網格和光線設成那邊的樣子，較深的網格線還可以每公分一條，各自使用一種顏色。
-- **快速模式**——給較慢的電腦用：設定裡的一個開關會關閉陰影、邊線和相機慣性，並以螢幕解析度繪製視圖；相機慣性也可以單獨關閉，這樣你一放開，視圖就會停下。
-- **對齊面並查看角度**——「對齊面」工具能讓一個零件的面貼上另一個零件的面，可接觸或齊平，也可留間隙；旋轉過的實體會在選取項目下方顯示繞 X、Y、Z 的角度，設定裡的旋轉卡片可以直接輸入這些數值。
-- **吸附到其他形狀**——移動時，形狀會把邊或中心鎖定到周圍形狀的邊和中心上，並顯示參考線，因此不用輸入數字就能讓零件齊平。拖曳時按 Alt 可暫停吸附；Shift 讓移動保持在單一軸向；一開始就按住 Alt 則會拖曳出副本，與 Tinkercad 相同。
-- **放到面上**——類似 Tinkercad 的 Cruise：新形狀會平放在指標下方的面上，斜面也可以；按 C 可拿起選取項目，並以同樣方式放到另一個面上。放置時按住 Shift，它會改為沉入面中，保持直立，頂部與面齊平，適合沉孔或沉頭孔。
-- **參考點**——在實體上按右鍵，用點標記它的中心、角落或邊中點；這些點不會被列印，被拖曳的形狀會吸附到它們。可以拖曳點或輸入座標，標記會隨設計一起儲存。捲尺還能標記量測結果的中點——例如圓孔的中心。
-- **量角器**——檢視列中的量角器透過三次點擊量測頂點處的角度，或量測兩個平面之間的角度（45° 倒角顯示 45° · 135°）；它像捲尺一樣吸附到角點與邊，並跟隨實體。
-- **AI 能讀的備註**——在備註上勾選「交給 AI」，MCP 橋上的 AI 代理就會把它當作請求：讀取備註、完成工作，並在你的文字下方回覆。它也可以在模型上放自己的備註，在某處提問或回報。
-- **互動式說明**——按 Shift+F1，或點「說明」群組裡的問號，然後點任何按鈕、欄位或視窗：小視窗會顯示使用者指南中對應的部分，並可依需求開啟。
-- **指令搜尋**——按 Ctrl+K，輸入工具、形狀或指令（「fillet」「mirror」「cylinder」），就能直接跳過去；它認得英文和德文詞彙，並在每個項目旁顯示快速鍵。
-- **自訂按鍵**——在鍵盤快速鍵視窗中，把命令搜尋裡的任何命令放到你自己選的按鍵上：置中於工作平面、形狀面板或你最常用的形狀都只差一個按鍵。
-- **歷史記錄視圖**——用滑桿回看專案的任何先前狀態，不會改動任何東西；可以匯出該狀態，或從它開始新專案。由 @rmpel 提供。
-- **公釐或英吋**——使用英制單位時，所有量測值都以英吋顯示，可像 Tinkercad 那樣用分數（1 5/8），也可用小數；吸附網格步距從 1/64 到 1 英吋，平台網格也以英吋繪製。
-- **你印表機的列印平台**——從超過 230 種常見印表機中選一台，平台就會採用它的尺寸。名稱和成型體積顯示在工作平面角落（設定裡的開關可隱藏這些資訊與設計名稱），實體超出邊緣時會出現警告。
-- **多塊列印板**——一個需要不只一塊板才能列印的設計會得到並排的多塊列印板，每塊都和工作平面一樣大：物體屬於它所站立的那塊板，「分配到列印板」會一列一列地排放零件並依需要新增列印板，每塊板都單獨對照印表機檢查，匯出時可以寫出一塊板、全部板，或在 ZIP 中每塊板一個檔案，以便依序列印。
-- **懸垂與線材**——「顯示懸垂」會用剖面線標出所有比 45°（或你印表機的角度）更陡、需要支撐的面，匯出視窗會在切片前顯示體積、重量和線材公尺數。
-- **支撐肋**——讓零件斜立在一條邊上列印，而不用切片軟體的支撐：點選它的下表面，下方隔一小段距離就會立起一根細肋，站在橢圓形底座上，用正好一層高、一條線寬的小橋托住零件，列印後可以掰掉；噴嘴和層高與切片軟體中的設定一致。
-- **形狀庫**——長方體、圓柱、膠囊體（需要時一端可以更小，例如做皮帶罩）、球體、圓錐、彎曲圓錐（喇叭形或圓頂形）、角錐、楔形、文字、屋頂、半球、圓環、管、從一個輪廓放樣到另一個輪廓（例如方形到圓形，實心或帶壁，直的或平滑外擴，扭轉或頂部傾斜）、三到二十四邊的多邊形柱體、螺旋彈簧和扁平彈簧（圓波、鋸齒或方形，兩端帶吊環或凸片）、可直接列印的鉸鏈、用於熱熔螺母或自攻螺絲的螺絲柱（M2 到 M5、#2-56 到 1/4-20）、帶卡座的卡扣、加強肋和三角補強板、Gridfinity 收納盒和底板、滾花握把（直紋、交叉紋或圓紋）等等。
-- **花瓶、花盆與燈罩** – 專門的花瓶形狀：瓶身形狀、截面（也可手繪）並可過渡到第二種截面、旋轉、圖案、排水孔、底腳、托盤和蓋子，可做實心（用於切片軟體的花瓶模式）或空心。茶壺蓋就是花瓶自己的頂部，凹槽和扭轉會越過接縫繼續。由 @marcus040473 貢獻。
-- **能配合的螺紋**——螺桿、帶內六角、沉頭、六角、方頭、法蘭、蝶形頭或星形旋鈕的螺絲（頭部和螺紋之間還可以加一個凸肩）、六角、方形、法蘭、蝶形和星形旋鈕螺帽、沉頭螺絲用的裝飾墊圈，以及攻牙孔。從 M2 到 M12、從 #4 到一英吋的 UNC/UNF，以及 G1/16 到 G4 的惠氏管螺紋（ISO 228-1）以及 1/16" 到 4" 的 NPT 錐管螺紋（ASME B1.20.1），選一下就有；也可以自己設直徑和螺距，還支援左旋；英制或 G 規格會用每英吋牙數取代公釐。端部可以倒角，而攻牙孔是切割體：把它放進零件裡組成群組，出來的孔就帶螺紋。
-- **能齧合的齒輪**——正齒輪、斜齒輪、人字齒輪和傘齒輪，以及內齒輪和齒條，採用漸開線齒形，像齒輪產生器一樣按模數和齒數設定，並可設定壓力角和列印用背隙——也可以使用圓齒，在小尺寸列印齒輪上更寬容，在旋鈕上握感滑順。選取兩個齒輪，面板會給出它們齧合的中心距。
-- **Hirth 端齒聯軸** – 一個帶有從中心向外延伸的 V 形齒的圓盤：翻轉的副本可以依任意整數個齒的角度與之嚙合並自動定心，適用於可調鉸鏈、三腳架雲台和分度旋鈕。可設定齒數、齒高和內孔；它是精確實體，可用於邊緣工具和 STEP。
-- **GT2 同步輪**——用於 2 mm GT2 同步帶的同步輪，帶有由圓弧構成的真正 GT2 齒槽。可以設定齒數（10 到 200 之間任意數量，而不只是買得到的規格）、帶寬、擋邊、輪轂和孔；直徑由齒數決定。它是精確實體，可用於邊緣工具與 STEP。
-- **實體與孔**——把形狀變成切割體，再組成群組形成最終幾何。編輯群組（**E**）會把群組的零件攤開放置以便修改，完成後按「完成」重新建立——群組裡再套群組也可以，無論設計巢狀多深。
-- **多色群組**——群組可以讓每個零件顯示自己的顏色，即使已經挖過孔也一樣；匯出 3MF 或 OBJ 會保留這些顏色，切片軟體就能把各零件對應到線材。
-- **綁定**——Ctrl+B 像 Tinkercad 的綁定一樣把零件連在一起：它們作為一個整體移動、旋轉和縮放，但保留各自顏色，匯出時仍是獨立實體——很適合多色列印。
-- **交集**——只保留兩個以上選取實體的公共部分，或實體與孔重疊的部分。
-- **凸包** – 用所選形狀的凸包把它們包起來，即包住全部形狀且沒有凹陷的最小實體：圓柱上的半球變成圓頂，四根柱子變成圓角盒子。所選內容中的孔隨後會被切除。
-- **餅乾模具** – 在一個小視窗中，沿草圖或 SVG 的輪廓（或某個形狀所立的底面）產生一圈壁和平邊；e 或 a 的內部有自己的壁，由邊緣處的橋或覆蓋整個輪廓的板固定，並帶小圓角，讓細小部分不易折斷；降低高度後，它只把文字壓進麵團而不是切下來。輪廓會鏡像，讓文字和標誌從麵團中出來時方向正確，壁的頂端收成薄刃。壁厚、刃口、高度和邊緣都是草圖的填充模式，之後可以分別修改。
-- **柔性關節** – 把你自己畫的平面實體（魚、蛇或龍）切成一節節，並在每個切口處原位列印一個關節：一個直立的關節頭帶 45° 錐面，卡在下一節的凹座中，列印出來就能活動，無需支撐或組裝。關節數量、間隙、擺動角度和關節大小均可設定。也可以讓各節改為上下翻折，就像柔性鑰匙圈：每個切口變成一個平放的鉸鏈，由帶錐面的關節頭組成，在實體半高處橫穿而過。
-- **放樣草圖** – 兩個草圖或匯入的 SVG 產生一個精確實體：下面那個的輪廓在底部，上面那個的輪廓在頂部，中間是直壁：漏斗、方轉圓過渡，或由兩個圓環得到錐形框。「編輯群組」可以重新開啟這兩個草圖。
-- **分割**——用平面把實體或孔切成兩半；抽殼過的實體仍保留內腔。轉動平面可做斜切，拖曳它的箭頭，或用「選取面」把它貼到任何面上。
+**[layerling 的全部功能](https://layerling.com/zh-tw/features.html)** – 完整的清單和每一個選項，都在使用者指南裡。
 
-### 細節修整
+> **AI 可以陪你一起建模。** layerling 內建 MCP 伺服器。Claude、Codex、Antigravity 之類的 AI 用戶端能看到開啟的
+> 編輯器並在其中操作，你看著它完成：新增形狀、修改尺寸、倒圓角、讀回場景。它在你自行執行的副本上使用；
+> 在 layerling.com 上，AI 連線是關閉的。設定方式見 [layerling MCP Skill](#layerling-mcp-skill)。最簡單的
+> 方法：把這個專案的連結交給你的 AI 助理，請它把一切都設定好。
 
-- **倒角與圓角**——切平或倒圓實體的任何一條邊，也可以把直邊挖成凹圓角，就像盒子的內凹邊角；之後還可以移除或修改該處理。
-- **草圖**——用直線、曲線和現成形狀繪製輪廓，用筆、手指或滑鼠手繪（線條會變成少量可編輯的點），繪製時依長度和角度設定直線（「50<30」，Shift 以 15° 步進吸附），輸入長度、角度、尺寸以及選取的輪廓、點或曲線控制點的位置（像「60+12.5」這樣的算式在每個數字欄位都能用），給角落倒圓或倒角，吸附到其他實體的輪廓，繪製可吸附的構造線，然後擠出或旋轉成精確實體。帶螺距的旋轉會把輪廓繞成一條連續的螺旋股，而不是一圈圈圓環，就像線軸上的線材。草圖也可以做成筆畫：閉合輪廓變成邊框，位於線內側、外側或以線為中心；開放線條變成條帶，端部可選平頭、方頭或圓頭。放在草圖下的圖紙或照片可一鍵描摹為草圖線條，可選暗部或亮部，閾值可調。
-- **抽殼**——把實體變成單一壁厚的殼，你選擇的面可以開口（上、下、前、後、左、右，可任意組合）或全部封閉——適合盒子、杯子和外殼。
-- **斜坡與漸窄** – 讓盒子、圓柱、多邊形、管、楔形或圓頂的頂面往一端傾斜，或讓管以外的形狀側面往一端收窄，直線或曲線，用數值或拖曳端點：沿長度傾斜的屋頂、坡道、斜切的管端、船頭。斜坡對倒角、圓角和 STEP 保持精確，收窄的盒子、楔形和圓頂也一樣。由 @plazmabokor 貢獻。
-- **蓋子** – 為頂部開口的盒子、罐子或托盤依其輪廓產生蓋子，圓形或方形均可：插入開口、罩在外面或平放其上，配合可選緊、一般或鬆（每邊 0.1、0.2 或 0.3 mm）或自訂間隙，還可設定蓋厚以及止口的深度和壁厚。蓋子出現在實體旁邊，板面朝下，無需支撐即可列印。
-- **偏移與挖出** – 讓精確實體沿所有面增大或縮小 0.01 到 10 mm，或只在側向偏移以保持高度，用於壓配或卡扣的間隙；或一步把一個零件從另一個零件中挖出並四周留隙，零件本身保持原位。
-- **沖孔** – 沿 X、Y 或 Z 方向，把一個實體的輪廓筆直沖穿另一個實體，無論沖頭放在前面哪裡：把茶壺的剪影沖穿標牌，把標誌沖穿蓋子。沖頭保留，可移動後再次使用；設定間隙後列印件可以穿過；開口是精確的草圖實體。
-- **檢查間隙** – 列印需要活動的零件之前（一體列印的鉸鏈、柔性玩具、盒中的蓋子），逐對檢查選取的或所有可見的物件：是否重疊、接觸、相對你設定的最小間隙過緊或正常，層與層之間還是並排；點擊一對即可顯示位置。由 @marcus040473 貢獻。
-- **表面紋理** – 在任何實體上加浮雕，用於防滑或美觀：凹槽、滾花、蜂巢、凸點、Voronoi 單元、磚塊、針織、繩紋、籃編、碳纖維、樹皮、木紋、裂紋、作為高度圖的圖片（平鋪或只壓印一次）或文字，可繞圓形實體一周或沿某一軸平鋪。一個實體上最多可放六種圖樣，各占自己的面：四壁磚塊，頂部滾花。如需雙色列印，圖樣也可以成為一個獨立的零件，並使用自己的顏色。由 @marcus040473 貢獻。
-- **刪除面**——點擊圓角、孔或凸台的面並刪除：周圍的面會延伸過來補上缺口，實體仍保持精確，可以繼續倒圓角並用於 STEP 匯出。
-- **自訂形狀**——把反覆用到的實體儲存在形狀庫頂端，點擊或拖曳即可插入任何設計；可以存在瀏覽器裡，也可以放在伺服器的共用儲存區供所有裝置使用。「全部備份」會把它們一起帶上。
-- **孔陣列**——在實體的平面上打孔：選面，挑選圓孔、方孔、矩形孔、六角孔或長圓孔，設定尺寸、間距、網格或交錯排列、到邊緣的邊距和深度（貫穿整個零件或指定深度），建立前可預覽孔的樣子。它們仍是與實體組成群組的普通孔，取消群組後又能自由處理。
-- **面**——把實體的平面往外推，或在其中挖一個凹槽：選面，選擇「向外」或「向內」，設定距邊緣的內縮、圓角半徑和深度，並預覽結果。它對匯入的 STL 也有效，新增的部分仍是與實體組成群組的普通草圖實體。
-- **包覆到圓柱**——把 SVG 圖案、標誌或文字貼到杯子或管子的壁上，可凸起或雕刻，並讓它居中於圓柱。
+### 從 Tinkercad 過來？
 
-### 檔案
+你會認得所有東西：平台、實體與孔、群組與取消群組、綁定（Ctrl+B）、按住 Alt 拖曳複製、像 Cruise 那樣把形狀放到面上——在設定裡點一下，工作區看起來也和 Tinkercad 一樣。layerling 新增的功能列在上面。
 
-- **自己的字型**——文字可以使用任何 TrueType、OpenType 或 WOFF 字型；在 Chrome 和 Edge 中還能使用電腦上安裝的字型。設計只保留所用字母的輪廓，所以在哪裡都能開啟。阿拉伯文和希伯來文由右往左排列，阿拉伯文字母會連寫。
-- **帶上自己的模型**——匯入 STL、OBJ、3MF、STEP、SVG 或 DXF，並在其基礎上建模。雷射切割服務商或供應商寄來的 DXF 零件輪廓會匯入為一個實體，其中的孔各自成為獨立的孔，圓弧和圓保持為真正的圓弧和圓。SVG 會以草圖實體匯入：區域、線條外側或內側的筆畫、去掉孔的剪影，或四周加寬的圖形——一個檔案就能做出餅乾模具，或多色標誌的分層。文字形狀也有相同的填滿模式，形狀庫還提供名牌：用彩色分層製作適合多色列印的文字，可選鑰匙圈孔，字母邊緣可倒圓或倒角；以及圖示標籤：用同樣的彩色分層製作 SVG 圖示，可設定數量，還有「能放幾個就放幾個」來填滿平台。彩色 OBJ——來自 layerling，或來自 Tinkercad 的 ZIP（附帶 `.mtl`）——以及彩色 3MF（包括切片軟體專案），都會依每種顏色匯入為一個實體；包含多個物件的 3MF 則依每個物件匯入為一個實體。
-- **把網格轉為精確實體**——來自 Printables 或 Thingiverse 的 STL、OBJ 或 3MF 只是三角形；「轉為精確實體」會找出其中的平面、圓柱面、圓錐面、球面和圓環面，並重建為精確的 CAD 實體，孔就成了真正的圓柱面：圓角和倒角沿著乾淨的邊進行，面可以刪除，STEP 也會帶上真正的面。「簡化網格」在精簡平面的同時，會讓銳邊和孔的邊緣精確保持原位。
-- **匯出切片軟體要的格式**——STL、帶名稱和顏色的 3MF，或帶顏色的 OBJ，可匯出選取項目或整個場景（隱藏部分不會包含），另有 STEP，方便設計繼續進入完整 CAD 程式；俯視圖還可匯出為 SVG，或匯出為帶真正圓弧和圓的 DXF，供雷射切割使用。PNG 可儲存一張乾淨的視圖圖片，解析度是兩倍，還可以選擇透明背景。
-- **圖紙匯出**——選取一個零件，或清除選取範圍以匯出整個可見設計，然後選擇 **匯出 → 圖紙 → PDF 或 SVG**。它會產生第一角投影版面的前視圖、上視圖和右側視圖，放在帶邊框的工程圖紙上，附分區編號和右下角標題欄，並標註總體尺寸、隱藏邊，以及軸向對齊圓孔的直徑／位置表格。視圖以公釐 1:1 輸出；圖紙採用能容納內容的最小 ISO 橫向尺寸（也可以自訂更大尺寸）。列印時選擇 **100%／實際大小**。位置從每個視圖左下角的總輪廓角點量起。孔表使用標稱網格幾何，不會自動標註斜孔／非圓孔、螺紋、深度或公差。投影引擎改編自 [Cadverix-3D](https://github.com/WC3D/Cadverix-3D) 的製圖工作。
-- **更新提示**——在已發行的程式上，開啟中的頁面會自行發現新版本，並提示儲存後重新載入，同時列出更新內容。
-- **一次刪除多個設計** – 起始頁上的 **選取** 透過點擊卡片（或全選）選取設計，一次確認即可刪除全部所選；在伺服器資料夾中同樣可用。
-- **為設計建立資料夾**——把起始頁上的設計拖曳到資料夾（資料夾還能放進資料夾），或使用「移到……」，藉此整理；搜尋會查遍所有資料夾，「全部備份」會把它們一併儲存。
-- **把專案存成檔案**——把整個專案（包括歷史記錄、草圖和群組）儲存為 `.lyl` 檔，帶到別處繼續。在 Chrome 和 Edge 中，你可以自己選擇資料夾，Ctrl+S 會再次儲存到同一個檔案；其他瀏覽器則會下載它。舊版本留下的 `.skf` 檔仍可開啟；儲存時會在旁邊寫入一個 `.lyl`。
-- **錯誤回報**——頁尾的一個連結會儲存一個 ZIP，裡面包含 `.lyl` 格式的設計，以及記錄版本、瀏覽器和最近訊息的文字檔，可直接附到論壇或 GitHub，因為它們不接受單獨的 `.lyl`。
-- **一眼就認出的設計**——所有內容都在你自己的瀏覽器裡，每個設計都有縮圖。
-- **附件** – 把筆記、列印成品的照片或規格表放進設計裡：`.md` 和 `.txt` 檔案、`.png`、`.jpg` 和 `.webp` 圖片以及 PDF 檔案會隨 `.lyl` 檔案一起儲存。眼睛圖示在視窗中開啟文字或圖片；PDF 則會下載。不接受 SVG，因為它可能包含指令碼。
-
-### 視圖
-
-- **透視或正交**——用縮放控制項旁的立方體按鈕，或按 **O**，在一般視圖和平坦的正交視圖之間切換。你的觀察方向和取景範圍會保持不變。
-- **在立方體上轉動視圖**——拖曳視圖立方體能像按住滑鼠右鍵一樣轉動視圖，在平板上用一根手指即可；點擊仍會跳到對應的那一側，點擊角落或邊則從那個方向觀察。按鍵 **1**–**6** 也能跳轉，**Shift+1**–**6** 還會縮放到選取項目。
-- **每個設計四個儲存的視圖**——**Shift+7**、**8**、**9** 或 **0** 會按目前樣子儲存視圖（角度、平移、縮放），單獨按對應鍵即可還原。每個設計各有自己的視圖，儲存的 `.lyl` 檔也會帶上它們。
-- **正視工作平面**——按 **P**，或點視圖列中「放置工作平面」旁的按鈕，視圖會正對工作平面，斜面上也可以，原點位於中央。
-- **視圖立方體可放在任何角落**——設定 > 外觀 > **視圖立方體位置** 可把立方體放到左上、右上、左下或右下；只要不是左上角，相機控制項就會上移填補它的位置。
-- **使用你的語言** – 程式和使用手冊提供英語、德語以及另外 17 種語言；語言清單在右上角最頂端。
-- **從下方觀察**——相機列中網格上的眼睛圖示會隱藏平台，這樣就能看到設計的底面，而不會被平台擋住。
-- **獨立視窗中的第二檢視** – 相機列中的按鈕開啟第二個視窗，用自己的相機、檢視方塊和相機列顯示同一個設計，並跟隨每一次更改。它會在你上次放置的位置開啟。
-- **把面板放到想要的位置**——物件清單、設定、剖視圖、捲尺，以及邊、抽殼和陣列的工具面板都可以拖曳標題列移動，並在那裡再次開啟；雙擊即可停靠。
-- **右鍵選單**——在實體上短按右鍵會彈出最常用的指令：複製、孔或實體、群組、對單一實體倒角、倒圓角和抽殼、鏡像和按百分比縮放、隱藏、鎖定、鎖定形狀（仍可移動、旋轉和群組，但保持尺寸與設定）、放到工作平面、刪除。按住右鍵拖曳仍然會轉動視圖。
-- **剖視圖**——沿 X、Y 或 Z 方向的平面把視圖剖開，查看壁厚、內腔和互相配合的零件，並附粗調和細調滑桿。只有視圖被剖開：設計和所有匯出內容都保持完整。「剖切為 SVG」會把剖切結果按 1:1 儲存下來，可用於雷射切割或做模板；「量測」能直接在剖切面上讀取壁厚和間隙，並自動與壁面對正。
-- **在任何面上設定工作平面**——按 W 並點擊一個面，就能在該面上建模；點擊角落附近會正好落在角落，點擊邊附近會落在邊上且網格沿邊延伸，點擊空白平台則落在該處。眼睛圖示可以隱藏平面以便看清視圖，同時它仍然生效。AI 也能把工作平面設到某個面上。
-- **與切片軟體一致的滑鼠按鍵，以及 3D 滑鼠** – 在設定中，滑鼠按鍵可以像 Bambu Studio 和 OrcaSlicer 那樣運作：在空白處左鍵拖曳旋轉檢視，右鍵平移，Shift 加左鍵拖曳畫出選取框。SpaceMouse 或其他 3D 滑鼠在 Chrome 和 Edge 中連接後即可旋轉、平移和縮放檢視。
-- **在平板上**——一根手指就能操作設計，效果與滑鼠左鍵完全相同：點按選取、拖曳移動、在空白處拖曳會拉出選取框。**兩根手指屬於視圖**：張開或捏合可縮放，一起移動可平移工作平面。放下第二根手指會取消第一根手指已經開始的操作，所以捏合永遠不會碰動零件。轉動視圖沒有專屬手勢；相機列上有一個開關，僅在觸控螢幕上顯示，開啟後一根手指就改為環繞視圖而不是選取。數字欄位在你點按時會交出完整數值，方便直接覆寫——數字小鍵盤沒有方向鍵可以移動游標。手指在繪製草圖點、直線、控點、量測點和邊時比滑鼠伸得更遠，不過**在平板上觸控筆是更好的工具**：更精細，也不會擋住你要瞄準的位置。
+它不是完整的 CAD 套件：沒有參數式時間軸，也沒有組合件。不過你可以**自己執行它**：安裝成應用程式（之後沒有網路也能啟動），或在 Windows、NAS 或家用伺服器上架設自己的副本——見[快速上手](#快速上手)。
 
 ### 影片
 
@@ -157,7 +73,8 @@ layerling 比 Tinkercad 再往 Fusion 360 靠近一步：操作方式相同，�
 - [Layerling CAD Videos](https://www.youtube.com/playlist?list=PLc09BHr_6nn8) – Printology（英語）。一個關於 layerling 的播放清單，目前收錄「I'm 100% In on Layerling - The Next Big Free CAD」和「Layerling Features That Blow Tinkercad Out Of The Water」。
 - [I Tried Layerling After Tinkercad… Is It REALLY Better?](https://youtu.be/5DpOxdoNwqs) – Maker Mates Studio 3D Printing（英語）。一位 Tinkercad 使用者試用 layerling，並比較兩者。
 - [Print by Layer](https://www.youtube.com/playlist?list=PLejZBz4L7CGQ) – Print N Repeat（英語）。一個關於 layerling 的播放清單，目前收錄「The EASIEST Way to Design Hinges in Layerling」和「The EASIEST Way to 3D Model Threads!」。
-- [Tinkercad Too Basic? Fusion 360 Too Much? Meet Layerling for 3D Printing](https://youtu.be/kzV7fQ3rXhw) – 3D Jesus | 3D Printing & Design（英語）。在完全沒有手冊的情況下初次試用 layerling：圓角與倒角、抽殼、螺紋、草圖、旋轉實體、陣列、匯入與印表機設定。
+- [LAYERLING TUTORIAL](https://www.youtube.com/playlist?list=PLeO8WpNAyBw8) – 3D BOE（德語）。一個德語播放清單，適合入門和練習：基礎操作與抽殼，以及逐步講解的專案，例如附蓋子、鉸鏈和卡扣的盒子、附旋蓋的瓶子、鑰匙圈、西洋棋棋子和餅乾模具。
+- [Começando no Layerling](https://www.youtube.com/playlist?list=PLb1yAFnn3_K0) – Oficina 3D Maker（葡萄牙語）。一個葡萄牙語入門播放清單，目前有五部影片：3D 建模的第一步、在瀏覽器中認識 layerling、製作花瓶、中空壁、蓋子和倒角，以及組合與孔陣列。
 - [Layerling en español | Del primer contacto al proyecto completo](https://www.youtube.com/playlist?list=PLVWA8wsStnyw) – Random Maker（西班牙語）。一個西班牙語播放清單，從初次接觸 layerling 到完整專案：它與 Tinkercad 有何不同、逐項比較，以及如何在兩者之間遷移專案。
 - [Proyectos en Layerling](https://www.youtube.com/playlist?list=PLTEdmvVC2bxs) – Fulcro 1900（西班牙語）。一個 layerling 專案播放清單，目前包括把 layerling 介紹為比 Tinkercad 更完整的免費工具、桌面配件（三個模型）、手機殼，以及螺桿、螺帽和螺絲。
 - [Layerling](https://www.youtube.com/playlist?list=PLQuXPoMXTnRQ) – Werkplaats Marc（荷蘭語）。一個關於 layerling 的播放清單，目前收錄給 Tinkercad 使用者的初探（「Layerling - De Gratis Tussenstap van Tinkercad naar Fusion 360」）和草圖教學：描摹照片、旋轉與沿路徑掃掠（「Schetsen Uitgelegd」）。
@@ -169,7 +86,7 @@ layerling 比 Tinkercad 再往 Fusion 360 靠近一步：操作方式相同，�
 
 **https://layerling.com/**
 
-本節其餘內容說明如何執行你自己的副本：在自己的電腦上，或在工作室裡一台大家用瀏覽器存取的機器上。無論應用程式從哪裡提供，設計都不會離開建立它的瀏覽器，匯出檔會直接下載到使用者自己的電腦。
+本節其餘內容說明如何執行你自己的副本：在自己的電腦上，或在工作室裡一台大家用瀏覽器存取的機器上。無論應用程式從哪裡提供，都不會傳送任何內容給其他人：設計留在建立它的瀏覽器裡（或你自己設定的伺服器資料夾裡），匯出檔會直接下載到使用者自己的電腦。
 
 ### Windows 快速上手
 
@@ -191,7 +108,7 @@ irm https://raw.githubusercontent.com/henmedia/layerling/main/scripts/windows-qu
 
 上面的一行指令還會在桌面留下一個名為 **「Start layerling」** 的捷徑。以後想再次開啟 layerling，雙擊它即可——
 不用 PowerShell、不用重新安裝、不用重新下載，伺服器會啟動，瀏覽器會自動開啟。它還會**先更新 layerling**
-（當資料夾裡沒有你自己的變更時），並且只在伺服器真正就緒後才開啟瀏覽器。如果 layerling 已經在執行，它不會啟動
+（當資料夾裡沒有你自己的變更時），並且只在伺服器真正就緒後才開啟瀏覽器。它的視窗會說明更新檢查的結果，例如「layerling is up to date - version 1.183.0」。如果 layerling 已經在執行，它不會啟動
 第二個伺服器，也不會在執行中的副本背後更新——只會開啟頁面。想把 layerling 放在別處，例如另一個磁碟機？以你要的資料夾執行指令碼：
 
 ```powershell
@@ -227,6 +144,8 @@ curl -fsSL https://raw.githubusercontent.com/henmedia/layerling/main/scripts/mac
 **`henmedia/layerling`**（**`ghcr.io/henmedia/layerling`** 也是同一個映像）。每個版本都會以版本號和 `latest` 發行
 amd64 與 arm64（樹莓派、ARM NAS）映像。應用程式監聽 **3000** 連接埠。
 
+第一次用 Docker？[一步步在 Docker 中執行 layerling（英文）](docs/docker/en/docker-step-by-step.md) 從零開始，適用於 Windows、macOS 和 Linux：安裝 Docker、啟動 layerling，並把設計作為檔案儲存在電腦上的一個資料夾裡。
+
 最快的方式是一行指令：
 
 ```bash
@@ -234,7 +153,7 @@ docker run -d --name layerling -p 3000:3000 -v layerling-thumbnails:/app/.codex/
 ```
 
 `-v` 選項會把起始頁的預覽圖片儲存在名為 `layerling-thumbnails` 的 Docker 磁碟區裡，讓它們在更新後仍然存在；不加這個選項，
-圖片就在容器內部，每次重新建立容器都會遺失（設計本身儲存在瀏覽器裡，不受影響）。在有容器管理員的 NAS 上
+圖片就在容器內部，每次重新建立容器都會遺失（設計本身不受影響：它們儲存在瀏覽器裡或伺服器資料夾中）。在有容器管理員的 NAS 上
 （Synology Container Manager、Unraid、Portainer），在其映像登錄（Docker Hub）中搜尋 `henmedia/layerling`，
 或輸入 `henmedia/layerling:latest`，把 3000 連接埠對應進去，並為 `/app/.codex/project-thumbnails` 新增一個磁碟區。要更新，
 重新提取映像並重新建立容器（或讓 Watchtower 代勞）。
@@ -280,7 +199,7 @@ docker run -d --name layerling -p 3000:3000 -v layerling-thumbnails:/app/.codex/
 要在網路上安裝並離線使用，請透過 https 提供靜態匯出；要在容器前面加上一個 https 位址，可使用 Caddy 或帶憑證
 （例如來自 mkcert）的 nginx 之類反向代理。
 
-該映像在正式模式下執行 `next start`，所以除非你開啟它，MCP 橋接在那裡是關閉的（見[讓 AI 用戶端存取 NAS 或伺服器上的副本](#讓-ai-用戶端存取-nas-或伺服器上的副本)）。要提供共用專案資料夾，請綁定一個可寫入的目錄，
+該映像在正式模式下執行 `node apps/web/server.js`，所以除非你開啟它，MCP 橋接在那裡是關閉的（見[讓 AI 用戶端存取 NAS 或伺服器上的副本](#讓-ai-用戶端存取-nas-或伺服器上的副本)）。要提供共用專案資料夾，請綁定一個可寫入的目錄，
 並在 `compose.yml` 中把 `LAYERLING_SHARED_PROJECTS_DIR` 設為它在容器內的掛載路徑，例如 `./shared-projects:/shared-projects`
 搭配 `LAYERLING_SHARED_PROJECTS_DIR: "/shared-projects"`（見[網路上的共用設計](#網路上的共用設計)）。容器以 UID 999 的身分執行，所以必須允許該使用者寫入這個資料夾：`sudo chown 999:999 ./shared-projects`，或給服務加上
 `user: "1000:1000"`（換成你自己的使用者和群組編號，`id -u` 和 `id -g` 可查看），讓容器以你的身分執行。不加的話，
@@ -289,7 +208,7 @@ docker run -d --name layerling -p 3000:3000 -v layerling-thumbnails:/app/.codex/
 
 如果要把所有設計都放在這個資料夾裡、一個也不留在瀏覽器中，有一份完整的英文與德文指南，附帶自己的 compose 檔案和一個更新指令碼：它會檢查設定、備份資料夾，並復原失敗的更新：[docs/docker](docs/docker/README.md)，作者 Jürgen Keller。設定 `LAYERLING_NEW_DESIGNS_ON_SERVER: "always"` 後，所有新增設計的操作都會進入伺服器資料夾：磁貼、開啟或匯入檔案、還原備份（連同其資料夾）、複製以及從歷史中取出的狀態；起始頁上的「新增資料夾」會建立伺服器資料夾。
 
-要選擇人們首次存取時看到的配色主題，把 `LAYERLING_DEFAULT_THEME` 設為 `system`、`light`、`dark` 或 `graphite`
+要選擇人們首次存取時看到的配色主題，把 `LAYERLING_DEFAULT_THEME` 設為 `system`、`light`、`dark`、`graphite` 或 `silver`
 （同樣在 `compose.yml` 中或 `npm run start` 的環境變數裡設定）。之前開過 layerling 的人會保留瀏覽器已有的主題，
 任何人仍可用主題開關更改。不設定時主題跟隨系統。以純檔案方式提供的副本沒有可讀取該設定的伺服器，所以在那裡不生效。
 
@@ -328,6 +247,24 @@ npm run export
 - **在自己的電腦上快速測試：** `npx serve apps/web/.next-export`，然後開啟它印出的位址。
 - **安裝為應用程式與離線使用都需要 https。** 匯出中包含離線檔案（`sw.js`），但瀏覽器只會在 `https://` 位址或 `localhost` 上使用它們，不會在你網路中的普通 `http://` 位址上使用。
 
+### 編輯器設定檔
+
+選用的編輯器設定檔會變更此頁面的 3D 功能區和部分工具選項。要在本機簽出的程式碼中試用[範例設定檔](docs/examples/editor-profile.json)：
+
+```sh
+LAYERLING_EDITOR_PROFILE="$(cat docs/examples/editor-profile.json)" npm run dev
+```
+
+開啟編輯器，加入一個長方體並選取它。簡易功能區使用一般的圖示大小。**列印檢查** 可見，**蓋子** 和 **可撓關節** 被隱藏。開啟 **圓角**，在夠大的長方體上可以看到起始半徑為 2 mm。**只顯示可見邊** 選項被隱藏並處於開啟狀態。
+
+- `version` 必須為 `1`。選用的 `base` 設為 `simple` 或 `full` 時，會為此頁面選擇該版面配置，優先於瀏覽器中的選擇和 Node 伺服器的預設值。省略它則保留一般的模式切換。
+- 設定 `enlargeInSimpleMode: false`，工具列、形狀選單和控制項的大小就與完整模式相同。瀏覽器中選擇的工具列大小仍然有效。
+- 在 `tools` 下，`visible: true` 或 `false` 會覆寫 3D 功能區中剪貼簿、歷史記錄、組合、修改和排列各部分工具的版面配置，`import` 也一樣。請使用工具的 ID（一般功能區按鈕上的 `data-layerling-tool` 屬性）。功能區設定仍然可以隱藏或重新排列目前設定檔中可用的工具。可見的工具仍然需要一般的選取。未知項目不會有作用。
+- 在 `tools.fillet.options` 下，`amount.default` 是以公釐為單位的半徑。有效的已記住半徑優先；兩者都不適合實體時，使用工具自己的起始值。`onlyVisibleEdges` 接受 `visible`、布林值 `default` 和 `locked`。鎖定需要一個預設值，並優先於已記住的值。
+- 設定檔影響功能區及相關的對話框選項。右鍵選單、鍵盤快速鍵、形狀和相機保持一般行為。存取專案請使用主機的授權機制。
+
+`LAYERLING_EDITOR_PROFILE` 由版面配置在產生 HTML 時讀取。請在啟動開發伺服器或建置正式版 HTML（包括靜態匯出）之前設定它。自行產生 HTML 的主機也可以改為在文件 head 中、layerling 的指令碼之前放入一個 `<script type="application/json" id="layerling-editor-profile">…</script>`。序列化 JSON 中的字面 `<` 要寫成 `\u003c`。設定檔與專案檔和瀏覽器設定無關，每次載入頁面時讀取一次。如需按帳戶區分的設定檔，請從靜態 service worker 離線快取之外的私有、不快取的頁面（例如 PHP 進入點）提供個人化的 HTML。
+
 ### 網路上的共用設計
 
 layerling 本身只是檔案，所以共用資料夾需要伺服器上有能寫入的程式。有兩種方式，只需要其中一種：**Node 或 Docker**
@@ -343,14 +280,9 @@ layerling 本身只是檔案，所以共用資料夾需要伺服器上有能寫�
 LAYERLING_SHARED_PROJECTS_DIR=/srv/layerling-projects npm run start
 ```
 
-起始頁隨後會在瀏覽器設計旁顯示一個名為 **在伺服器上** 的資料夾。開啟它就進入了該資料夾：**新增設計** 會直接在那裡新增一個，
-**新增資料夾** 會建立子資料夾，標題下方的一串路徑會顯示你目前的位置。一個 `..` 圖磚可以退回上一層，按鈕左側的
-**返回此瀏覽器中的設計** 會回到此瀏覽器的設計。把設計拖曳到資料夾、該圖磚或路徑中的某一層，或使用其選單裡的
-**移到……**，就能移動設計。從瀏覽器把設計放到伺服器也是同樣方式：把它的卡片拖曳到伺服器資料夾上。
+起始頁隨後會以兩個分頁顯示設計：**伺服器** 對應共用資料夾，**瀏覽器** 對應這個瀏覽器中的設計。在「伺服器」分頁開啟時，**建立新的 3D 設計** 會在你所在的伺服器資料夾中開始新設計，**新增資料夾** 會建立子資料夾，分頁下方的路徑列會顯示你目前的位置並帶你回到上一層。把設計拖曳到資料夾或路徑列的某一層，或使用其選單裡的 **移至……**，就能移動設計。要把瀏覽器中的設計放到伺服器上，把它的卡片拖曳到「伺服器」分頁，或使用其選單中的 **放到伺服器上**；資料夾也可以用同樣方式連同裡面的所有內容一起放上去，在伺服器上仍是資料夾。要搬回來，在伺服器設計的選單中選擇 **放進此瀏覽器**，或把它的卡片拖曳到「瀏覽器」分頁：之後該設計只存在於此瀏覽器中，並會從伺服器資料夾移除，其他人也看不到了。
 
-起始頁上的兩個按鈕省去了逐一移動設計的麻煩：**全部放到伺服器** 會一次把此瀏覽器的所有設計移入伺服器資料夾，
-而 **在伺服器上新增設計** 核取方塊會讓每個新設計都從伺服器資料夾開始，因此從第一次修改起就儲存在那裡。
-名稱在伺服器上已被佔用的設計會留在瀏覽器裡。
+起始頁上的兩個按鈕省去了逐一移動設計的麻煩：**全部放到伺服器** 會一次把此瀏覽器的所有設計移入伺服器資料夾，並沿用原本的資料夾；而 **在伺服器上新增設計** 核取方塊會讓每個新設計都從伺服器資料夾開始，因此從第一次修改起就儲存在那裡。名稱在伺服器上已被佔用的設計會留在瀏覽器裡。
 
 頂端的搜尋框會搜尋整個伺服器資料夾，而不只是你目前所在的資料夾。每個結果都會說明它在哪個資料夾裡，
 而那個資料夾本身就是一個按鈕：點擊就能過去，搜尋會被清空。資料夾也能按名稱找到。搜尋期間，
@@ -360,15 +292,22 @@ LAYERLING_SHARED_PROJECTS_DIR=/srv/layerling-projects npm run start
 不會重新打包，所以副本與原件的幾何完全一致。在瀏覽器裡，副本會成為獨立的設計，擁有相同的形狀、相同的歷史記錄和
 自己的預覽圖片，並且在伺服器上不屬於任何人。
 
+同一個選單裡的 **開啟副本** 會做同樣的事並立即開啟副本，方便嘗試新想法：無論你在副本中做什麼，原設計都保持原樣。
+
 伺服器上的設計會自動存回伺服器，時間點是最後一次修改後五秒，以及你離開編輯器時。縮圖會放在檔案旁邊的
-`.thumbnails` 中。只存在於瀏覽器裡的設計會留在那裡，不受影響。
+`.thumbnails` 中，設計的說明也放在那裡。只存在於瀏覽器裡的設計會留在那裡，不受影響。
 
 儲存到伺服器的自訂形狀會放進儲存區頂端的 `Custom shapes` 資料夾，每個形狀一個 `.lyl` 及對應圖片。layerling 會在第一個
 這樣的形狀出現時建立它；它是個普通資料夾，所以會顯示在起始頁上，裡面的形狀也能像任何設計一樣開啟和儲存。
 無論走 Node 方式還是 `store.php`，都不需要額外設定。
 
+在工作區設定中透過「儲存為新設計的預設值」儲存的設定也會保存在儲存區中，檔案為 `.settings/default.json`
+（起始頁不會列出的隱藏資料夾）。如果瀏覽器因為資料被清除而遺失自己的設定，或是換了另一個瀏覽器，載入起始頁時會自動讀取這份設定，讓新設計再次以這些設定開始。整個儲存區共用一份預設值；以任何瀏覽器中最後一次儲存的為準。刪除該檔案即可恢復為各瀏覽器各自的預設值。
+
 從伺服器開啟設計會得到一份私有的本機工作副本。存回時會先檢查伺服器上的修訂版本；如果期間有人改過該檔案，
 layerling 會拒絕覆寫，並讓你重新載入或另存新檔。這是共用檔案儲存，不是同時協作編輯。
+
+在具身分驗證的反向代理後面（例如 Authelia、oauth2-proxy、Cloudflare Access 或 HTTP Basic Auth），將 `LAYERLING_USER_HEADER` 設為代理所設定的標頭（例如 `LAYERLING_USER_HEADER=X-Forwarded-Email`，或在 Apache 中 `SetEnv LAYERLING_USER_HEADER Remote-User`），即可將每位使用者的設計隔離到 `.users/<user>/`。這只有在 layerling 僅能透過該代理存取、沒有人能直接對伺服器傳送任意標頭時才安全。
 
 #### 不用 Node：`store` 資料夾
 
@@ -376,8 +315,12 @@ layerling 會拒絕覆寫，並讓你重新載入或另存新檔。這是共用�
 在 `index.html` 旁建立一個名為 `store` 且 Web 伺服器可寫入的資料夾，layerling 就會提供與上面相同的共用儲存，
 包括資料夾等全部功能。沒有這個資料夾時該功能不會出現，編輯器裡的簡短指南會說明如何開啟。Web 伺服器需要 PHP。
 
+PHP 預設會限制上傳大小（`upload_max_filesize` 與 `post_max_size`，僅幾 MB），而大型設計或包含多個設計的備份可能會更大。此時 `store.php` 會說明觸及了哪一項限制以及目前的數值；請在 `php.ini` 中調高兩者，或在 Docker 映像中於 `/usr/local/etc/php/conf.d/` 放入例如 `uploads.ini` 的設定檔（`upload_max_filesize = 512M`，`post_max_size = 512M`）。
+
 該資料夾**沒有登入保護**：任何能存取該頁面的人都能讀取、寫入和刪除其中的內容。在家庭網路或工作坊裡這正是想要的；
 在可公開存取的網站上，請保護它或乾脆不要使用。
+
+資料夾中的任何內容都不應透過網址直接開啟：layerling 只透過 `store.php` 讀取與寫入它。在 Apache 上，`store.php` 會在資料夾中寫入一份 `.htaccess` 以拒絕所有直接請求。Apache 只在 `AllowOverride` 允許的地方讀取它（Debian 對 `/var/www` 的預設值是 `None`，會忽略它），而 nginx 與其他伺服器從不讀取它，因此請在那裡自行拒絕存取 `store/`（在 Apache 中：`<Directory /var/www/html/store> Require all denied </Directory>`，在 nginx 中：`location /store/ { deny all; }`）。`store.php` 也會檢查它儲存的每一份匯出檔，因此無論如何都會拒絕可能在瀏覽器中執行的檔案。
 
 該資料夾也可以放在 Web 根目錄之外，那裡沒有任何位址能存取到它，無論有沒有 `.htaccess`：把
 `LAYERLING_SHARED_PROJECTS_DIR`（Node 伺服器讀取的同一個設定）設為它的路徑——Apache 中用
@@ -387,6 +330,17 @@ layerling 會拒絕覆寫，並讓你重新載入或另存新檔。這是共用�
 
 部署時有一件事要記住：如果用會刪除多餘內容的選項來鏡像匯出檔案——`rsync --delete`、`robocopy /MIR`、WinSCP `-delete`——
 請明確排除 `store`，否則每次更新都會清空專案。
+
+### 學校與課堂
+
+針對課堂、工作坊與自造者空間（makerspace），結合上述選項即可組成一套完整的自架教學環境（另見使用者指南中的[在學校與課堂中使用 layerling](https://layerling.com/zh-tw/offline-and-install.html#using-layerling-in-schools-and-classes)）：
+
+- **精簡介面與 Tinkercad 風格檢視：** 設定 `LAYERLING_SIMPLE_MODE=always`（或開啟 `?mode=simple`）即可使用按鈕更大且無外部連結的精簡工具列，也可使用 `LAYERLING_EDITOR_PROFILE`（[編輯器設定檔](#編輯器設定檔)）依班級挑選功能區工具與預設值。在設定中，**經典外觀** 提供與 Tinkercad 一致的網格、邊線與頂部打光，而 **先選取再移動** 則能防止誤拖曳。
+- **集中儲存取代本機瀏覽器資料：** 掛載 `LAYERLING_SHARED_PROJECTS_DIR` 並設定 `LAYERLING_NEW_DESIGNS_ON_SERVER=always`（[`docs/docker`](docs/docker/README.md)），讓每個設計都以 `.lyl` 檔案儲存在學校或雲端伺服器上，而非留在電腦教室個別瀏覽器裡。
+- **起始課程與半成品設計：** 將附有釘選在工作平面或實體上的 **備註** 以及學習單 **附件**（`.md`、`.txt`、圖片或 PDF）的半成品 `.lyl` 檔案放進共用資料夾，讓學生選擇 **開啟副本**，或直接把 `.lyl` 檔案發給學生。
+- **每位學生獨立資料夾與教師存取：** 在受信任的教室區域網路中，依班級或學生建立子資料夾後，教師就能從起始頁開啟任何設計。若需個別學生登入，可在 layerling 前方架設具身分驗證的反向代理（HTTP Basic Auth 或學校 SSO，例如 Authelia、oauth2-proxy 或 Cloudflare Access）並設定 `LAYERLING_USER_HEADER`：每位學生只會看到自己的 `.users/<user>/` 資料夾，而教師則可在伺服器上檢視、預先放入起始檔案或開啟任何 `.users/<user>/*.lyl` 檔案。layerling 本身不包含內建班級代碼、內部學生帳號及 LMS 教學完成清單。
+- **教師存取：** 在 `LAYERLING_TEACHERS` 中填入教師的登入名稱，以逗號分隔（例如 `LAYERLING_TEACHERS=teacher@school.org`）。之後他們的伺服器分頁會顯示一個 **學生** 資料夾，裡面是所有學生的資料夾，唯讀：開啟學生的設計會在教師自己的資料夾中建立副本，學生的檔案保持不變。
+- **圍繞 layerling 的課堂工具：** 在 `<iframe>` 中嵌入你的副本的頁面，只要將其來源位址列入 `LAYERLING_EMBED_HOST_ORIGINS`（例如 `LAYERLING_EMBED_HOST_ORIGINS=https://class.example.org`，多個位址以逗號分隔），就能開啟已登入使用者的設計並在儲存時收到通知。留空時關閉；參見 [`docs/EMBEDDING.md`](docs/EMBEDDING.md)。
 
 ## 開發 layerling
 
@@ -458,6 +412,8 @@ layerling 內建一個本機 MCP 伺服器，供支援 MCP 工具的 AI 用戶�
 編輯器分頁：列出開啟的編輯器、讀取場景、建立、更新和選取物件、群組、切割和分離零件、列出 CAD 邊 ID、
 套用倒角或圓角、抽殼實體、檢查錯誤並擷取視埠畫面。
 
+**最簡單的方法：讓你的 AI 來做。**把這個專案的網址 `https://github.com/henmedia/layerling` 交給你的 AI 助理，然後寫：「我想透過 layerling 的 MCP 伺服器和你一起建立 3D 模型。請在我的電腦上把一切設定好。」它會下載並安裝 layerling，自己連上 MCP 伺服器，準備好後告訴你。這需要一個能在你電腦上工作的 AI，例如 Claude 應用程式的 Code 分頁、Claude Code、Codex、Antigravity 或 Grok Build；瀏覽器裡的聊天無法安裝任何東西。如果不成功，請依照下面的步驟操作。
+
 它針對本機開發伺服器運作。在正式版建置和靜態託管中，MCP 路由是停用的，除非伺服器用存取權杖開啟它
 （[見下文](#讓-ai-用戶端存取-nas-或伺服器上的副本)）；在 layerling.com 上它一律關閉。
 
@@ -467,8 +423,8 @@ layerling 內建一個本機 MCP 伺服器，供支援 MCP 工具的 AI 用戶�
    `node scripts/layerling-mcp-server.mjs` 啟動 MCP 伺服器。
 
 主要工具名稱包括 `layerling_list_editors`、`layerling_read_scene`、`layerling_list_objects`、
-`layerling_create_shape`、`layerling_update_object`、`layerling_list_edges`、`layerling_apply_edge_treatment`、
-`layerling_hollow_object`、`layerling_make_lid`、`layerling_offset_object`、`layerling_cut_out`、`layerling_punch`、`layerling_array_objects`、`layerling_set_section_view` 和 `layerling_capture_image`。
+`layerling_shape_settings`、`layerling_create_shape`、`layerling_update_object`、`layerling_list_edges`、`layerling_apply_edge_treatment`、
+`layerling_hollow_object`、`layerling_make_lid`、`layerling_make_mold`、`layerling_offset_object`、`layerling_cut_out`、`layerling_punch`、`layerling_array_objects`、`layerling_set_section_view` 和 `layerling_capture_image`。
 
 ### Claude Code
 
@@ -514,32 +470,44 @@ cp -R docs/skills/layerling-mcp-skill ~/.codex/skills/
 Use $layerling-mcp-skill to list my open layerling editors and inspect the current scene.
 ```
 
-### Gemini 與 Antigravity
+### Antigravity
 
-對於 Antigravity，儲存庫在 `.agents/skills/layerling-mcp-skill` 附帶了一份技能副本，Antigravity 會自動發現它。
-對於 Gemini CLI，把 `docs/skills/layerling-mcp-skill` 中的技能複製到你的全域技能資料夾。
+Google Antigravity（應用程式，以及命令列工具 `agy`）在 layerling 資料夾中工作時，會自動找到儲存庫裡 `.agents/skills/layerling-mcp-skill` 的技能副本。若想在任何資料夾中都能使用，請把技能複製到 Antigravity 的全域技能資料夾。自 2026 年 6 月 18 日起，Gemini CLI 已無法再用於個人 Google 帳號（免費、AI Pro 和 Ultra），由 Antigravity 取代。
 
 Windows PowerShell：
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\skills" | Out-Null
-Copy-Item -Recurse -Force "docs\skills\layerling-mcp-skill" "$env:USERPROFILE\.gemini\skills\layerling-mcp-skill"
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\skills" | Out-Null
+Copy-Item -Recurse -Force "docs\skills\layerling-mcp-skill" "$env:USERPROFILE\.gemini\config\skills\layerling-mcp-skill"
 ```
 
 macOS 或 Linux：
 
 ```bash
-mkdir -p ~/.gemini/skills
-cp -R docs/skills/layerling-mcp-skill ~/.gemini/skills/
+mkdir -p ~/.gemini/config/skills
+cp -R docs/skills/layerling-mcp-skill ~/.gemini/config/skills/
 ```
 
-然後把這台伺服器新增到 Gemini CLI 的 `settings.json` 或 Antigravity 的 `mcp_config.json`，以
-[`docs/mcp/gemini-config.example.json`](docs/mcp/gemini-config.example.json) 為範本，並把指令碼路徑替換成你電腦上的絕對路徑。
-重新啟動用戶端並提問：
+然後把這台伺服器新增到 Antigravity 的全域設定 `~/.gemini/config/mcp_config.json`（在應用程式中：Customizations › Installed › MCP Servers），以 [`docs/mcp/antigravity-config.example.json`](docs/mcp/antigravity-config.example.json) 為範本，並把指令碼路徑替換成你電腦上的絕對路徑。Antigravity 不會讀取專案資料夾裡的伺服器檔案。開始新的對話（如果工具沒有出現，請重新啟動 Antigravity）並提問：
 
 ```text
 Use the layerling MCP tools to list my open layerling editors and inspect the current scene.
 ```
+
+### Grok Build
+
+Grok Build 是 xAI 的命令列工具（`grok`），它也會讀取專案裡的 `.mcp.json`：在 layerling 資料夾中啟動它，伺服器就已接好。在其他位置，用 `grok mcp add layerling -- node /path/to/layerling/scripts/layerling-mcp-server.mjs` 加入，並換成你電腦上的完整路徑。網頁上、其應用程式裡或 X 上的 Grok 聊天做不到這一點，因為它無法在你的電腦上啟動任何程式。我們自己還沒有試過 Grok Build。
+
+### For AI assistants setting this up
+
+If a user gave you this repository and asked you to set up layerling so that they can build with you through MCP:
+
+1. Get layerling into a folder `layerling` in the user's home folder: clone `https://github.com/henmedia/layerling` and run `npm install` there. It needs Git and Node.js 22.18 or newer. On Windows, `scripts/windows-quickstart.ps1 -NoStart` installs both if they are missing, clones, installs and puts a "Start layerling" shortcut on the desktop; on a Mac, `LAYERLING_NO_START=1 sh scripts/mac-quickstart.sh` clones and installs, and names what is missing.
+2. Start layerling with `npm run dev` in that folder, as a process that keeps running in the background. It serves `http://127.0.0.1:3000/`, and you can only build while it runs.
+3. Register the MCP server in your own client: command `node`, argument the absolute path to `scripts/layerling-mcp-server.mjs`. Claude Code and Grok Build pick up the repo's `.mcp.json` when they work in the layerling folder; for Claude Desktop, Codex and Antigravity use the templates in `docs/mcp/` and the sections above. Antigravity reads MCP servers only from its global `~/.gemini/config/mcp_config.json`, so the path there must be absolute.
+4. Install the skill from `docs/skills/layerling-mcp-skill` where your client looks for skills. Claude Code (`.claude/skills`) and Antigravity (`.agents/skills`) find the copies in the repo by themselves.
+5. Restart your client if it loads MCP servers only at start, then call `layerling_list_editors`. When no editor is open, the first tool that needs one opens it in the browser.
+6. Tell the user that layerling is ready, that layerling has to be running whenever they want to build with you (the desktop shortcut or `npm run dev` starts it), and suggest a first part to build.
 
 ### 讓 AI 用戶端存取 NAS 或伺服器上的副本
 
@@ -591,6 +559,15 @@ layerling 是 Formsmith746 和 SketchForge 貢獻者所開發的 [SketchForge-3D
 ## 商標
 
 Tinkercad 是 Autodesk, Inc. 的商標。layerling 是一個獨立專案，與 Autodesk 沒有關聯，也未獲其認可或贊助。
+
+### layerling 這個名稱與官方網站
+
+程式碼是依 AGPL 授權的自由軟體：只要遵守授權條款，你就可以複製、修改和執行它。但授權條款並未賦予你將「layerling」
+這個名稱、它的標誌或外觀用於其他產品的權利（參見授權條款第 7e 條，該條允許此一保留）。如果你發布分支（fork）或副本，
+請為它取一個自己的名稱、使用自己的標誌，並清楚說明這是一個獨立版本，而不是官方版本。
+
+唯一的官方網站是 **https://layerling.com**。其他使用這個名稱或嵌入編輯器的網站並非由本專案營運，我們無法為它們的
+行為擔保。layerling 不需要帳號，也沒有任何社群媒體帳號：自稱「layerling official」的帳號不是我們。
 
 ## 授權條款
 

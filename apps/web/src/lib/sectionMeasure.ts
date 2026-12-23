@@ -1,5 +1,5 @@
 import type { SectionLoop, SectionPoint } from "@/lib/sectionSvg";
-import type { SectionPlaneAxis } from "@/lib/sectionView";
+import { sectionPointFromFrame, type SectionFrame, type SectionPlaneAxis } from "@/lib/sectionView";
 
 /**
  * Messen auf der Schnittebene: Wandstaerken, Spalte und Passungen direkt am
@@ -44,9 +44,11 @@ function distance(a: SectionPoint, b: SectionPoint) {
   return Math.hypot(a.u - b.u, a.v - b.v);
 }
 
-export type SectionCircle = { center: SectionPoint; radius: number };
+/** `partial` marks a circle found only along an arc of a longer outline, such as one wall of a ring with a slit (#2123). */
+export type SectionCircle = { center: SectionPoint; radius: number; partial?: boolean };
 
 const circleCache = new WeakMap<SectionLoop, SectionCircle | null>();
+const arcCache = new WeakMap<SectionLoop, SectionCircle[]>();
 
 /**
  * The circle a closed outline lies on, or null when it is not one (#375). A cut through a cylinder,
@@ -65,7 +67,22 @@ function fitCircle(loop: SectionLoop): SectionCircle | null {
   const { points } = loop;
   const count = points.length;
   if (!loop.closed || count < 12) return null;
-  // Kasa fit, on points moved to their mean so large offsets cost no precision.
+  const fit = kasaFit(points);
+  if (!fit) return null;
+  const { center, radius } = fit;
+  const tolerance = Math.max(0.004 * radius, 1e-4);
+  if (points.some((point) => Math.abs(distance(point, center) - radius) > tolerance)) return null;
+  // The corners must go all the way round: a D-shape with a long straight side is not a circle.
+  const angles = points.map((point) => Math.atan2(point.v - center.v, point.u - center.u)).sort((a, b) => a - b);
+  let widestGap = angles[0] + 2 * Math.PI - angles[count - 1];
+  for (let index = 1; index < count; index += 1) widestGap = Math.max(widestGap, angles[index] - angles[index - 1]);
+  if (widestGap > (100 * Math.PI) / 180) return null;
+  return { center, radius };
+}
+
+/** The circle that fits the points best (Kasa), on points moved to their mean so large offsets cost no precision. */
+function kasaFit(points: readonly SectionPoint[]): SectionCircle | null {
+  const count = points.length;
   let meanU = 0;
   let meanV = 0;
   points.forEach((point) => {
@@ -100,19 +117,167 @@ function fitCircle(loop: SectionLoop): SectionCircle | null {
   const centerV = (suu * rightV - suv * rightU) / det;
   const radius = Math.sqrt(centerU * centerU + centerV * centerV + (suu + svv) / count);
   if (!Number.isFinite(radius) || radius < 1e-6) return null;
-  const center = { u: meanU + centerU, v: meanV + centerV };
-  const tolerance = Math.max(0.004 * radius, 1e-4);
-  if (points.some((point) => Math.abs(distance(point, center) - radius) > tolerance)) return null;
-  // The corners must go all the way round: a D-shape with a long straight side is not a circle.
-  const angles = points.map((point) => Math.atan2(point.v - center.v, point.u - center.u)).sort((a, b) => a - b);
-  let widestGap = angles[0] + 2 * Math.PI - angles[count - 1];
-  for (let index = 1; index < count; index += 1) widestGap = Math.max(widestGap, angles[index] - angles[index - 1]);
-  if (widestGap > (100 * Math.PI) / 180) return null;
-  return { center, radius };
+  return { center: { u: meanU + centerU, v: meanV + centerV }, radius };
+}
+
+/**
+ * Every circle an outline has to offer (#2123): the circle of a round outline, or, when the outline is
+ * not one, the circles of its long arcs. A ring cut open by a slit is one outline of an outer arc, an
+ * inner arc and two straight ends, so no circle fits all of it, yet each wall is a true circle and
+ * measures like one. An arc needs at least eight corners and more than 100 degrees, so the rounded
+ * corner of a box is not taken for one.
+ */
+export function circlesOfLoop(loop: SectionLoop): SectionCircle[] {
+  const whole = circleOfLoop(loop);
+  if (whole) return [whole];
+  const cached = arcCache.get(loop);
+  if (cached) return cached;
+  const arcs = fitArcs(loop);
+  arcCache.set(loop, arcs);
+  return arcs;
+}
+
+function sameCircle(a: SectionCircle, b: SectionCircle) {
+  return distance(a.center, b.center) <= 0.01 * a.radius && Math.abs(a.radius - b.radius) <= 0.01 * a.radius;
+}
+
+/** How far the wall from `before` to `after` turns round `circle`, in radians. */
+function segmentTurn(before: SectionPoint, after: SectionPoint, circle: SectionCircle) {
+  let turn = Math.atan2(after.v - circle.center.v, after.u - circle.center.u) - Math.atan2(before.v - circle.center.v, before.u - circle.center.u);
+  while (turn > Math.PI) turn -= 2 * Math.PI;
+  while (turn < -Math.PI) turn += 2 * Math.PI;
+  return Math.abs(turn);
+}
+
+/**
+ * The long arcs of an outline as circles. A circle is fitted to a few corners in a row and grown corner
+ * by corner while the next one still lies on it, which does not mind a little noise in the corners the
+ * way a circle through three neighbours does. On a closed outline the growing goes on past the end of
+ * the list, so a wall is not cut where the list starts. Pieces of one wall, cut apart by notches, are
+ * joined again, each wall of the outline counted once; an arc counts when it turns more than 100 degrees.
+ */
+function fitArcs(loop: SectionLoop): SectionCircle[] {
+  const { points } = loop;
+  const count = points.length;
+  if (count < 8) return [];
+  const closed = loop.closed;
+  const seed = 6;
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  points.forEach((point) => {
+    minU = Math.min(minU, point.u);
+    maxU = Math.max(maxU, point.u);
+    minV = Math.min(minV, point.v);
+    maxV = Math.max(maxV, point.v);
+  });
+  // A circle far larger than the outline is a straight run of corners, not an arc.
+  const largest = 4 * Math.max(maxU - minU, maxV - minV, 1e-6);
+  // Tight, so that the shifted circles along a slightly oval outline are not taken for arcs.
+  const toleranceOf = (circle: SectionCircle) => Math.max(0.002 * circle.radius, 1e-4);
+  const at = (index: number) => points[index % count];
+  const onCircle = (circle: SectionCircle, index: number) => Math.abs(distance(at(index), circle.center) - circle.radius) <= toleranceOf(circle);
+  // The wall to the corner before lies on the circle too: a straight chord between two corners does not.
+  const wallOn = (circle: SectionCircle, index: number) => Math.abs(distance(lerp(at(index - 1), at(index), 0.5), circle.center) - circle.radius) <= 0.05 * circle.radius;
+  const end = closed ? count : count - seed + 1;
+  const pieces: Array<{ circle: SectionCircle; first: number; last: number }> = [];
+  let from = 0;
+  while (from < end) {
+    const reach = closed ? from + count : count;
+    if (from + seed > reach) break;
+    const indices = Array.from({ length: seed }, (_, step) => from + step);
+    let circle = kasaFit(indices.map(at));
+    if (!circle || circle.radius > largest || !indices.every((index) => onCircle(circle as SectionCircle, index)) || !indices.slice(1).every((index) => wallOn(circle as SectionCircle, index))) {
+      from += 1;
+      continue;
+    }
+    let next = from + seed;
+    while (next < reach && onCircle(circle, next) && wallOn(circle, next)) {
+      indices.push(next);
+      next += 1;
+      if (indices.length % 8 === 0) circle = kasaFit(indices.map(at)) ?? circle;
+    }
+    const refit = kasaFit(indices.map(at));
+    if (refit && indices.every((index) => onCircle(refit, index))) circle = refit;
+    // Each third of the arc must give the same circle: along an oval the circle drifts, along a true arc it does not.
+    const size = Math.max(3, Math.floor(indices.length / 3));
+    const middle = Math.floor((indices.length - size) / 2);
+    const steady = [indices.slice(0, size), indices.slice(middle, middle + size), indices.slice(indices.length - size)].every((part) => {
+      const local = kasaFit(part.map(at));
+      return local !== null && distance(local.center, circle.center) <= 0.005 * circle.radius && Math.abs(local.radius - circle.radius) <= 0.005 * circle.radius;
+    });
+    if (steady) {
+      pieces.push({ circle, first: from, last: next - 1 });
+      from = next - 1;
+    } else {
+      // A seed that started a few corners early on a curve leading into a true arc ran over the whole arc and failed
+      // at its start: start again a little later, not behind the arc.
+      from += Math.max(1, Math.floor(size / 2));
+    }
+  }
+  // The same wall in several pieces counts once; each stretch of wall between two corners only once.
+  const walls: Array<{ circle: SectionCircle; longest: number; stretches: Set<number> }> = [];
+  pieces.forEach(({ circle, first, last }) => {
+    let wall = walls.find((other) => sameCircle(other.circle, circle));
+    if (!wall) {
+      wall = { circle, longest: last - first, stretches: new Set<number>() };
+      walls.push(wall);
+    }
+    // The fit over the longest piece is the best one: a short piece at the start of the list is only its tail.
+    if (last - first > wall.longest) {
+      wall.circle = circle;
+      wall.longest = last - first;
+    }
+    for (let index = first; index < last; index += 1) wall.stretches.add(index % count);
+  });
+  return walls
+    .filter((wall) => {
+      let span = 0;
+      wall.stretches.forEach((index) => {
+        span += segmentTurn(at(index), at(index + 1), wall.circle);
+      });
+      return span > (100 * Math.PI) / 180;
+    })
+    .map((wall) => ({ ...wall.circle, partial: true }));
 }
 
 function circleTolerance(circle: SectionCircle) {
-  return Math.max(0.004 * circle.radius, 1e-3);
+  return Math.min(Math.max(0.004 * circle.radius, 1e-3), circle.radius * 0.25);
+}
+
+/**
+ * How much farther than the other snaps the point across a circle catches the pointer (#2123): it
+ * is shown as soon as the first point lies on the circle, so the pointer only has to come near it.
+ */
+export const SECTION_OPPOSITE_REACH = 2.5;
+
+/** Whether a point lies on the wall of one of the outlines, within `tolerance`. */
+function lies(point: SectionPoint, loops: readonly SectionLoop[], tolerance: number) {
+  return loops.some((loop) =>
+    loop.points.length === 1
+      ? distance(loop.points[0], point) <= tolerance
+      : segmentsOf(loop).some(([a, b]) => distance(lerp(a, b, Math.min(1, Math.max(0, along(point, a, b)))), point) <= tolerance),
+  );
+}
+
+/**
+ * The points across the centre from `from`, one for each round outline `from` lies on (#2123).
+ * Shown while the second point is still open, so it is clear where to click for the diameter.
+ */
+export function sectionPointsAcross(from: SectionPoint, loops: readonly SectionLoop[]): SectionPoint[] {
+  const across: SectionPoint[] = [];
+  loops.forEach((loop) => {
+    circlesOfLoop(loop).forEach((circle) => {
+      const fromAway = distance(from, circle.center);
+      if (fromAway < circleTolerance(circle) || Math.abs(fromAway - circle.radius) > circleTolerance(circle)) return;
+      const point = { u: 2 * circle.center.u - from.u, v: 2 * circle.center.v - from.v };
+      // Across an arc there may be no wall at all (the slit of a ring): then there is nothing to show.
+      if (circle.partial && !lies(point, loops, 3 * circleTolerance(circle))) return;
+      across.push(point);
+    });
+  });
+  return across;
 }
 
 /**
@@ -136,7 +301,7 @@ export function snapSectionPoint(target: SectionPoint, loops: readonly SectionLo
   let nearest: SectionPoint | null = null;
   let nearestDistance = radius;
   let nearestCircle: SectionCircle | null = null;
-  const circles = loops.map(circleOfLoop).filter((circle): circle is SectionCircle => circle !== null);
+  const circles = loops.flatMap(circlesOfLoop);
   if (from) {
     for (const circle of circles) {
       const fromAway = distance(from, circle.center);
@@ -144,11 +309,15 @@ export function snapSectionPoint(target: SectionPoint, loops: readonly SectionLo
         const targetAway = distance(target, circle.center);
         if (targetAway > 1e-9 && Math.abs(targetAway - circle.radius) <= radius) {
           const scale = circle.radius / targetAway;
-          return { point: { u: circle.center.u + (target.u - circle.center.u) * scale, v: circle.center.v + (target.v - circle.center.v) * scale }, kind: "outline" };
+          const onCircle = { u: circle.center.u + (target.u - circle.center.u) * scale, v: circle.center.v + (target.v - circle.center.v) * scale };
+          // Not into the slit of a ring: there is no wall there to measure to.
+          if (circle.partial && !lies(onCircle, loops, 3 * circleTolerance(circle))) continue;
+          return { point: onCircle, kind: "outline" };
         }
       } else if (Math.abs(fromAway - circle.radius) <= circleTolerance(circle)) {
         const across = { u: 2 * circle.center.u - from.u, v: 2 * circle.center.v - from.v };
-        if (distance(across, target) <= radius) return { point: across, kind: "opposite" };
+        if (circle.partial && !lies(across, loops, 3 * circleTolerance(circle))) continue;
+        if (distance(across, target) <= radius * SECTION_OPPOSITE_REACH) return { point: across, kind: "opposite" };
       }
     }
   }
@@ -165,7 +334,7 @@ export function snapSectionPoint(target: SectionPoint, loops: readonly SectionLo
   });
   if (center) return { point: center, kind: "center" };
   loops.forEach((loop) => {
-    const loopCircle = circleOfLoop(loop);
+    const loopCircles = circlesOfLoop(loop);
     if (loop.points.length === 1) {
       const only = loop.points[0];
       if (distance(only, target) <= cornerDistance) {
@@ -182,7 +351,7 @@ export function snapSectionPoint(target: SectionPoint, loops: readonly SectionLo
       if (away < nearestDistance) {
         nearestDistance = away;
         nearest = closest;
-        nearestCircle = loopCircle;
+        nearestCircle = loopCircles.find((circle) => Math.abs(distance(a, circle.center) - circle.radius) <= circleTolerance(circle) && Math.abs(distance(b, circle.center) - circle.radius) <= circleTolerance(circle) && Math.abs(distance(lerp(a, b, 0.5), circle.center) - circle.radius) <= 0.05 * circle.radius) ?? null;
       }
       [a, b].forEach((end) => {
         const endAway = distance(end, target);
@@ -192,10 +361,13 @@ export function snapSectionPoint(target: SectionPoint, loops: readonly SectionLo
         }
       });
       if (from) {
-        // Only a foot that lands on the segment itself: then the line from
+        // Only a foot that lands on a non-degenerate segment itself: then the line from
         // `from` meets this wall square. On a curved wall that is the one
         // segment across from it; segments beside `from` on its own wall never
         // qualify, and its own segment gives back `from`, which measures nothing.
+        const du = b.u - a.u;
+        const dv = b.v - a.v;
+        if (du * du + dv * dv < 1e-18) return;
         const footShare = along(from, a, b);
         if (footShare < 0 || footShare > 1) return;
         const foot = lerp(a, b, footShare);
@@ -231,9 +403,16 @@ export function snapSectionPoint(target: SectionPoint, loops: readonly SectionLo
  * editor's axes as the position fields name them: X (width), Y (depth, z in
  * the scene) and Z (height, y in the scene).
  */
-export function sectionMeasurement(a: SectionPoint, b: SectionPoint, axis: SectionPlaneAxis, offset: number, loops: readonly SectionLoop[] = []) {
-  const [ax, ay, az] = sectionPointToWorld(a, axis, offset);
-  const [bx, by, bz] = sectionPointToWorld(b, axis, offset);
+export function sectionMeasurement(
+  a: SectionPoint,
+  b: SectionPoint,
+  axis: SectionPlaneAxis,
+  offset: number,
+  loops: readonly SectionLoop[] = [],
+  frame: SectionFrame | null = null,
+) {
+  const [ax, ay, az] = sectionPointFromFrame(sectionPointToWorld(a, axis, offset), frame);
+  const [bx, by, bz] = sectionPointFromFrame(sectionPointToWorld(b, axis, offset), frame);
   const deltaX = bx - ax;
   const deltaDepth = bz - az;
   const deltaHeight = by - ay;
@@ -251,9 +430,7 @@ export function sectionMeasurement(a: SectionPoint, b: SectionPoint, axis: Secti
  * "radius" when one is the centre and the other lies on it. The panel then says Ø or R.
  */
 export function circleMeasureKind(a: SectionPoint, b: SectionPoint, loops: readonly SectionLoop[]): "diameter" | "radius" | null {
-  for (const loop of loops) {
-    const circle = circleOfLoop(loop);
-    if (!circle) continue;
+  for (const circle of loops.flatMap(circlesOfLoop)) {
     const tolerance = circleTolerance(circle);
     const aAway = distance(a, circle.center);
     const bAway = distance(b, circle.center);

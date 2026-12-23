@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type SetStateAction } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { GuideHelpLink } from "@/components/GuideHelpLink";
+import { modalHoldsKeys } from "@/lib/editorKeyTargets";
+import { escapeWasHandled, markEscapeHandled } from "@/lib/escapeHandled";
 import { t } from "@/lib/i18n";
 import { measurementOptionLabel } from "@/lib/measurementUnits";
-import { customSnapGridLabel, snapGridOptions } from "@/lib/workplaneSettings";
+import { customSnapGridLabel, snapGridOptions, snapGridOptionsForUnits } from "@/lib/workplaneSettings";
 import type { CustomSnapGrid, GridSize } from "@/types/layerling";
 
 type SnapGridMenuProps = {
@@ -20,17 +22,24 @@ type SnapGridMenuProps = {
 
 /**
  * The steps of the snap menu and the switch for snapping to other shapes: the same in the menu under the snap
- * field and in the one a middle click opens at the pointer.
+ * field and in the one a middle click opens at the pointer. A line parts the user's own steps from the fixed ones
+ * (Discussion #2122). Only the steps scroll in a long menu; the switch below them stays in sight.
  */
 export function SnapGridMenuItems({ units, customGrids, snap, objectSnap, onObjectSnapChange, onPick }: SnapGridMenuProps & { onPick: (size: GridSize) => void }) {
   const label = (size: GridSize) => customSnapGridLabel(size, customGrids) ?? measurementOptionLabel(size);
+  const fixedCount = snapGridOptionsForUnits(units).length;
   return (
     <>
-      {snapGridOptions(units, customGrids).map((size) => (
-        <button key={size} type="button" className={size === snap ? "selected" : ""} onClick={() => onPick(size)}>
-          {label(size)}
-        </button>
-      ))}
+      <div className="snap-menu-steps">
+        {snapGridOptions(units, customGrids).map((size, index) => (
+          <Fragment key={size}>
+            {index === fixedCount ? <div className="snap-menu-separator" role="separator" /> : null}
+            <button type="button" className={size === snap ? "selected" : ""} onClick={() => onPick(size)}>
+              {label(size)}
+            </button>
+          </Fragment>
+        ))}
+      </div>
       {onObjectSnapChange ? (
         <label className="snap-object-toggle" title={t("inspector.objectSnapHint")}>
           <input type="checkbox" checked={Boolean(objectSnap)} onChange={(event) => onObjectSnapChange(event.target.checked)} />
@@ -45,12 +54,16 @@ export function SnapGridMenuItems({ units, customGrids, snap, objectSnap, onObje
  * The snap menu at the pointer, opened by a short click with the middle mouse button on the view (Discussion #1439),
  * as AutoCAD opens its object snap menu there. It opens when the button is let go and stays open until a step is
  * picked, a press lands outside it, Escape is pressed, the wheel turns outside it or the window changes. It stays
- * inside the window, and the step in use has the focus, so the arrow keys and Enter can pick another.
+ * inside the window, and the step in use has the focus, so the arrow keys and Enter can pick another. Its title row
+ * has the same millimetre/inch switch as the snap field (Discussion #1933): switching keeps the menu open with the
+ * steps of the other unit.
  */
-export function SnapGridPointerMenu({ x, y, onSnapChange, onClose, ...menu }: SnapGridMenuProps & {
+export function SnapGridPointerMenu({ x, y, onSnapChange, onClose, onUnitsChange, ...menu }: SnapGridMenuProps & {
   x: number;
   y: number;
   onSnapChange: Dispatch<SetStateAction<GridSize>>;
+  /** Switches between millimetres and inches, as the switch beside the snap field does (#422). */
+  onUnitsChange?: (units: string) => void;
   onClose: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -66,7 +79,7 @@ export function SnapGridPointerMenu({ x, y, onSnapChange, onClose, ...menu }: Sn
       top: Math.max(margin, Math.min(y, window.innerHeight - height - margin)),
     });
     (element.querySelector<HTMLButtonElement>("button.selected") ?? element.querySelector<HTMLButtonElement>("button"))?.focus({ preventScroll: true });
-  }, [x, y]);
+  }, [x, y, menu.units]);
 
   useEffect(() => {
     const outside = (event: Event) => !menuRef.current?.contains(event.target as Node);
@@ -78,8 +91,10 @@ export function SnapGridPointerMenu({ x, y, onSnapChange, onClose, ...menu }: Sn
       if (outside(event)) onClose();
     };
     const closeOnKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.isComposing || escapeWasHandled(event) || modalHoldsKeys()) return;
       event.preventDefault();
+      // The editor, which listens later, would otherwise drop the tool or the selection with the same key (round 24).
+      markEscapeHandled(event);
       onClose();
     };
     window.addEventListener("pointerdown", closeOutside, true);
@@ -97,9 +112,13 @@ export function SnapGridPointerMenu({ x, y, onSnapChange, onClose, ...menu }: Sn
   }, [onClose]);
 
   const moveFocus = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
     const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    if (buttons.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.nativeEvent.stopPropagation();
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     const next = event.key === "ArrowDown" ? (index + 1) % buttons.length : (index - 1 + buttons.length) % buttons.length;
     buttons[next]?.focus();
@@ -116,6 +135,12 @@ export function SnapGridPointerMenu({ x, y, onSnapChange, onClose, ...menu }: Sn
     >
       <div className="snap-menu-title">
         <span>{t("inspector.snapGrid")}</span>
+        {onUnitsChange ? (
+          <span className="snap-units" role="group" aria-label={t("inspector.unitsSwitch")} title={t("inspector.unitsSwitch")}>
+            <button type="button" data-help={t("inspector.unitsSwitch")} aria-pressed={menu.units === "Metric (Default)"} onClick={() => onUnitsChange("Metric (Default)")}>mm</button>
+            <button type="button" data-help={t("inspector.unitsSwitch")} aria-pressed={menu.units === "Imperial"} onClick={() => onUnitsChange("Imperial")}>in</button>
+          </span>
+        ) : null}
         <GuideHelpLink section="gridAndSnapping" iconSize={14} />
       </div>
       <SnapGridMenuItems

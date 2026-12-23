@@ -44,10 +44,21 @@ export function isReferenceImageOpacity(value: unknown) {
 /** The size in bytes of the picture a data URL holds. */
 export function dataUrlByteLength(dataUrl: string) {
   const comma = dataUrl.indexOf(",");
-  const body = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  if (!dataUrl.slice(0, comma).includes(";base64")) return decodeURIComponent(body).length;
-  const padding = body.endsWith("==") ? 2 : body.endsWith("=") ? 1 : 0;
-  return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
+  if (comma < 0) return 0;
+  const header = dataUrl.slice(0, comma);
+  const body = dataUrl.slice(comma + 1);
+  if (!/;base64$/i.test(header)) {
+    let text = body;
+    try {
+      text = decodeURIComponent(body);
+    } catch {
+      // Inline non-base64 data URLs (e.g. SVG with width="100%") may contain unescaped '%'.
+    }
+    return new TextEncoder().encode(text).byteLength;
+  }
+  const trimmed = body.replace(/\s/g, "");
+  const padding = trimmed.endsWith("==") ? 2 : trimmed.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
 }
 
 /**
@@ -55,7 +66,9 @@ export function dataUrlByteLength(dataUrl: string) {
  * with the picture's proportions, half see-through. It is put on the workplane by the caller.
  */
 export function referenceImageShape(image: PreparedImage, name: string, id: string, width?: number): WorkplaneShape {
-  const aspect = image.pixelWidth / Math.max(1, image.pixelHeight);
+  const pixelWidth = Number.isFinite(image.pixelWidth) ? Math.max(1, image.pixelWidth) : 1;
+  const pixelHeight = Number.isFinite(image.pixelHeight) ? Math.max(1, image.pixelHeight) : 1;
+  const aspect = pixelWidth / pixelHeight;
   const wide = width ?? (aspect >= 1 ? NEW_IMAGE_SIZE : NEW_IMAGE_SIZE * aspect);
   const side = (value: number) => Math.round(Math.min(MAX_IMAGE_SIDE, Math.max(MIN_IMAGE_SIDE, value)) * 1000) / 1000;
   const imageWidth = side(wide);

@@ -163,13 +163,34 @@ export function boxSnapSpots(corners: readonly ReferencePosition[]): ReferencePo
   return spots;
 }
 
+/** Whether two positions count as the same point. */
+export function sameReferencePoint(a: ReferencePosition, b: ReferencePosition) {
+  return Math.abs(a.x - b.x) <= REFERENCE_POINT_TOLERANCE
+    && Math.abs(a.y - b.y) <= REFERENCE_POINT_TOLERANCE
+    && Math.abs(a.z - b.z) <= REFERENCE_POINT_TOLERANCE;
+}
+
+/**
+ * The reference point a rotation pivot goes to, dragged or clicked: the nearest within `reach` pixels. None while
+ * the notes are hidden, and none with Shift held (`faceCentre`), which takes the centre of a face instead.
+ */
+export function pivotReference<T extends ReferencePosition>(
+  points: readonly T[],
+  { visible, faceCentre }: { visible: boolean; faceCentre: boolean },
+  project: (point: ReferencePosition) => { x: number; y: number } | null,
+  pointer: { x: number; y: number },
+  reach: number,
+): T | null {
+  return visible && !faceCentre ? nearestReferenceOnScreen(points, project, pointer, reach) : null;
+}
+
 /**
  * The reference point nearest to a pointer on the screen, within `reach` pixels; null if none is that close.
  * The tape measure snaps to it like to a measuring point (#334). `project` gives a point's place on the screen.
  */
 export function nearestReferenceOnScreen<T extends ReferencePosition>(
   points: readonly T[],
-  project: (point: ReferencePosition) => { x: number; y: number },
+  project: (point: ReferencePosition) => { x: number; y: number } | null,
   pointer: { x: number; y: number },
   reach: number,
 ): T | null {
@@ -177,6 +198,7 @@ export function nearestReferenceOnScreen<T extends ReferencePosition>(
   let bestDistance = reach;
   points.forEach((point) => {
     const screen = project(point);
+    if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y)) return;
     const distance = Math.hypot(screen.x - pointer.x, screen.y - pointer.y);
     if (distance <= bestDistance) {
       best = point;

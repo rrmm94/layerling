@@ -1,14 +1,17 @@
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { backupDesignAlreadyThere, backupEntryNames, backupFileName, backupNamePrefix, backupThumbnailPath, createBackupWriter, packBackup, unpackBackup, unpackBackupFolders } from "@/lib/projectBackup";
+import { backupDesignAlreadyThere, backupDifference, backupRefillsDesign, backupEntryNames, backupFileName, backupNamePrefix, backupThumbnailPath, createBackupWriter, listBackupDesigns, packBackup, readBackupDesign, SETTINGS_BACKUP_FILE, unpackBackup, unpackBackupFolders, unpackBackupSettingsText, zipHoldsDesigns } from "@/lib/projectBackup";
+import { buildSettingsFile, parseSettingsFile, readBrowserSettings, settingsFileText } from "@/lib/settingsFile";
+import { DEFAULT_WORKPLANE_WORKSPACE } from "@/lib/workplaneSettings";
 
 describe("backing up all designs", () => {
-  it("names the backup after the day", () => {
-    expect(backupFileName(new Date(2026, 8, 28, 23, 59))).toBe("layerling-backup-2026-09-28.zip");
+  it("names the backup after the day and the time, so two backups of one day do not replace each other (Discussion #1621)", () => {
+    expect(backupFileName(new Date(2026, 8, 28, 23, 59))).toBe("layerling-backup-2026-09-28-2359.zip");
+    expect(backupFileName(new Date(2026, 10, 11, 7, 5))).toBe("layerling-backup-2026-11-11-0705.zip");
   });
 
   it("names the backup of a folder or of one chosen design after it, safe for every system (Discussion #1317)", () => {
-    expect(backupFileName(new Date(2026, 10, 5), backupNamePrefix("Lantern"))).toBe("layerling-Lantern-2026-11-05.zip");
+    expect(backupFileName(new Date(2026, 10, 5), backupNamePrefix("Lantern"))).toBe("layerling-Lantern-2026-11-05-0000.zip");
     expect(backupNamePrefix("My lantern: v2/final?")).toBe("layerling-My-lantern-v2-final");
     expect(backupNamePrefix("  ..hidden  ")).toBe("layerling-hidden");
     expect(backupNamePrefix(" /?* ")).toBe("layerling-backup");
@@ -57,6 +60,20 @@ describe("restoring a backup twice (#407)", () => {
   });
 });
 
+describe("restoring into cards a crash left empty (forum, RalphD05)", () => {
+  it("fills a card whose content is gone, empty or unreadable from the backup", () => {
+    expect(backupRefillsDesign(null, 13)).toBe(true);
+    expect(backupRefillsDesign({ shapes: [] }, 13)).toBe(true);
+    expect(backupRefillsDesign("unreadable", 13)).toBe(true);
+  });
+
+  it("keeps a card that still has its shapes, and takes nothing from an empty design in the backup", () => {
+    expect(backupRefillsDesign({ shapes: [{}] }, 13)).toBe(false);
+    expect(backupRefillsDesign({ shapes: [] }, 0)).toBe(false);
+    expect(backupRefillsDesign(null, 0)).toBe(false);
+  });
+});
+
 describe("the card pictures in a backup", () => {
   it("lie next to their design under the same name", () => {
     expect(backupThumbnailPath("Halter.lyl")).toBe("Halter.png");
@@ -96,5 +113,69 @@ describe("a backup written entry by entry (#887)", () => {
     );
     expect(unpackBackup(bytes).find((design) => design.name === "Zwei.lyl")!.bytes.every((value) => value === 7)).toBe(true);
     expect(unpackBackupFolders(bytes)).toEqual([["Leer"]]);
+  });
+});
+
+describe("the settings in a backup of all designs (Discussion #1678)", () => {
+  it("come back as the settings file they went in as, and are not taken for a design", () => {
+    const file = buildSettingsFile({ ...DEFAULT_WORKPLANE_WORKSPACE, units: "in" }, "0.5 mm", readBrowserSettings(null), new Date(2026, 10, 12));
+    const bytes = packBackup([
+      { name: "Halter.lyl", bytes: strToU8("lyl") },
+      { name: SETTINGS_BACKUP_FILE, bytes: strToU8(settingsFileText(file)) },
+    ]);
+    const parsed = parseSettingsFile(unpackBackupSettingsText(bytes)!);
+    expect(parsed?.workspace.units).toBe("in");
+    expect(parsed?.snap).toBe("0.5 mm");
+    expect(unpackBackup(bytes).map((design) => design.name)).toEqual(["Halter.lyl"]);
+    expect(zipHoldsDesigns(bytes)).toBe(true);
+  });
+
+  it("are missing from an older backup, and from a file that is no ZIP", () => {
+    expect(unpackBackupSettingsText(packBackup([{ name: "Halter.lyl", bytes: strToU8("lyl") }]))).toBeNull();
+    expect(unpackBackupSettingsText(strToU8("not a zip"))).toBeNull();
+  });
+
+  it("only count at the top of the ZIP, not a file of that name in a folder", () => {
+    const bytes = packBackup([{ name: `Folders/Mine/${SETTINGS_BACKUP_FILE}`, bytes: strToU8("{}") }]);
+    expect(unpackBackupSettingsText(bytes)).toBeNull();
+  });
+});
+
+describe("a backup read one design at a time", () => {
+  const picture = new Uint8Array([137, 80, 78, 71]);
+  const zip = packBackup([
+    { name: "Folders/Werkstatt/Halter.lyl", bytes: strToU8("a") },
+    { name: "Folders/Werkstatt/Halter.png", bytes: picture },
+    { name: "Ohne.lyl", bytes: strToU8("b") },
+    { name: "Custom shapes/Form.lyl", bytes: strToU8("c") },
+    { name: "liesmich.txt", bytes: strToU8("hallo") },
+  ]);
+
+  it("lists the same designs in the same order as unpacking all of them, and reads each the same", () => {
+    const listed = listBackupDesigns(zip);
+    expect(listed).toEqual([
+      { path: "Folders/Werkstatt/Halter.lyl", name: "Halter.lyl", folder: ["Werkstatt"] },
+      { path: "Ohne.lyl", name: "Ohne.lyl", folder: [] },
+    ]);
+    expect(listed.map((entry) => readBackupDesign(zip, entry))).toEqual(unpackBackup(zip));
+    expect("thumbnail" in readBackupDesign(zip, listed[1])).toBe(false);
+  });
+
+  it("fails for a ZIP that is none, as unpacking all of it does", () => {
+    expect(() => listBackupDesigns(strToU8("kein zip"))).toThrow();
+  });
+});
+
+describe("a design that is already here, held against its copy in a backup", () => {
+  // What the two hold decides; restoring a backup sets new times on a design that nobody changed.
+  it("is the same when it holds the same, whatever the times say", () => {
+    expect(backupDifference({ content: "a", revision: 100 }, { content: "a", modifiedAt: 500 })).toBe("same");
+    expect(backupDifference({ content: "a", revision: 500 }, { content: "a", modifiedAt: 100 })).toBe("same");
+  });
+
+  it("is asked about when it differs and the backup was changed later, and left alone when it was changed here later", () => {
+    expect(backupDifference({ content: "a", revision: 100 }, { content: "b", modifiedAt: 500 })).toBe("newerInBackup");
+    expect(backupDifference({ content: "a", revision: 500 }, { content: "b", modifiedAt: 100 })).toBe("newerHere");
+    expect(backupDifference({ content: "a", revision: 500 }, { content: "b", modifiedAt: 500 })).toBe("newerHere");
   });
 });

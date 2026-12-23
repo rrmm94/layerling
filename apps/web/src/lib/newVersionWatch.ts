@@ -55,10 +55,18 @@ export function isNewBuild(started: VersionInfo, latest: VersionInfo) {
   return started.build !== latest.build;
 }
 
+/** True when the server holds a newer release than the running page (e.g. a page opened offline that just came online). */
+export function isNewerThanRunning(runningVersion: string, latest: VersionInfo) {
+  return runningVersion.length > 0 && compareVersions(latest.version, runningVersion) > 0;
+}
+
 /** What came after the version this page runs, newest first (titles only). */
 export function highlightsAfter(current: string, latest: VersionInfo) {
   return latest.highlights.filter((entry) => compareVersions(entry.version, current) > 0);
 }
+
+/** A panel whose code did not load says so with this (lib/lazyPanel.tsx): it handles the error itself, so no error event comes. */
+export const PROGRAM_FILE_MISSING_EVENT = "layerling:program-file-missing";
 
 /** Errors of an old page that asks for a file the deploy has removed. */
 export function looksLikeMissingProgramFile(message: string) {

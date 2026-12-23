@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import { moveDimensionAxisName, type MoveDimensionAxis, type MoveDimensionOverlayData } from "@/lib/moveDimensionLines";
 import { sceneDimensionAxis } from "@/lib/dimensionAxisColors";
 import { selectWholeValue } from "@/lib/numberField";
+import { markEscapeHandled } from "@/lib/escapeHandled";
 import { t } from "@/lib/i18n";
 import { useTouchSecondTap } from "@/lib/touchSecondTap";
 
@@ -38,6 +39,7 @@ export function MoveDimensionOverlay({
       event.currentTarget.blur();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      markEscapeHandled(event.nativeEvent);
       cancelEditRef.current = true;
       event.currentTarget.blur();
     } else if (event.key === "Tab" && overlay.lines.length > 1) {
@@ -62,7 +64,7 @@ export function MoveDimensionOverlay({
           return (
             <input
               key={`edit-${line.axis}`}
-              className="dimension-input move-dimension-input"
+              className="dimension-input move-dimension-input" autoComplete="off"
               data-axis={sceneDimensionAxis(line.axis)}
               aria-label={t("aria.axisMovement", { axis: moveDimensionAxisName(line.axis) })}
               value={editing.value}

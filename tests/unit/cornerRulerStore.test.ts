@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeSavedCornerRulers,
   readCornerRulers,
+  readStartCornerRulerPlace,
   readStartWithCornerRuler,
   savedCornerRuler,
   seedStartCornerRuler,
   writeCornerRulers,
+  writeStartCornerRulerPlace,
   writeStartWithCornerRuler,
   type SavedCornerRuler,
 } from "@/lib/cornerRulerStore";
@@ -68,6 +70,18 @@ describe("the framing square a design keeps (#829)", () => {
     expect(restored.cornerRulers?.[0].selectedOnly).toBe(true);
     expect((await importLylProject(await pack([square]))).cornerRulers?.[0].selectedOnly).toBeUndefined();
     expect(savedCornerRuler({ ...square, selectedOnly: true, id: "x" }).selectedOnly).toBe(true);
+  });
+
+  it("keeps the third arm and the arms switched off, and nothing of them while they are as at the start (Discussion #1649)", async () => {
+    const upright: SavedCornerRuler = { ...square, armLengthElevation: 120, arms: { elevation: true, z: false } };
+    expect((await importLylProject(await pack([upright]))).cornerRulers).toEqual([upright]);
+    expect(savedCornerRuler({ ...upright, id: "corner-ruler-2" })).toEqual(upright);
+    // A square from before has neither field and gets none.
+    expect((await importLylProject(await pack([square]))).cornerRulers).toEqual([square]);
+    expect(savedCornerRuler({ ...square, armLengthElevation: 50, arms: { x: true, z: true, elevation: false } })).toEqual(square);
+    // All three arms off is no square's: it shows its two arms again.
+    expect(normalizeSavedCornerRulers([{ ...square, arms: { x: false, z: false, elevation: false } }])).toEqual([square]);
+    expect(normalizeSavedCornerRulers([{ ...square, armLengthElevation: -4, arms: { x: "no", elevation: true } }])).toEqual([{ ...square, arms: { elevation: true } }]);
   });
 
   it("is simply absent from a file saved without one", async () => {
@@ -142,5 +156,44 @@ describe("new designs that start with a framing square at the origin (#1386)", (
     expect(readStartWithCornerRuler()).toBe(false);
     expect(() => writeStartWithCornerRuler(true)).not.toThrow();
     expect(() => seedStartCornerRuler("blocked")).not.toThrow();
+  });
+});
+
+describe("a new design's framing square at the corner of the build plate (Discussion #1961)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("stays at the origin until the corner is chosen", () => {
+    stubStorage();
+    writeStartWithCornerRuler(true);
+    expect(readStartCornerRulerPlace()).toBe("origin");
+    seedStartCornerRuler("plain", { width: 256, depth: 220 });
+    expect(readCornerRulers("plain")[0].corner).toEqual({ x: 0, y: 0, z: 0 });
+  });
+
+  it("sits at the front left corner of the plate with both arms as long as the plate", () => {
+    const entries = stubStorage();
+    writeStartWithCornerRuler(true);
+    writeStartCornerRulerPlace("plateCorner");
+    expect(readStartCornerRulerPlace()).toBe("plateCorner");
+    seedStartCornerRuler("corner", { width: 256, depth: 220 });
+    const [ruler] = readCornerRulers("corner");
+    // Front is +Z, left is -X; the arms run back (-Z, the plate's depth) and right (+X, its width).
+    expect(ruler.corner).toEqual({ x: -128, y: 0, z: 110 });
+    expect(ruler.frame.xAxis.z).toBeCloseTo(-1);
+    expect(ruler.frame.zAxis.x).toBeCloseTo(1);
+    expect(ruler.armLengthX).toBe(220);
+    expect(ruler.armLengthZ).toBe(256);
+    writeStartCornerRulerPlace("origin");
+    expect(entries.has("layerling.editor.startCornerRulerPlace")).toBe(false);
+  });
+
+  it("falls back to the origin without a plate", () => {
+    stubStorage();
+    writeStartWithCornerRuler(true);
+    writeStartCornerRulerPlace("plateCorner");
+    seedStartCornerRuler("no-plate");
+    expect(readCornerRulers("no-plate")[0]).toMatchObject({ corner: { x: 0, y: 0, z: 0 }, armLengthX: 100, armLengthZ: 80 });
   });
 });
