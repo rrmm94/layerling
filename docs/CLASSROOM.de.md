@@ -16,6 +16,25 @@ Diese Fork-Erweiterung ergänzt den vorhandenen CAD-Editor um eine deutschsprach
 
 ## Ubuntu mit Docker Compose
 
+### Schnellweg: `update.sh`
+
+Ein Skript installiert layerling und bringt es später mit einem Befehl auf den neuesten Stand von `main`. Erstinstallation:
+
+```bash
+sudo git clone https://github.com/rrmm94/layerling.git /opt/stacks/layerling
+sudo /opt/stacks/layerling/update.sh
+```
+
+Beim ersten Lauf legt es die `.env` an und fragt nach dem Admin-Passwort (leer lassen erzeugt eins und zeigt es einmal an). Jedes weitere Update:
+
+```bash
+sudo /opt/stacks/layerling/update.sh
+```
+
+Das Skript holt den Stand von GitHub, baut das Image (der alte Dienst läuft währenddessen weiter), hält den Dienst kurz an, sichert die Kursdaten nach `backups/` (die letzten 5 bleiben) und startet ihn neu. Die Build-Einstellungen wählt es nach dem Arbeitsspeicher, sofern sie nicht in `.env` stehen. Lokale Änderungen im Ordner legt es mit `git stash` beiseite, lokale Commits sichert es in einem Branch `vor-update-…`; die `.env` bleibt unangetastet.
+
+Die Schritte darunter beschreiben dasselbe von Hand.
+
 Voraussetzungen: Docker Engine mit Compose-Plugin, Git, ausreichend Platz für Entwürfe und Backups. Für den ersten Build sind Node-Abhängigkeiten und CAD-WASM-Dateien größer; etwa 4 GB freier Arbeitsspeicher sind empfehlenswert. Der laufende Einzelserver benötigt keine zusätzliche Datenbank.
 
 Der Stack ist für Dockge unter `/opt/stacks/layerling` vorbereitet. Dockge liest die **`compose.yaml` im Hauptordner** und die dortige **`.env`** automatisch. Der Compose-Projektname bleibt `layerling`, der Host-Port ist `4006`, der interne Container-Port `3000`. Die Befehle benötigen Schreibrechte unter `/opt/stacks` und Zugriff auf Docker (gegebenenfalls mit `sudo` ausführen).
