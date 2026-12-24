@@ -169,7 +169,9 @@ Anmeldung, Kursverwaltung und die Leiste im Editor tragen das Design der Website
 
 Die Compose-Dateien setzen `LAYERLING_DEFAULT_THEME: silver`: neutrales Grau statt des warmen Brauntons, passend zur Website. Zugänge, die bisher „Hell“ verwendeten, werden einmalig auf „Silber“ umgestellt; danach bleibt die eigene Wahl unter „Einstellungen“ erhalten.
 
-Der einfache Modus von layerling ist nicht fest eingeschaltet: Alle Werkzeuge stehen zur Verfügung. Wer für eine Klasse die reduzierte Werkzeugleiste möchte, verschickt den Einladungslink mit `&mode=simple` am Ende oder setzt in der Compose-Datei `LAYERLING_SIMPLE_MODE: "true"` (Vorschlag, abschaltbar) bzw. `"always"` (für alle fest).
+Alle starten im einfachen Modus: weniger Werkzeuge, eine kurze Formenliste, größere Knöpfe. Das Importieren von Dateien (STL, 3MF, SVG und mehr) ist auch dort enthalten. Wer mehr Werkzeuge braucht, öffnet das Zahnrad und hält unter „Darstellung“ den Knopf „Halten, um den einfachen Modus auszuschalten“ zwei Sekunden gedrückt. Die Wahl gilt für den eigenen Zugang auf diesem Gerät, nicht für das nächste Kind am selben iPad. Mit `LAYERLING_SIMPLE_MODE=always` in der `.env` gilt der einfache Modus fest für alle, mit `false` starten alle mit sämtlichen Werkzeugen.
+
+Bei geöffnetem Entwurf gehört die ganze Höhe der Arbeitsfläche: Die Leiste mit Name und „Abmelden“ und die Fußzeile erscheinen erst wieder auf der Startseite (Haus-Symbol).
 
 ## Entwicklung und Prüfungen
 
@@ -199,7 +201,7 @@ Im Editor:
 - Zum Mehrfachauswählen einen Körper antippen und den dann angezeigten Mehrfachauswahl-Knopf verwenden. Ein langer Druck öffnet das Kontextmenü.
 - Die linke Ansichtsleiste lässt sich auf niedrigen Bildschirmen mit dem Finger scrollen. Ihr oberer Griff klappt sie ein und verschiebt sie.
 - Im Hochformat bleibt der Entwurfsname in einer eigenen Zeile sichtbar. Wenn Werkzeuge umbrechen, beginnt die Arbeitsebene unter der gesamten Werkzeugleiste.
-- Den vereinfachten Modus aus der Compose-Konfiguration für jüngere Kinder beibehalten. Bei sehr großen importierten Modellen hängt die Leistung auch vom Arbeitsspeicher des iPads ab.
+- Den einfachen Modus für jüngere Kinder beibehalten. Bei sehr großen importierten Modellen hängt die Leistung auch vom Arbeitsspeicher des iPads ab.
 
 Safari → Teilen → **Zum Home-Bildschirm** bietet mehr Platz ohne die normale Browserleiste. Der Klassenbetrieb mit Anmeldung und Server-Speicherung benötigt weiterhin eine Verbindung zum eigenen Server. Verwende für den Zugriff von anderen Geräten die HTTPS-Adresse des Servers.
 

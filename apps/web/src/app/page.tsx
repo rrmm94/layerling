@@ -3431,7 +3431,7 @@ export default function Home() {
       name = t("dashboard.untitledDesign", { number });
     }
 
-    const project = newProject(name, projects.length);
+    let project = newProject(name, projects.length);
     // Before the first upload, so the file on the server carries the square from the start (#1386).
     seedStartCornerRuler(project.id, project.workspace);
     const entry = projectShapeCacheEntry(project.revision ?? project.updatedAt, []);
@@ -3441,12 +3441,31 @@ export default function Home() {
     });
 
     let binding: DashboardProject["sharedProject"];
-    try {
-      const saved = await putProjectOnServer(project, targetPath);
-      binding = { fileName: saved.fileName, revision: saved.revision, path: saved.path ?? targetPath };
-    } catch (error) {
-      // The design still exists, it just stays in this browser for now.
-      setDashboardNotice(error instanceof Error ? localizedError(error.message) : t("notice.saveSharedFailed"));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const saved = await putProjectOnServer(project, targetPath);
+        binding = { fileName: saved.fileName, revision: saved.revision, path: saved.path ?? targetPath };
+        break;
+      } catch (error) {
+        // Klassenraum-Fork: On a second device the list may not be there yet when the button is tapped, or it is out of
+        // date, and the name is taken. Take the next free one: a design left in this browser is missing elsewhere.
+        if (attempt < 5 && error instanceof Error && error.message === t("notice.serverNameTaken", { name: project.name })) {
+          taken.add(project.name.toLowerCase());
+          await fetch(`${SHARED_PROJECTS_ENDPOINT}?${new URLSearchParams(targetPath ? { path: targetPath } : {})}`, { cache: "no-store" })
+            .then((response) => response.json())
+            .then((list: { projects?: SharedProject[] }) => list.projects?.forEach((entry) => taken.add(entry.name.toLowerCase())))
+            .catch(() => undefined);
+          while (taken.has(name.toLowerCase())) {
+            number += 1;
+            name = t("dashboard.untitledDesign", { number });
+          }
+          project = { ...project, name };
+          continue;
+        }
+        // The design still exists, it just stays in this browser for now.
+        setDashboardNotice(error instanceof Error ? localizedError(error.message) : t("notice.saveSharedFailed"));
+        break;
+      }
     }
     setProjects((current) => [{ ...project, sharedProject: binding }, ...current]);
     if (binding) void refreshSharedProjects();
