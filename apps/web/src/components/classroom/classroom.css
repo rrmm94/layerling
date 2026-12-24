@@ -1501,3 +1501,38 @@ html:has(.school-editor-container .editor-stage.active) .school-workspace-bar {
     min-width: 40px;
   }
 }
+
+/*
+ * Gleich groß wirkende Symbole in Ansichtsleiste und Titelzeile. Notizzettel und Zahnrad stammen aus dem Menüband-Satz
+ * (48er-Raster, mit Füllung) und standen dort in Menüband-Größe zwischen den kleineren Strichsymbolen.
+ * Plus und Minus füllen ihr Raster weniger aus und behalten deshalb ihre Größe.
+ */
+.school-editor-container .camera-controls button:not(.camera-controls-toggle, .camera-zoom-button) > svg {
+  width: 24px;
+  height: 24px;
+}
+.school-editor-container .camera-controls button:not(.camera-controls-toggle, .camera-zoom-button) > svg.toolbar-vector-art-icon {
+  width: 27px;
+  height: 27px;
+  stroke-width: 3.6;
+}
+.school-editor-container .camera-controls .toolbar-vector-art-icon > [stroke="none"] {
+  display: none;
+}
+.school-editor-container .toolbar-title-row .toolbar-title-settings {
+  min-width: 34px;
+  min-height: 34px;
+}
+.school-editor-container .toolbar-title-row .toolbar-title-settings > svg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 3;
+}
+.school-editor-container .toolbar-title-row .toolbar-focus-mode > svg {
+  width: 20px;
+  height: 20px;
+}
+.school-editor-container .toolbar-title-row .theme-switch-icon {
+  width: 18px;
+  height: 18px;
+}
