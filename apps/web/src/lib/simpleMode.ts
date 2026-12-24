@@ -36,6 +36,8 @@ export const SIMPLE_MODE_TOOLS: ReadonlySet<string> = new Set([
 export const SIMPLE_MODE_SHAPES: ReadonlySet<string> = new Set([
   "box", "roundedBox", "cylinder", "sphere", "half-sphere", "cone", "pyramid", "wedge", "roof", "round-roof", "torus", "tube",
   "text", "nameTag", "star", "heart",
+  // Klassenraum-Fork: "Gefäße, Rohre & Übergänge" (tube is above) and the ruler.
+  "loft", "bentTube", "vase", "planter", "lampshade", "ruler",
 ]);
 
 export function simpleModeKeepsTool(id: string) {
