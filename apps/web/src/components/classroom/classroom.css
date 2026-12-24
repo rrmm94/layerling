@@ -1486,7 +1486,9 @@ html:has(.school-editor-container .editor-stage.active) {
   --classroom-bar-height: env(safe-area-inset-top, 0px);
   --editor-footer-height: 0px;
 }
-html:has(.school-editor-container .editor-stage.active) .school-workspace-bar,
+html:has(.school-editor-container .editor-stage.active) .school-workspace-bar {
+  display: none;
+}
 .school-editor-container .layerling-editor .dashboard-legal.editor-legal {
   display: none;
 }
