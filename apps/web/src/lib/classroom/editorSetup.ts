@@ -2,8 +2,11 @@ import { extendEditorProfile } from "@/lib/editorProfile";
 import { SIMPLE_MODE_STORAGE_KEY, setServerSimpleMode, subscribeToSimpleMode } from "@/lib/simpleMode";
 import { scopedKey } from "./client";
 
-/** Werkzeuge, die im Klassenraum auch der einfache Modus zeigt: Dateien importieren (STL, 3MF, SVG, …). */
-const SIMPLE_MODE_EXTRA_TOOLS = ["import"];
+/**
+ * Werkzeuge, die im Klassenraum auch der einfache Modus zeigt: Dateien importieren (STL, 3MF, SVG, …), Muster (Reihe,
+ * Kreis) und Versatz. Zusätzliche Formen stehen in SIMPLE_MODE_SHAPES (lib/simpleMode.ts).
+ */
+const SIMPLE_MODE_EXTRA_TOOLS = ["import", "array", "offset"];
 
 let unsubscribe: (() => void) | null = null;
 

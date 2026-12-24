@@ -21,7 +21,8 @@ describe("classroom editor setup", () => {
     const ben = await open("student", "ben");
     expect(ben.getSimpleMode()).toBe(true);
     expect(ben.isSimpleModeFixed()).toBe(false);
-    expect(ben.shows("import")).toBe(true);
+    for (const id of ["import", "array", "offset"]) expect(ben.shows(id), id).toBe(true);
+    expect(ben.shows("holePattern")).toBe(false);
     expect(ben.shows("loft")).toBe(false);
   });
 

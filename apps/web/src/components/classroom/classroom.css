@@ -1497,8 +1497,8 @@ html:has(.school-editor-container .editor-stage.active) .school-workspace-bar {
    eine Zeile passt, statt mit einer zweiten Zeile Arbeitsfläche zu kosten. */
 @media (min-width: 1000px) and (max-width: 1100px) {
   html[data-simple-mode="on"] .school-editor-container .toolbar-mode-content :is(.toolbar-icon, .action-icon-button):not(.shape-menu-trigger) {
-    width: 40px;
-    min-width: 40px;
+    width: 36px;
+    min-width: 36px;
   }
 }
 

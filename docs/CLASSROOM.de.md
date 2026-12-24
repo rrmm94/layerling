@@ -169,7 +169,7 @@ Anmeldung, Kursverwaltung und die Leiste im Editor tragen das Design der Website
 
 Die Compose-Dateien setzen `LAYERLING_DEFAULT_THEME: silver`: neutrales Grau statt des warmen Brauntons, passend zur Website. Zugänge, die bisher „Hell“ verwendeten, werden einmalig auf „Silber“ umgestellt; danach bleibt die eigene Wahl unter „Einstellungen“ erhalten.
 
-Alle starten im einfachen Modus: weniger Werkzeuge, eine kurze Formenliste, größere Knöpfe. Das Importieren von Dateien (STL, 3MF, SVG und mehr) ist auch dort enthalten. Wer mehr Werkzeuge braucht, öffnet das Zahnrad und hält unter „Darstellung“ den Knopf „Halten, um den einfachen Modus auszuschalten“ zwei Sekunden gedrückt. Die Wahl gilt für den eigenen Zugang auf diesem Gerät, nicht für das nächste Kind am selben iPad. Mit `LAYERLING_SIMPLE_MODE=always` in der `.env` gilt der einfache Modus fest für alle, mit `false` starten alle mit sämtlichen Werkzeugen.
+Alle starten im einfachen Modus: weniger Werkzeuge, eine kurze Formenliste, größere Knöpfe. Auch dort enthalten sind das Importieren von Dateien (STL, 3MF, SVG und mehr), Muster (Reihe und Kreis), Versatz, das Lineal und die Formen aus „Gefäße, Rohre & Übergänge“. Wer mehr Werkzeuge braucht, öffnet das Zahnrad und hält unter „Darstellung“ den Knopf „Halten, um den einfachen Modus auszuschalten“ zwei Sekunden gedrückt. Die Wahl gilt für den eigenen Zugang auf diesem Gerät, nicht für das nächste Kind am selben iPad. Mit `LAYERLING_SIMPLE_MODE=always` in der `.env` gilt der einfache Modus fest für alle, mit `false` starten alle mit sämtlichen Werkzeugen.
 
 Bei geöffnetem Entwurf gehört die ganze Höhe der Arbeitsfläche: Die Leiste mit Name und „Abmelden“ und die Fußzeile erscheinen erst wieder auf der Startseite (Haus-Symbol).
 
