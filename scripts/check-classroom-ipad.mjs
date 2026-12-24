@@ -120,9 +120,12 @@ try {
 
   let saved;
   for (const [width,height,simple] of [[768,1024,false],[1024,700,true],[744,1133,true],[507,768,true]]) {
-    const child = await browser.newContext({ ...options, viewport: { width, height } });
+    // Safari's own bars take part of the screen. A page as large as the screen counts as full screen, which starts focus mode.
+    const child = await browser.newContext({ ...options, viewport: { width, height }, screen: { width, height: height + 86 } });
     const p = await child.newPage(); p.setDefaultTimeout(60000); p.on("pageerror", e => errors.push(e.message));
-    await p.goto(`${base}/?class=${course.code}&mode=${simple ? "simple" : "full"}`);
+    // The choice from the settings, as this account keeps it; without one the server's default (simple) applies.
+    if (!simple) await child.addInitScript(id => localStorage.setItem(`classroom.${id}.layerling.simpleMode`, "off"), ben.id);
+    await p.goto(`${base}/?class=${course.code}`);
     await p.getByLabel("Login-Name", { exact: true }).fill("Ben");
     await p.getByRole("button", { name: "Anmelden", exact: true }).tap();
     await p.getByRole("button", { name: "Neuen 3D-Entwurf anlegen", exact: true }).tap();
@@ -133,6 +136,11 @@ try {
     await p.touchscreen.tap(rect.x + rect.width * .58, rect.y + rect.height * .58);
     await p.getByText("Quader hinzugefügt", { exact: true }).waitFor();
     await layout(p);
+    assert.equal(await p.evaluate(() => document.documentElement.dataset.simpleMode === "on"), simple, "Wrong editor mode");
+    if (simple) await p.locator('[data-favorite-id="import"]').first().waitFor({ state: "attached" });
+    // With a design open the workplane gets the whole height: no classroom bar, no footer.
+    const space = await p.evaluate(() => ({ bar: document.querySelector(".school-workspace-bar").getBoundingClientRect().height, toolbar: document.querySelector(".secondary-toolbar").getBoundingClientRect().top, floor: document.querySelector(".workplane-stage").getBoundingClientRect().bottom, window: innerHeight }));
+    assert.ok(space.bar === 0 && space.toolbar <= 1 && Math.abs(space.floor - space.window) <= 1, `Workplane does not fill the page: ${JSON.stringify(space)}`);
     const regions = await p.evaluate(() => ({ ribbon: document.querySelector(".secondary-toolbar").getBoundingClientRect().bottom, tools: document.querySelector(".toolbar-mode-content").getBoundingClientRect().bottom, canvas: document.querySelector(".workplane-stage").getBoundingClientRect().top, camera: document.querySelector(".camera-controls").getBoundingClientRect().bottom, floor: document.querySelector(".editor-body").getBoundingClientRect().bottom, name: document.querySelector(".toolbar-project-name input").getBoundingClientRect().width }));
     assert.ok(regions.canvas >= regions.tools - 2, `Wrapped tools cover canvas: ${JSON.stringify(regions)}`);
     assert.ok(regions.camera <= regions.floor + 2, `Camera controls clipped: ${JSON.stringify(regions)}`);
@@ -155,6 +163,8 @@ try {
       assert.notDeepEqual(await canvas.screenshot(), panBefore, "Two-finger pan did not change the viewport");
     }
     await shot(p, `ipad-editor-${width}-${height}`);
+    // The bar with the logout is back on the start page.
+    await p.locator(".editor-home-control:visible").first().tap();
     await p.getByRole("button", { name: "Abmelden", exact: true }).tap();
     await p.getByRole("heading", { name: "Anmelden", exact: true }).waitFor();
     await api(child, { action: "login", code: course.code, name: "Ben" });

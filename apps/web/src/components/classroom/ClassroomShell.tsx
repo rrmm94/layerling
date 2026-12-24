@@ -2,6 +2,7 @@
 import { useEffect, useState, type ReactNode, type FormEvent } from "react";
 import { ArrowRight, BookOpen, Box, Check, ChevronLeft, Copy, GraduationCap, KeyRound, Link as LinkIcon, LogOut, Plus, Settings2, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import { setClassroomWorkspace, flushClassroomBeforeLogout, editorStorage } from "@/lib/classroom/client";
+import { prepareClassroomEditor } from "@/lib/classroom/editorSetup";
 import { APP_THEME_STORAGE_KEY } from "@/lib/appTheme";
 import type { Course } from "@/lib/classroom/store";
 import "./werkstatt.css";
@@ -43,7 +44,7 @@ export function ClassroomShell({ children }: { children: ReactNode }) {
     if (process.env.NEXT_PUBLIC_STATIC_EXPORT === "true") { setIdentity({ enabled: false }); return; }
     const student = new URLSearchParams(location.search).get("student");
     fetch(`/api/classroom${student ? `?student=${encodeURIComponent(student)}` : ""}`, { cache: "no-store" })
-      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.error); setClassroomWorkspace(data.student?.id ?? null); if (data.enabled) adoptWerkstattTheme(); setIdentity(data); })
+      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.error); setClassroomWorkspace(data.student?.id ?? null); if (data.enabled) adoptWerkstattTheme(); if (data.session) prepareClassroomEditor(data.session.role); setIdentity(data); })
       .catch(e => setError(e.message));
   }, []);
   // A cookie is shared between tabs: stop an already-open editor when another account logs in or the session expires.

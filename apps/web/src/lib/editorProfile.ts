@@ -86,6 +86,15 @@ export function getEditorProfile() {
   return startupProfile;
 }
 
+/**
+ * Klassenraum-Fork: Nach der Anmeldung blendet der Klassenraum einzelne Werkzeuge ein, z. B. den Import im einfachen
+ * Modus (lib/classroom/editorSetup.ts). Ein Profil des Servers bleibt erhalten; dessen eigene Angaben gehen vor.
+ */
+export function extendEditorProfile(tools: Record<string, ToolProfile>) {
+  const current = getEditorProfile();
+  startupProfile = { version: 1, ...(current ?? {}), tools: Object.assign(Object.create(null), tools, current?.tools) };
+}
+
 export function profileToolVisible(profile: EditorProfile | null, id: string, fallback: boolean) {
   return profile?.tools[id]?.visible ?? fallback;
 }
